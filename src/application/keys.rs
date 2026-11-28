@@ -20,6 +20,8 @@
 
 use crate::application::tabs::Tab;
 
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
 /// What a key does. The palette runs the same actions, so an action exists once
 /// even when it has lost its own key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +99,25 @@ impl Action {
         ]
         .into_iter()
         .find(|action| action.key() == key)
+    }
+
+    /// Whether this action applies to the tab that has the keyboard.
+    ///
+    /// A command that does not apply is not consumed, so the key falls through
+    /// to the tab's own handler instead of doing nothing.
+    pub fn available(self, tab: Tab) -> bool {
+        match self {
+            Self::ClearField
+            | Self::Finish
+            | Self::NewCommit
+            | Self::Amend
+            | Self::Suggest
+            | Self::Reuse
+            | Self::TypePicker
+            | Self::ProfilePicker
+            | Self::ToggleCompact => tab == Tab::Commit,
+            Self::Setup | Self::Help | Self::Palette | Self::Quit => true,
+        }
     }
 
     /// Everything the palette offers, in the order it reads best.
@@ -270,10 +291,43 @@ pub fn help(tab: Tab) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-/// The palette entries: label and the value that identifies the action.
-pub fn palette_entries() -> Vec<(String, String)> {
+/// Command keys, resolved once.
+///
+/// These are the combinations that mean the same thing wherever the keyboard is
+/// (quit, the palette) or the same thing on the composer (write, clear, fold).
+/// `handle_key` asks this function instead of matching `KeyCode` again — the
+/// table above says which key, this says what it means.
+///
+/// Letter keys without a modifier are **not** here: they mean different things
+/// per pane, and inventing a global meaning for `d` would break the branch list.
+pub fn from_event(key: KeyEvent) -> Option<Action> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if !ctrl {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char('c') => Some(Action::Quit),
+        KeyCode::Char('p') => Some(Action::Palette),
+        KeyCode::Char('u') => Some(Action::ClearField),
+        // Ctrl+D is a plain control character, so every terminal sends it;
+        // Ctrl+Enter is an extra for the terminals that report it.
+        KeyCode::Char('d') | KeyCode::Enter => Some(Action::Finish),
+        KeyCode::Char('n') => Some(Action::NewCommit),
+        KeyCode::Char('t') => Some(Action::TypePicker),
+        KeyCode::Char('a') => Some(Action::Amend),
+        KeyCode::Char('o') => Some(Action::ToggleCompact),
+        _ => None,
+    }
+}
+
+/// The palette entries for a tab: label and the value that identifies the action.
+///
+/// Only what applies here: a palette that offers "write the message" on the
+/// branch list is a menu of things that do nothing.
+pub fn palette_entries(tab: Tab) -> Vec<(String, String)> {
     Action::PALETTE
         .iter()
+        .filter(|action| action.available(tab))
         .map(|action| (action.label().to_string(), action.key().to_string()))
         .collect()
 }
@@ -334,7 +388,7 @@ mod tests {
 
     #[test]
     fn the_palette_reaches_the_actions_that_lost_their_key() {
-        let entries = palette_entries();
+        let entries = palette_entries(Tab::Commit);
         for action in [Action::Suggest, Action::Reuse] {
             assert!(
                 entries.iter().any(|(_, key)| key == action.key()),
@@ -342,6 +396,84 @@ mod tests {
                 action.label()
             );
         }
+    }
+
+    #[test]
+    fn the_command_keys_are_resolved_from_one_place() {
+        use super::{Action, from_event};
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
+        assert_eq!(from_event(ctrl(KeyCode::Char('c'))), Some(Action::Quit));
+        assert_eq!(from_event(ctrl(KeyCode::Char('p'))), Some(Action::Palette));
+        assert_eq!(
+            from_event(ctrl(KeyCode::Char('u'))),
+            Some(Action::ClearField)
+        );
+        assert_eq!(from_event(ctrl(KeyCode::Char('d'))), Some(Action::Finish));
+        assert_eq!(
+            from_event(ctrl(KeyCode::Char('n'))),
+            Some(Action::NewCommit)
+        );
+        assert_eq!(
+            from_event(ctrl(KeyCode::Char('t'))),
+            Some(Action::TypePicker)
+        );
+        assert_eq!(from_event(ctrl(KeyCode::Char('a'))), Some(Action::Amend));
+        assert_eq!(
+            from_event(ctrl(KeyCode::Char('o'))),
+            Some(Action::ToggleCompact)
+        );
+        // Without the modifier a letter belongs to whatever pane has the keyboard.
+        assert_eq!(
+            from_event(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)),
+            None
+        );
+        // The four keys the terminal claims resolve to nothing, ever.
+        for code in [
+            KeyCode::Char('k'),
+            KeyCode::Char('s'),
+            KeyCode::Char('q'),
+            KeyCode::Char(' '),
+        ] {
+            assert_eq!(from_event(ctrl(code)), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_composer_action_is_not_taken_on_another_tab() {
+        use super::Action;
+        use crate::application::tabs::Tab;
+        for action in [
+            Action::Finish,
+            Action::ClearField,
+            Action::NewCommit,
+            Action::Amend,
+            Action::ToggleCompact,
+        ] {
+            assert!(action.available(Tab::Commit), "{action:?}");
+            assert!(!action.available(Tab::Branches), "{action:?}");
+        }
+        for action in [Action::Quit, Action::Palette, Action::Help] {
+            assert!(action.available(Tab::Branches), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn the_palette_only_offers_what_the_tab_can_do() {
+        use super::palette_entries;
+        let composer = palette_entries(Tab::Commit);
+        // `Finish` and `Palette` keep their own keys and are not in the palette.
+        assert!(composer.iter().any(|(_, key)| key == "clear"));
+        assert!(composer.iter().any(|(_, key)| key == "amend"));
+
+        let branches = palette_entries(Tab::Branches);
+        assert!(
+            !branches.iter().any(|(_, key)| key == "finish"),
+            "the branch list cannot write a commit message: {branches:?}"
+        );
+        assert!(branches.iter().any(|(_, key)| key == "quit"));
+        assert!(branches.iter().any(|(_, key)| key == "help"));
     }
 
     #[test]
