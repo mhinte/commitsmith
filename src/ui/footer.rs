@@ -1,3 +1,9 @@
+//! The two footer rows: the keys of this tab, the context at the right end, and
+//! below them the file under the cursor and the last status message.
+//!
+//! Nothing here decides *which* key does what: `application::keys` owns that
+//! table. This file only decides what still fits on a line.
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -10,58 +16,76 @@ use commitsmith::domain::text::{fit, fit_left};
 use super::{HINT, KEY, MUTED, theme};
 
 pub(crate) fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    // The active tab decides which keys are advertised: a shortcut that does
-    // nothing here would be a lie in the footer. The last two entries are the
-    // global ones (`1-3`, `?`) and stay, the middle ones are dropped when the
-    // line gets too narrow.
     let keys = app.tab.pane_keys(app.branches.panel);
+    // The context takes the right end of the top row; the keys only get what is
+    // left. If the essentials cannot fit beside the name, the hints win.
+    let context = branch_context(app, area.width);
+    let context_width = width(&context);
+    let entries = fitting_keys(&keys, area.width.saturating_sub(context_width + 1) as usize);
+    draw_key_row(frame, app, area, &entries, context, context_width);
+
+    let message_row = Rect {
+        y: area.y + 1,
+        height: 1,
+        ..area
+    };
+    draw_message_row(frame, app, message_row);
+}
+
+/// How many cells a row of entries needs, projected onto one line.
+fn measure(entries: &[(&str, &str)]) -> usize {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, (key, label))| {
+            let own = key.chars().count() + label.chars().count() + 3;
+            if index == 0 { own } else { own + 1 }
+        })
+        .sum()
+}
+
+/// The keys that fit into `budget`, most useful first.
+///
+/// The first four entries of a tab are its essentials, the last two are the
+/// global ones (`1-3`, `?`) and never dropped — a tab you cannot leave is worse
+/// than a tab without hints. What sits between them is optional and is inserted
+/// after `Tab`, as far as the line allows.
+fn fitting_keys(
+    keys: &[(&'static str, &'static str)],
+    budget: usize,
+) -> Vec<(&'static str, &'static str)> {
     let globals = keys.len().saturating_sub(2);
-    let primary = &keys[..4.min(globals)];
-    let secondary = &keys[4.min(globals)..globals];
-    let essential_count = primary.len() + (keys.len() - globals);
-    let essentials: Vec<(&str, &str)> = primary
+    let essentials: Vec<(&'static str, &'static str)> = keys[..4.min(globals)]
         .iter()
         .copied()
         .chain(keys[globals..].iter().copied())
         .collect();
-    let optional: Vec<(&str, &str)> = secondary.to_vec();
-    let _ = essential_count;
+    let optional = &keys[4.min(globals)..globals];
 
-    let measure = |entries: &[(&str, &str)]| -> usize {
-        entries
-            .iter()
-            .enumerate()
-            .map(|(index, (key, label))| {
-                let own = key.chars().count() + label.chars().count() + 3;
-                if index == 0 { own } else { own + 1 }
-            })
-            .sum()
-    };
-
-    // Insert the optional hints after "Tab" while they fit, most useful first.
-    let select = |budget: usize| -> Vec<(&str, &str)> {
-        let mut entries: Vec<(&str, &str)> = essentials.to_vec();
-        for take in 1..=optional.len() {
-            let mut candidate = essentials.to_vec();
-            for (index, extra) in optional.iter().take(take).enumerate() {
-                candidate.insert(1 + index, *extra);
-            }
-            if measure(&candidate) <= budget {
-                entries = candidate;
-            } else {
-                break;
-            }
+    let mut entries = essentials.clone();
+    for take in 1..=optional.len() {
+        let mut candidate = essentials.clone();
+        for (index, extra) in optional.iter().take(take).enumerate() {
+            candidate.insert(1 + index, *extra);
         }
-        entries
-    };
+        if measure(&candidate) <= budget {
+            entries = candidate;
+        } else {
+            break;
+        }
+    }
+    entries
+}
 
-    // The corner shows the name and the version. If the essentials cannot fit
-    // beside the name, the number alone has to do — but the hints win.
-    // The context takes the right end of this row; the keys only get what is left.
-    let context = branch_context(app, area.width);
-    let context_width = unicode_width::UnicodeWidthStr::width(context.as_str()) as u16;
-    let entries = select(area.width.saturating_sub(context_width + 1) as usize);
-
+/// The top row: key hints on the left, branch context on the right.
+fn draw_key_row(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    entries: &[(&str, &str)],
+    context: String,
+    context_width: u16,
+) {
     let mut spans = Vec::new();
     for (index, (key, label)) in entries.iter().enumerate() {
         if index > 0 {
@@ -70,8 +94,8 @@ pub(crate) fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::styled(format!(" {key} "), KEY));
         spans.push(Span::styled(format!(" {label}"), HINT));
     }
-    // The branch context moved up here, where the version used to sit: the same
-    // row as the keys, the same place the eye looks for it.
+    // The branch context sits where the version used to be: the same row as the
+    // keys, the same place the eye looks for it.
     let [keys_area, context_area] =
         Layout::horizontal([Constraint::Min(10), Constraint::Length(context_width)])
             .areas(Rect { height: 1, ..area });
@@ -89,35 +113,28 @@ pub(crate) fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         .right_aligned(),
         context_area,
     );
+}
 
-    let second_row = Rect {
-        y: area.y + 1,
-        height: 1,
-        ..area
-    };
-
-    // Branch and profile are context, not decisions: they sit at the far right
-    // of the second row, out of the way of the message.
-    // Branch, sync state and profile: context, not decisions. The short `↑n ↓n`
-    // form keeps its room even when the footer is busy.
-    // The staging list is narrow, so the footer names the file under the cursor in
-    // full. The status keeps its place: the path is shortened first.
-    let room = second_row.width.saturating_sub(2) as usize;
-    let mut left = Vec::new();
+/// The second row: the file under the cursor, and the status behind it.
+///
+/// The staging list is narrow, so the path is shortened first — the status keeps
+/// its place instead of being overwritten.
+fn draw_message_row(frame: &mut Frame, app: &App, row: Rect) {
+    let room = row.width.saturating_sub(2) as usize;
+    let mut left: Vec<Span> = Vec::new();
     let mut used = 0;
     if let Some(path) = highlighted_file(app) {
         let status_width = if app.status.is_empty() {
             0
         } else {
-            unicode_width::UnicodeWidthStr::width(app.status.as_str()) + 2
+            width(&app.status) + 2
         };
-        let shown = fit_left(&path, room.saturating_sub(status_width).max(12));
-        used = unicode_width::UnicodeWidthStr::width(shown.as_str()) + 2;
+        let shown = fit_left(&path, room.saturating_sub(status_width as usize).max(12));
+        used = width(&shown) + 2;
         left.push(Span::styled(format!(" {shown}  "), HINT));
     }
     if !app.status.is_empty() {
-        // The status must not run under the context: it is cut, not overwritten.
-        let status = fit(&app.status, room.saturating_sub(used));
+        let status = fit(&app.status, room.saturating_sub(used as usize));
         left.push(Span::styled(status, theme::accent()));
     }
     if !left.is_empty() {
@@ -125,10 +142,15 @@ pub(crate) fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             Paragraph::new(Line::from(left)),
             Rect {
                 width: (room as u16).saturating_add(1),
-                ..second_row
+                ..row
             },
         );
     }
+}
+
+/// Cells a string takes on screen.
+fn width(text: &str) -> u16 {
+    unicode_width::UnicodeWidthStr::width(text) as u16
 }
 
 /// Branch, sync state and profile: context, not decisions.
@@ -158,4 +180,58 @@ fn highlighted_file(app: &App) -> Option<String> {
     (app.tab == crate::application::tabs::Tab::Branches)
         .then(|| app.branches.files.selected_path())
         .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fitting_keys, measure};
+
+    const K: &[(&str, &str)] = &[
+        ("Tab", "next"),
+        ("Space", "type"),
+        ("Ctrl+U", "clear"),
+        ("Ctrl+D", "message"),
+        ("Ctrl+O", "fold"),
+        ("?", "help"),
+        ("1-3", "tabs"),
+    ];
+
+    #[test]
+    fn the_globals_survive_any_budget() {
+        // 75 cells is the cost of the four essentials plus both globals; with no
+        // room at all they still stand, because a tab you cannot leave is worse
+        // than a tab without hints.
+        let narrow = fitting_keys(K, 0);
+        assert_eq!(
+            narrow,
+            vec![
+                ("Tab", "next"),
+                ("Space", "type"),
+                ("Ctrl+U", "clear"),
+                ("Ctrl+D", "message"),
+                ("?", "help"),
+                ("1-3", "tabs"),
+            ],
+            "the globals are never dropped"
+        );
+    }
+
+    #[test]
+    fn optional_hints_come_back_when_there_is_room() {
+        let wide = fitting_keys(K, 200);
+        assert_eq!(wide.len(), K.len(), "{wide:?}");
+        assert_eq!(
+            wide[1],
+            ("Ctrl+O", "fold"),
+            "the optional hint goes right after the first essential"
+        );
+        assert_eq!(measure(&wide), 89, "the projection must not drift");
+    }
+
+    #[test]
+    fn the_budget_decides_which_hint_is_dropped() {
+        assert_eq!(fitting_keys(K, 88).len(), K.len() - 1, "one cell short");
+        assert_eq!(fitting_keys(K, 89).len(), K.len());
+        assert_eq!(fitting_keys(K, 75).len(), 6, "exactly the essentials");
+    }
 }

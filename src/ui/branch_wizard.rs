@@ -24,68 +24,100 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
     let mut lines = Vec::new();
 
     for field in WizardField::ALL {
-        let active = field == wizard.field;
-
-        let (value, hint) = match field {
-            // Bracketed like the type field on tab 1, so the same thing reads the
-            // same way in both places.
-            WizardField::Kind => {
-                let emoji = app.kind_emoji(wizard.kind.as_str());
-                let value = match emoji {
-                    Some(emoji) => format!("[ {emoji} {} ]", wizard.kind.as_str()),
-                    None => format!("[ {} ]", wizard.kind.as_str()),
-                };
-                (value, String::new())
-            }
-            WizardField::Ticket => (
-                wizard.ticket.clone(),
-                if wizard.ticket.is_empty() {
-                    format!("  {} number or JIRA key", app.config.ticket_prefix)
-                } else {
-                    String::new()
-                },
-            ),
-            WizardField::Description => (
-                wizard.description.clone(),
-                if wizard.description.is_empty() {
-                    "  what changes, as words".to_string()
-                } else {
-                    String::new()
-                },
-            ),
-        };
-
-        if active {
-            // The focused row gets a filled background across the panel, so the
-            // field you are typing into is unmistakable.
-            let row = vec![
-                Span::styled(format!(" {:<12}", field.label()), theme::focused_label()),
-                Span::styled(theme::FOCUS_MARKER, theme::focused_label()),
-                Span::styled(value, theme::focused_value()),
-                Span::styled(hint, theme::focused_value()),
-            ];
-            lines.push(Line::from(row).style(theme::focused_row()));
-        } else {
-            lines.push(Line::from(vec![
-                Span::styled(format!(" {:<12}", field.label()), HINT),
-                Span::styled("  ", HINT),
-                Span::styled(value, HINT),
-                Span::styled(hint, MUTED),
-            ]));
-        }
+        lines.push(field_row(app, field, field == wizard.field));
     }
 
-    lines.push(Line::raw(""));
     // Where the branch will start: information only, because it follows from the
     // branch that is checked out right now.
+    lines.push(Line::raw(""));
     lines.push(Line::styled(
         format!(" from   {}", app.branch_label()),
         MUTED,
     ));
     lines.push(Line::raw(""));
+    lines.extend(preview_lines(app, area.width));
 
-    // The name is built from the same domain rules as a real branch; when an
-    // input is missing, say what is missing instead of showing a fragment.
+    if let Some(error) = &wizard.error {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(format!(" {error}"), theme::bad()));
+    }
+
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        " Enter: create + checkout · Tab: next field · Esc: cancel",
+        HINT,
+    ));
+
+    // The caret sits at its position inside the text, as in the composer — and
+    // on the first character of an empty field.
+    let caret = caret_position(wizard, area);
+
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).block(block(wizard, area.width)),
+        area,
+    );
+    caret
+}
+
+/// One field: the value, the hint while it is empty, and the mark that shows
+/// which one has the keyboard.
+fn field_row(app: &App, field: WizardField, active: bool) -> Line<'static> {
+    let (value, hint) = field_text(app, field);
+    if active {
+        // The focused row gets a filled background across the panel, so the
+        // field you are typing into is unmistakable.
+        return Line::from(vec![
+            Span::styled(format!(" {:<12}", field.label()), theme::focused_label()),
+            Span::styled(theme::FOCUS_MARKER, theme::focused_label()),
+            Span::styled(value, theme::focused_value()),
+            Span::styled(hint, theme::focused_value()),
+        ])
+        .style(theme::focused_row());
+    }
+    Line::from(vec![
+        Span::styled(format!(" {:<12}", field.label()), HINT),
+        Span::styled("  ", HINT),
+        Span::styled(value, HINT),
+        Span::styled(hint, MUTED),
+    ])
+}
+
+/// What a field shows, and what it says while it is still empty.
+fn field_text(app: &App, field: WizardField) -> (String, String) {
+    let wizard = &app.branches.wizard;
+    match field {
+        // Bracketed like the type field on tab 1, so the same thing reads the
+        // same way in both places.
+        WizardField::Kind => {
+            let value = match app.kind_emoji(wizard.kind.as_str()) {
+                Some(emoji) => format!("[ {emoji} {} ]", wizard.kind.as_str()),
+                None => format!("[ {} ]", wizard.kind.as_str()),
+            };
+            (value, String::new())
+        }
+        WizardField::Ticket => (
+            wizard.ticket.clone(),
+            if wizard.ticket.is_empty() {
+                format!("  {} number or JIRA key", app.config.ticket_prefix)
+            } else {
+                String::new()
+            },
+        ),
+        WizardField::Description => (
+            wizard.description.clone(),
+            if wizard.description.is_empty() {
+                "  what changes, as words".to_string()
+            } else {
+                String::new()
+            },
+        ),
+    }
+}
+
+/// The branch name built from the same domain rules as a real branch; when an
+/// input is missing, say what is missing instead of showing a fragment.
+fn preview_lines(app: &App, area_width: u16) -> Vec<Line<'static>> {
+    let wizard = &app.branches.wizard;
     let preview = wizard.preview(
         app.config
             .author
@@ -94,10 +126,10 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
         &app.config.ticket_prefix,
         &app.config.branch_template,
     );
+    let mut lines = vec![Line::styled(" branch", MUTED)];
     match preview {
         Ok(preview) => {
-            lines.push(Line::styled(" branch", MUTED));
-            let width = area.width.saturating_sub(4) as usize;
+            let width = area_width.saturating_sub(4) as usize;
             lines.push(Line::styled(
                 format!("  {}", shorten(&preview.name, width)),
                 Style::default()
@@ -115,39 +147,24 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
                 ));
             }
         }
-        Err(error) => {
-            lines.push(Line::styled(" branch", MUTED));
-            lines.push(Line::styled(format!("  {error}"), theme::warn()));
-        }
+        Err(error) => lines.push(Line::styled(format!("  {error}"), theme::warn())),
     }
+    lines
+}
 
-    if let Some(error) = &wizard.error {
-        lines.push(Line::raw(""));
-        lines.push(Line::styled(format!(" {error}"), theme::bad()));
-    }
-
-    lines.push(Line::raw(""));
-    lines.push(Line::styled(
-        " Enter: create + checkout · Tab: next field · Esc: cancel",
-        HINT,
-    ));
-
-    // The caret sits at its position inside the text, as in the composer — and
-    // on the first character of an empty field.
-    let caret = wizard.current_text().map(|text| {
+/// Column offset of the caret inside the active text field.
+fn caret_position(
+    wizard: &crate::application::branch_wizard::BranchWizard,
+    area: Rect,
+) -> Option<(u16, u16)> {
+    wizard.current_text().map(|text| {
         let before: String = text.chars().take(wizard.cursor()).collect();
         let width = unicode_width::UnicodeWidthStr::width(before.as_str()) as u16;
         (
             area.x + VALUE_OFFSET + width,
             area.y + 1 + wizard.field.index() as u16,
         )
-    });
-
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).block(block(wizard, area.width)),
-        area,
-    );
-    caret
+    })
 }
 
 fn block(wizard: &crate::application::branch_wizard::BranchWizard, width: u16) -> Block<'static> {
