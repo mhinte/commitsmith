@@ -118,6 +118,23 @@ fn the_domain_layer_stays_free_of_ui_git_and_io() {
     assert!(hits.is_empty(), "{hits:#?}");
 }
 
+/// The rules must not know the terminal.
+///
+/// `application` used to import `ratatui::crossterm::event` for its key type:
+/// swapping the backend would have touched the rules, and key *releases*, media
+/// keys and focus events reached the rules although they have no opinion about
+/// them. The border is `ui::input::translate` now — one place that knows
+/// `crossterm`, one type (`application::input::Key`) that crosses.
+///
+/// This is an import boundary, not a crate boundary: the binary still links
+/// ratatui for the drawing. Splitting the core into its own crate would be the
+/// next step and is not needed for the rule to hold.
+#[test]
+fn the_application_layer_does_not_know_the_terminal() {
+    let hits = forbidden_hits("src/application", &["ratatui", "crossterm"]);
+    assert!(hits.is_empty(), "{hits:#?}");
+}
+
 #[test]
 fn the_application_layer_does_not_draw() {
     let hits = forbidden_hits(

@@ -20,7 +20,7 @@
 
 use crate::application::tabs::Tab;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
 
 /// What a key does. The palette runs the same actions, so an action exists once
 /// even when it has lost its own key.
@@ -458,7 +458,9 @@ mod tests {
     #[test]
     fn the_command_keys_are_resolved_from_one_place() {
         use super::{Action, from_event};
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use crate::application::input::{
+            Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers,
+        };
 
         let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
         assert_eq!(from_event(ctrl(KeyCode::Char('c'))), Some(Action::Quit));

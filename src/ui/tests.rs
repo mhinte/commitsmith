@@ -5,7 +5,7 @@
 use super::form::*;
 use super::*;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
 
 #[test]
 fn window_keeps_the_cursor_visible() {
@@ -730,10 +730,7 @@ fn the_composer_draws_at_any_terminal_size() {
 
     let mut filled = App::with_config(crate::config::Config::conventional(), Vec::new());
     filled.handle_paste("scope with a rather long value that needs scrolling");
-    filled.handle_key(ratatui::crossterm::event::KeyEvent::new(
-        ratatui::crossterm::event::KeyCode::Tab,
-        ratatui::crossterm::event::KeyModifiers::NONE,
-    ));
+    filled.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     for size in [(100, 30), (80, 24), (40, 12)] {
         let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
         terminal
@@ -1421,9 +1418,7 @@ fn missing_hooks_are_named_in_the_footer_and_go_away_when_they_are_there() {
     );
     // It is not a passing note: a keypress must not clear it.
     assert!(!app.status_is_note);
-    app.handle_key(ratatui::crossterm::event::KeyEvent::from(
-        ratatui::crossterm::event::KeyCode::Char('x'),
-    ));
+    app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
     assert!(
         app.status.contains("hooks not installed"),
         "a keypress must not clear it: {}",

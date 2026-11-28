@@ -12,7 +12,7 @@
 //! kind in the branch wizard. There is nothing to walk through, so `←`/`→` change
 //! its value instead.
 
-use ratatui::crossterm::event::KeyCode;
+use crate::application::input::Code as KeyCode;
 
 /// What `←`/`→` should do in the focused field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
