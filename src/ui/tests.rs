@@ -1371,6 +1371,39 @@ fn the_compact_view_counts_the_fields_it_can_reach_and_shows_a_status() {
     assert!(screen.contains("amend"), "{screen}");
 }
 
+/// In a small terminal the miniature view has one row for everything: the keys
+/// and the status. It used to drop the status below 54 columns and stop the key
+/// row at whatever fit in table order, so `?` and `1-3` vanished first.
+#[test]
+fn the_compact_view_keeps_a_status_and_the_help_key_on_a_narrow_terminal() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut config = crate::config::Config::conventional();
+    config.compact_form = true;
+    let mut app = App::with_config(config, Vec::new());
+    app.problem("hooks not installed");
+
+    let mut terminal = Terminal::new(TestBackend::new(50, 12)).unwrap();
+    terminal.draw(|frame| draw(frame, &app)).unwrap();
+    let screen = rows(&terminal).join("\n");
+    assert!(
+        screen.contains("hooks not installed"),
+        "the status has to survive a narrow row: {screen}"
+    );
+
+    // Narrower still: two keys fit, and the help is worth more than a hint in
+    // between.
+    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    terminal.draw(|frame| draw(frame, &app)).unwrap();
+    let screen = rows(&terminal).join("\n");
+    assert!(screen.contains("next"), "{screen}");
+    assert!(
+        screen.contains("help"),
+        "the help key beats a middle hint: {screen}"
+    );
+}
+
 #[test]
 fn missing_hooks_are_named_in_the_footer_and_go_away_when_they_are_there() {
     use ratatui::Terminal;

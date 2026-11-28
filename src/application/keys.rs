@@ -291,7 +291,64 @@ pub fn help(tab: Tab) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-/// Command keys, resolved once.
+/// The entries that fit into `budget` cells.
+///
+/// A tab's first `essentials` keys and the two globals at the end (`?`, `1-3`)
+/// come first — a help you cannot find and a tab you cannot leave are worse than
+/// a missing hint — and the hints in between fill whatever is left. The result
+/// keeps the table's order, because that is the order the eye reads.
+///
+/// One entry always stays, even when it does not fit: a row that shows nothing is
+/// worse than a row that is cut.
+///
+/// This is the one rule for the footer and the miniature view. Before, each had
+/// its own loop, and the small terminal lost `?` and `1-3` entirely.
+pub fn fitting(
+    entries: &[(&'static str, &'static str)],
+    essentials: usize,
+    budget: usize,
+) -> Vec<(&'static str, &'static str)> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let last = entries.len() - 1;
+    let essential_upto = essentials.min(entries.len());
+    let mut priority: Vec<usize> = (0..essential_upto).collect();
+    for global in [last.saturating_sub(1), last] {
+        if entries.len() > essential_upto && !priority.contains(&global) {
+            priority.push(global);
+        }
+    }
+    let taken = priority.clone();
+    priority.extend((essential_upto..last).filter(|index| !taken.contains(index)));
+
+    let mut chosen: Vec<usize> = Vec::new();
+    for index in priority {
+        let mut candidate = chosen.clone();
+        candidate.push(index);
+        candidate.sort_unstable();
+        let rows: Vec<(&'static str, &'static str)> =
+            candidate.iter().map(|i| entries[*i]).collect();
+        if chosen.is_empty() || measure(&rows) <= budget {
+            chosen = candidate;
+        }
+    }
+    chosen.iter().map(|index| entries[*index]).collect()
+}
+
+/// Cells a row of entries takes, with one space between them.
+pub fn measure(entries: &[(&str, &str)]) -> usize {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, (key, label))| {
+            let own = key.chars().count() + label.chars().count() + 3;
+            if index == 0 { own } else { own + 1 }
+        })
+        .sum()
+}
+
+/// Command keys, resolved once./// Command keys, resolved once.
 ///
 /// These are the combinations that mean the same thing wherever the keyboard is
 /// (quit, the palette) or the same thing on the composer (write, clear, fold).

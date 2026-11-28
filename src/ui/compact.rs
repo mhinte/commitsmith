@@ -7,6 +7,8 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use crate::app::{App, FIELDS, Field};
 use crate::validate::{self, Severity};
 
+use commitsmith::domain::text::fit;
+
 use super::{HINT, KEY, MUTED, theme};
 
 pub(crate) fn draw_compact(frame: &mut Frame, app: &App, area: Rect) {
@@ -160,32 +162,43 @@ fn counter(app: &App, field: Field) -> String {
 
 /// The keys, and the status or the version in the corner.
 ///
-/// The row comes from the one table (`application::keys`), so the miniature view
-/// cannot advertise a key the full form has already dropped.
+/// The row comes from the one table (`application::keys`) and is cut by the one
+/// rule (`keys::fitting`), so the miniature view cannot advertise a key the full
+/// form has dropped — and, unlike before, it keeps `?` and `1-3`: in a small
+/// terminal the help and the way to the other tabs are exactly what one needs.
+///
+/// The keys get half the row; the rest is the corner, because a note or a
+/// problem is the only thing this view cannot show anywhere else. Two keys are
+/// always there when they fit, so the row is never empty.
 fn draw_keys(frame: &mut Frame, app: &App, footer: Rect) {
+    let entries = crate::application::keys::fitting(
+        &crate::application::keys::footer(crate::application::tabs::Tab::Commit),
+        2,
+        footer.width as usize / 2,
+    );
+    if entries.is_empty() {
+        return;
+    }
+    let used = crate::application::keys::measure(&entries);
+    // A status outranks the version number; both are cut, never wrapped.
     let corner = match app.status.is_empty() {
-        // A note or a problem is worth more than the version number, and this
-        // row is the only place the compact form can show one.
-        false => format!("{} ", app.status),
-        true => format!("v{} ", env!("CARGO_PKG_VERSION")),
+        true => format!("v{}", env!("CARGO_PKG_VERSION")),
+        false => app.status.clone(),
     };
-    let corner_width = if footer.width >= 54 {
-        corner.chars().count() as u16
-    } else {
-        0
+    let room = (footer.width as usize).saturating_sub(used + 1);
+    let corner = match room {
+        room if room >= 12 => format!("{} ", fit(&corner, room - 1)),
+        _ => String::new(),
     };
+    let corner_width = corner.chars().count() as u16;
     let [keys_area, corner_area] =
         Layout::horizontal([Constraint::Min(10), Constraint::Length(corner_width)]).areas(footer);
 
-    // Only what fits: the same rule as the footer under the full form.
     let mut spans = Vec::new();
-    let mut used = 0;
-    for (key, label) in crate::application::keys::footer(crate::application::tabs::Tab::Commit) {
-        let width = key.chars().count() + label.chars().count() + 3;
-        if used + width > keys_area.width as usize {
-            break;
+    for (index, (key, label)) in entries.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" "));
         }
-        used += width;
         spans.push(Span::styled(format!(" {key} "), KEY));
         spans.push(Span::styled(format!(" {label}"), HINT));
     }
