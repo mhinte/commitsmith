@@ -1002,34 +1002,56 @@ impl App {
     /// It is the same list the table advertises, so a key that disappears from the
     /// footer is still reachable — with a character every terminal sends.
     pub(crate) fn open_palette(&mut self) {
-        let entries = crate::application::keys::palette_entries();
+        let entries = crate::application::keys::palette_entries(self.tab);
         let items: Vec<String> = entries.iter().map(|(label, _)| label.clone()).collect();
         let values: Vec<String> = entries.iter().map(|(_, key)| key.clone()).collect();
         self.open_picker(PickerKind::Palette, items, values);
     }
 
     /// Run the action behind a palette entry.
-    fn run_action(&mut self, key: &str) {
+    fn run_palette_entry(&mut self, key: &str) {
         use crate::application::keys::Action;
-        match Action::from_key(key) {
-            Some(Action::Suggest) => self.open_suggestions(),
-            Some(Action::Reuse) => self.open_history_picker(true),
-            Some(Action::TypePicker) => self.open_type_picker(),
-            Some(Action::ProfilePicker) => self.open_profile_picker(),
-            Some(Action::ClearField) => self.clear_field(),
-            Some(Action::NewCommit) => self.start_new_commit(),
-            Some(Action::Amend) => self.begin_amend(),
-            Some(Action::ToggleCompact) => self.toggle_compact_form(),
-            Some(Action::Setup) => {
+        if let Some(action) = Action::from_key(key) {
+            self.run_action(action);
+        }
+    }
+
+    /// Do what an action means. `false` when it does not apply here, so the key
+    /// falls through to the tab's own handler instead of being swallowed.
+    ///
+    /// This is the one place a command is executed: the keyboard
+    /// (`keys::from_event`) and the palette (`run_palette_entry`) both end here.
+    pub(crate) fn run_action(&mut self, action: crate::application::keys::Action) -> bool {
+        use crate::application::keys::Action;
+        if !action.available(self.tab) {
+            return false;
+        }
+        // Everything but quitting and help needs an undivided screen.
+        if action != Action::Quit
+            && action != Action::Help
+            && (self.picker.is_some() || self.show_help)
+        {
+            return false;
+        }
+        match action {
+            Action::Quit => self.should_quit = true,
+            Action::Palette => self.open_palette(),
+            Action::Help => self.show_help = true,
+            Action::ClearField => self.clear_field(),
+            Action::Finish => self.finish(),
+            Action::NewCommit => self.start_new_commit(),
+            Action::Amend => self.begin_amend(),
+            Action::Suggest => self.open_suggestions(),
+            Action::Reuse => self.open_history_picker(true),
+            Action::TypePicker => self.open_type_picker(),
+            Action::ProfilePicker => self.open_profile_picker(),
+            Action::ToggleCompact => self.toggle_compact_form(),
+            Action::Setup => {
                 self.setup_request = true;
                 self.should_quit = true;
             }
-            Some(Action::Help) => self.show_help = true,
-            Some(Action::Quit) => self.should_quit = true,
-            // `Finish` and `Palette` itself have their own keys; running them from
-            // the palette would only bounce the user back here.
-            Some(Action::Finish | Action::Palette) | None => {}
         }
+        true
     }
 
     fn open_suggestions(&mut self) {
@@ -1277,26 +1299,17 @@ impl App {
                 _ => {}
             }
         }
-        if key.code == KeyCode::Char('a')
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-            && !self.show_help
-            && self.picker.is_none()
-            && self.tab == tabs::Tab::Commit
-        {
-            self.begin_amend();
-            return;
-        }
-        if key.code == KeyCode::Char('o')
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-            && !self.show_help
-            && self.picker.is_none()
-            && self.tab == tabs::Tab::Commit
-        {
-            self.toggle_compact_form();
-            return;
-        }
         if self.picker_key(key) {
             return;
+        }
+        // Command keys come from the one table (`keys::from_event`): a
+        // combination means here exactly what the footer advertises. An action
+        // that does not apply to this tab is not consumed, so the key falls
+        // through to the tab's own handler.
+        if let Some(action) = crate::application::keys::from_event(key) {
+            if self.run_action(action) {
+                return;
+            }
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.tab_key(key) {
@@ -1306,7 +1319,6 @@ impl App {
         if self.show_help {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('?') => self.show_help = false,
-                KeyCode::Char('c') if ctrl => self.should_quit = true,
                 _ => {}
             }
             return;
@@ -1345,19 +1357,9 @@ impl App {
                 self.setup_request = true;
                 self.should_quit = true;
             }
-            // Only Ctrl+C: Ctrl+Q is XON and would resume output the terminal
-            // stopped with Ctrl+S, and Ctrl+S itself is gone (see `keys.rs`).
-            KeyCode::Char('c') if ctrl => self.should_quit = true,
-            // Ctrl+D is a plain control character: every terminal sends it. Ctrl+Enter
-            // is nicer to type but most terminals cannot tell it from Enter, so it is
-            // an extra, not the advertised key (see `keys.rs`).
-            KeyCode::Char('d') if ctrl => self.finish(),
-            KeyCode::Enter if ctrl => self.finish(),
-            KeyCode::Char('u') if ctrl => self.clear_field(),
-            KeyCode::Char('n') if ctrl => self.start_new_commit(),
-            KeyCode::Char('t') if ctrl => self.open_type_picker(),
-            // Everything that cannot have a collision-free key lives in the palette.
-            KeyCode::Char('p') if ctrl => self.open_palette(),
+            // The command combinations were already handled above, straight from
+            // `keys::from_event` — this match only holds what depends on the
+            // field under the cursor.
             KeyCode::Tab => self.next_field(),
             KeyCode::BackTab => self.previous_field(),
             // The type list: Enter (and Space) open it, Ctrl+N is for the
