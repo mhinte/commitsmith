@@ -6,6 +6,9 @@
 use commitsmith::domain::errors::GitError;
 use commitsmith::domain::ports::{BranchInfo, GitRepository};
 
+use super::*;
+use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
+
 /// Branches in the explorer: locals first with `HEAD` on top, then remotes.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BranchList {
@@ -94,6 +97,304 @@ impl BranchList {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+}
+
+impl App {
+    /// Keys of the second and third tab. The composer's keys must not fire here.
+    pub(crate) fn branch_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.branches.wizard.open {
+            self.wizard_key(key);
+            return;
+        }
+        // Tab and Shift+Tab walk the panes: branches, files, diff. The same key on
+        // every tab, so the hand learns one gesture.
+        if key.code == KeyCode::Tab || key.code == KeyCode::BackTab {
+            let back = key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+            if self.branches.panel == Panel::Branches {
+                // Coming back to the files: they may have changed in the editor.
+                self.reload_staging();
+            }
+            self.branches.panel = match (self.branches.panel, back) {
+                (Panel::Branches, false) | (Panel::Diff, true) => Panel::Files,
+                (Panel::Files, false) => {
+                    if self.branches.files.show_diff {
+                        Panel::Diff
+                    } else {
+                        Panel::Branches
+                    }
+                }
+                (Panel::Branches, true) => {
+                    if self.branches.files.show_diff {
+                        Panel::Diff
+                    } else {
+                        Panel::Files
+                    }
+                }
+                (Panel::Diff, false) | (Panel::Files, true) => Panel::Branches,
+            };
+            return;
+        }
+        if self.branches.panel == Panel::Files {
+            self.files_key(key);
+            return;
+        }
+        if self.branches.panel == Panel::Diff {
+            let page = 10usize;
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('v') => {
+                    self.branches.files.show_diff = false;
+                    self.branches.panel = Panel::Files;
+                }
+                KeyCode::Down => self.branches.files.scroll_diff(1, page),
+                KeyCode::Up => self.branches.files.scroll_diff(-1, page),
+                KeyCode::PageDown => self.branches.files.scroll_diff(page as isize, page),
+                KeyCode::PageUp => self.branches.files.scroll_diff(-(page as isize), page),
+                KeyCode::Home => self.branches.files.diff_offset = 0,
+                KeyCode::End => self.branches.files.scroll_diff(isize::MAX / 2, page),
+                _ => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Char('c' | 'q') if ctrl => self.should_quit = true,
+            KeyCode::Char('?') => self.show_help = true,
+            // Only the arrows move through the list: `j`/`k` and `g`/`G` were a
+            // second vocabulary nobody asked for.
+            KeyCode::Down => {
+                self.branches.list.confirming = None;
+                self.status.clear();
+                self.branches.list.move_by(1);
+            }
+            KeyCode::Up => {
+                self.branches.list.confirming = None;
+                self.status.clear();
+                self.branches.list.move_by(-1);
+            }
+            KeyCode::Home => {
+                self.branches.list.confirming = None;
+                self.branches.list.jump_to_start();
+            }
+            KeyCode::End => {
+                self.branches.list.confirming = None;
+                self.branches.list.jump_to_end();
+            }
+            KeyCode::Enter => self.checkout_selected(),
+            KeyCode::Char('m') => self.merge_selected(),
+            KeyCode::Char('d') => self.delete_selected(),
+            KeyCode::Char('r') => self.reload_branches(),
+            KeyCode::Char('f') => self.fetch_remote(),
+            KeyCode::Char('n') => self.branches.wizard.start(),
+            _ => {}
+        }
+    }
+
+    /// Keys inside the wizard: typing wins over every list shortcut.
+    pub(crate) fn wizard_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('c') if ctrl => {
+                self.branches.wizard.close();
+                self.should_quit = true;
+            }
+            KeyCode::Tab => self.branches.wizard.field = self.branches.wizard.field.next(),
+            KeyCode::BackTab => self.branches.wizard.field = self.branches.wizard.field.previous(),
+            // The same rules as in the composer: `←`/`→` are the text, `↑`/`↓`
+            // walk the fields, `Tab` does both the obvious way.
+            KeyCode::Left | KeyCode::Right => {
+                let has_text = self.branches.wizard.current_text().is_some();
+                match navigation::horizontal(key.code, has_text) {
+                    Some(navigation::Horizontal::Caret(delta)) => {
+                        self.branches.wizard.move_cursor(delta)
+                    }
+                    Some(navigation::Horizontal::Value(delta)) => {
+                        self.branches.wizard.cycle_kind(delta > 0)
+                    }
+                    None => {}
+                }
+            }
+            KeyCode::Up => self.branches.wizard.step(-1),
+            KeyCode::Down => self.branches.wizard.step(1),
+            KeyCode::Home => self.branches.wizard.jump(false),
+            KeyCode::End => self.branches.wizard.jump(true),
+            KeyCode::Delete => self.branches.wizard.delete(),
+            KeyCode::Backspace => self.branches.wizard.backspace(),
+            KeyCode::Enter => self.create_branch(),
+            KeyCode::Char(c) if !ctrl => self.branches.wizard.push_char(c),
+            _ => {}
+        }
+    }
+
+    fn create_branch(&mut self) {
+        let author = self
+            .config
+            .author
+            .clone()
+            .or_else(|| self.config.prefix.clone());
+        let prefix = self.config.ticket_prefix.clone();
+        let template = self.config.branch_template.clone();
+        let (git, wizard) = (&self.repo.git, &mut self.branches.wizard);
+        let Some(git) = git.as_deref() else {
+            self.status = "no repository".to_string();
+            return;
+        };
+        match wizard.create(git, author.as_deref(), &prefix, &template) {
+            Ok(name) => {
+                self.status = format!("created and checked out {name}");
+                self.reload_branches();
+            }
+            Err(message) => self.status = message,
+        }
+    }
+
+    pub(crate) fn selected_branch(&mut self) -> Option<commitsmith::domain::ports::BranchInfo> {
+        self.branches.list.current().cloned()
+    }
+
+    fn checkout_selected(&mut self) {
+        let Some(branch) = self.selected_branch() else {
+            return;
+        };
+        if branch.is_remote {
+            self.status = format!("{} is remote · check out a local branch", branch.name);
+            return;
+        }
+        let Some(git) = self.repo.git.as_deref() else {
+            self.status = "no repository".to_string();
+            return;
+        };
+        match git.checkout(&branch.name) {
+            Ok(()) => {
+                self.status = format!("checked out {}", branch.name);
+                self.reload_branches();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn merge_selected(&mut self) {
+        let Some(branch) = self.selected_branch() else {
+            return;
+        };
+        if branch.is_head {
+            self.status = format!("{} is already checked out", branch.name);
+            return;
+        }
+        let Some(git) = self.repo.git.as_deref() else {
+            self.status = "no repository".to_string();
+            return;
+        };
+        match git.merge(&branch.name) {
+            Ok(()) => {
+                self.status = format!("merged {} into the current branch", branch.name);
+                self.reload_branches();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn delete_selected(&mut self) {
+        let Some(branch) = self.selected_branch() else {
+            return;
+        };
+        if branch.is_head {
+            self.status = format!("{} is checked out · switch first", branch.name);
+            return;
+        }
+        if branch.is_remote {
+            self.status = format!(
+                "{} lives on the remote · delete it with push --delete",
+                branch.name
+            );
+            return;
+        }
+        if self.branches.list.confirming.as_deref() != Some(branch.name.as_str()) {
+            self.branches.list.confirming = Some(branch.name.clone());
+            self.status = format!("press d again to delete {}", branch.name);
+            return;
+        }
+        let Some(git) = self.repo.git.as_deref() else {
+            self.status = "no repository".to_string();
+            return;
+        };
+        self.branches.list.confirming = None;
+        match git.delete_branch(&branch.name) {
+            Ok(()) => {
+                self.status = format!("deleted {}", branch.name);
+                self.reload_branches();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Re-read the branch list, the branch line in the footer, and the context
+    /// the composer takes from the branch.
+    pub fn reload_branches(&mut self) {
+        if let Some(branch) = self
+            .branches
+            .list
+            .items
+            .iter()
+            .find(|branch| branch.is_head)
+        {
+            let name = Some(branch.name.clone());
+            if self.repo.branch_name != name {
+                self.repo.branch_name = name;
+                self.seed_footer();
+            }
+        }
+        let failure = {
+            let (git, branches) = (&self.repo.git, &mut self.branches.list);
+            let Some(git) = git.as_deref() else {
+                return;
+            };
+            branches.reload(git).err()
+        };
+        // The list just loaded already knows where `HEAD` is; asking the
+        // repository again was a second walk over every reference.
+        let (head, staged) = {
+            let Some(git) = self.repo.git.as_deref() else {
+                return;
+            };
+            (
+                self.branches
+                    .list
+                    .items
+                    .iter()
+                    .find(|branch| branch.is_head)
+                    .map(|branch| branch.name.clone()),
+                git.changes()
+                    .map(|files| files.iter().filter(|file| file.is_staged()).count())
+                    .unwrap_or(0),
+            )
+        };
+        self.repo.branch_name = head;
+        self.set_repo_summary(staged);
+        if let Some(error) = failure {
+            self.status = error.to_string();
+        }
+        self.apply_branch_type();
+        self.seed_footer();
+    }
+
+    /// Take the commit type from the branch kind — but only while the user has
+    /// not chosen a type themselves.
+    pub(crate) fn apply_branch_type(&mut self) {
+        if self.form.type_touched {
+            return;
+        }
+        let Some(kind) = self.branch_context().kind.map(str::to_string) else {
+            return;
+        };
+        // A profile may not have that type; then the current one stays.
+        if !self.config.type_names().contains(&kind) {
+            return;
+        }
+        if self.form.commit.kind != kind {
+            self.form.commit.kind = kind;
+            self.revalidate();
+        }
     }
 }
 
