@@ -3,7 +3,7 @@
 //! Key events come in as `crossterm` key codes — that is input, not rendering —
 //! but no widget, frame or terminal type appears here.
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
 
 pub mod branch_wizard;
 pub mod branches;
@@ -11,6 +11,7 @@ pub mod branches_view;
 pub mod composer;
 pub mod form;
 pub mod history_view;
+pub mod input;
 pub mod keys;
 pub mod log;
 pub mod navigation;
@@ -1252,9 +1253,6 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
-        if key.kind != KeyEventKind::Press {
-            return;
-        }
         // A note has done its job once the next key arrives; a problem stays.
         if self.status_is_note {
             self.status.clear();

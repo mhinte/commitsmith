@@ -8,6 +8,7 @@ pub mod footer;
 pub mod help;
 pub mod hooks_wizard;
 pub mod init;
+pub mod input;
 pub mod picker;
 pub mod setup;
 pub mod wizard;
@@ -372,7 +373,13 @@ pub fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
         },
         |app, event| {
             match event {
-                Some(Event::Key(key)) => app.handle_key(key),
+                Some(Event::Key(event)) => {
+                    // Only what the rules understand crosses the border; the rest
+                    // (releases, media keys, focus) stops here.
+                    if let Some(key) = input::translate(event) {
+                        app.handle_key(key);
+                    }
+                }
                 // A pasted block of text goes into the active field, line
                 // breaks included, instead of being replayed as key presses.
                 Some(Event::Paste(text)) => app.handle_paste(&text),
