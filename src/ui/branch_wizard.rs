@@ -10,6 +10,8 @@ use crate::app::App;
 use crate::application::branch_wizard::WizardField;
 use crate::ui::theme;
 
+use commitsmith::domain::text::fit_left;
+
 const MUTED: Style = theme::muted();
 const HINT: Style = theme::hint();
 
@@ -131,7 +133,7 @@ fn preview_lines(app: &App, area_width: u16) -> Vec<Line<'static>> {
         Ok(preview) => {
             let width = area_width.saturating_sub(4) as usize;
             lines.push(Line::styled(
-                format!("  {}", shorten(&preview.name, width)),
+                format!("  {}", fit_left(&preview.name, width)),
                 Style::default()
                     .fg(if preview.is_complete {
                         Color::Green
@@ -191,16 +193,6 @@ fn block(wizard: &crate::application::branch_wizard::BranchWizard, width: u16) -
             ))
             .right_aligned(),
         )
-}
-
-fn shorten(name: &str, width: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= width || width < 4 {
-        return name.to_string();
-    }
-    let keep = width - 1;
-    let tail: String = chars[chars.len() - keep..].iter().collect();
-    format!("…{tail}")
 }
 
 #[cfg(test)]

@@ -12,20 +12,17 @@ use ratatui::widgets::{Block, BorderType, Paragraph};
 use crate::app::App;
 use crate::ui::theme;
 
+use commitsmith::domain::text::fit_left;
+
 const MUTED: Style = theme::muted();
 const HINT: Style = theme::hint();
 
 pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
-    let mut lines: Vec<Line> = Vec::new();
+    let mut lines = Vec::new();
 
+    // Nothing to explore: say so and leave.
     if app.repo.git.is_none() {
-        lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
-            Span::styled("  no repository ", theme::warn()),
-            Span::styled("· open commitsmith inside a checkout", MUTED),
-        ]));
-        lines.push(Line::raw(""));
-        lines.push(Line::styled("  1 back to the composer", HINT));
+        lines.extend(no_repository());
         frame.render_widget(Paragraph::new(Text::from(lines)).block(block(app)), area);
         return;
     }
@@ -47,14 +44,41 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    // Keep the selected row in view without a scroll widget: the list is short
-    // and an offset is all the explorer needs.
+    lines.extend(branch_rows(app, area));
+    if let Some(confirmation) = delete_confirmation(app) {
+        lines.push(Line::raw(""));
+        lines.push(confirmation);
+    }
+
+    frame.render_widget(Paragraph::new(Text::from(lines)).block(block(app)), area);
+}
+
+/// What tab 2 says outside a checkout, and the one key that helps.
+fn no_repository() -> Vec<Line<'static>> {
+    vec![
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("  no repository ", theme::warn()),
+            Span::styled("· open commitsmith inside a checkout", MUTED),
+        ]),
+        Line::raw(""),
+        Line::styled("  1 back to the composer", HINT),
+    ]
+}
+
+/// The list, scrolled so the selected row stays in view.
+///
+/// Keep it simple on purpose: the list is short and an offset is all the
+/// explorer needs, no scroll widget.
+fn branch_rows(app: &App, area: Rect) -> Vec<Line<'static>> {
     let height = area.height.saturating_sub(2) as usize;
     let offset = app
         .branches
         .list
         .selected
         .saturating_sub(height.saturating_sub(1));
+    let width = area.width.saturating_sub(12) as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
     let mut remote_heading_drawn = false;
 
     for (index, branch) in app.branches.list.items.iter().enumerate().skip(offset) {
@@ -65,64 +89,77 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
             remote_heading_drawn = true;
             lines.push(Line::styled("  remotes", MUTED));
         }
-        let selected = index == app.branches.list.selected;
-        let marker = if selected { "▸ " } else { "  " };
-        let head = if branch.is_head { "● " } else { "○ " };
-        let width = area.width.saturating_sub(12) as usize;
-        let name = shorten(&branch.name, width);
-
-        let row = Line::from(vec![
-            Span::styled(
-                format!(" {marker}"),
-                if selected {
-                    theme::focused_label()
-                } else {
-                    MUTED
-                },
-            ),
-            Span::styled(head, if branch.is_head { theme::ok() } else { MUTED }),
-            Span::styled(
-                format!("{name:<width$}"),
-                if selected {
-                    theme::focused_value()
-                } else if branch.is_remote {
-                    MUTED
-                } else {
-                    theme::idle_row()
-                },
-            ),
-            // The sync mark sits where the upstream name used to: the numbers
-            // say more than `origin/main` and fit in a narrow panel.
-            Span::styled(
-                app.branches
-                    .list
-                    .sync_label(branch)
-                    .map(|label| format!(" {label}"))
-                    .unwrap_or_default(),
-                if selected {
-                    theme::focused_label()
-                } else {
-                    MUTED
-                },
-            ),
-        ]);
-        // The selected branch is filled, like the focused field in the composer.
-        lines.push(if selected {
-            row.style(theme::focused_row())
-        } else {
-            row
-        });
+        lines.push(branch_row(
+            app,
+            branch,
+            index == app.branches.list.selected,
+            width,
+        ));
     }
+    lines
+}
 
-    if let Some(name) = &app.branches.list.confirming {
-        lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
+/// One branch: the marker, `●` for `HEAD`, the name and the sync mark.
+fn branch_row(
+    app: &App,
+    branch: &commitsmith::domain::ports::BranchInfo,
+    selected: bool,
+    width: usize,
+) -> Line<'static> {
+    let marker = if selected { "▸ " } else { "  " };
+    let head = if branch.is_head { "● " } else { "○ " };
+    let name = fit_left(&branch.name, width);
+    let row = Line::from(vec![
+        Span::styled(
+            format!(" {marker}"),
+            if selected {
+                theme::focused_label()
+            } else {
+                MUTED
+            },
+        ),
+        Span::styled(head, if branch.is_head { theme::ok() } else { MUTED }),
+        Span::styled(
+            format!("{name:<width$}"),
+            if selected {
+                theme::focused_value()
+            } else if branch.is_remote {
+                MUTED
+            } else {
+                theme::idle_row()
+            },
+        ),
+        // The sync mark sits where the upstream name used to: the numbers say
+        // more than `origin/main` and fit in a narrow panel.
+        Span::styled(
+            app.branches
+                .list
+                .sync_label(branch)
+                .map(|label| format!(" {label}"))
+                .unwrap_or_default(),
+            if selected {
+                theme::focused_label()
+            } else {
+                MUTED
+            },
+        ),
+    ]);
+    // The selected branch is filled, like the focused field in the composer.
+    if selected {
+        row.style(theme::focused_row())
+    } else {
+        row
+    }
+}
+
+/// `d` asks once before a branch is gone.
+fn delete_confirmation(app: &App) -> Option<Line<'static>> {
+    app.branches.list.confirming.as_ref().map(|name| {
+        Line::from(vec![
             Span::styled(" delete ", theme::warn()),
             Span::styled(format!("{name} · press d again, Esc keeps it "), HINT),
-        ]));
-    }
-
-    frame.render_widget(Paragraph::new(Text::from(lines)).block(block(app)), area);
+        ])
+    })
 }
 
 fn block(app: &App) -> Block<'static> {
@@ -147,28 +184,23 @@ fn block(app: &App) -> Block<'static> {
         .title(Line::from(Span::styled(title, title_style)))
 }
 
-/// Cut a branch name to `width` characters, keeping the end where the type and
-/// ticket live in a conventional name.
-fn shorten(name: &str, width: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= width || width < 4 {
-        return name.to_string();
-    }
-    let keep = width.saturating_sub(1);
-    let tail: String = chars[chars.len() - keep..].iter().collect();
-    format!("…{tail}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The pane cuts long names with the domain rule, keeping the end where the
+    /// type and ticket live. The cutter itself lives in `domain::text::fit_left`
+    /// now — this pins the width the list passes and what the user sees.
     #[test]
-    fn shorten_keeps_the_end_of_the_name() {
+    fn a_long_branch_name_keeps_its_end() {
         assert_eq!(
-            shorten("feat/mmu/TICKET-1/add-thing", 80),
+            fit_left("feat/mmu/TICKET-1/add-thing", 80),
             "feat/mmu/TICKET-1/add-thing"
         );
-        assert_eq!(shorten("feat/mmu/TICKET-1/add-thing", 10), "…add-thing");
+        assert_eq!(fit_left("feat/mmu/TICKET-1/add-thing", 10), "…add-thing");
+        assert_eq!(
+            fit_left("feat/mmu/TICKET-1/add-thing", 10).chars().count(),
+            10
+        );
     }
 }

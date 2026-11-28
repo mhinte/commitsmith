@@ -26,28 +26,52 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_list(frame: &mut Frame, app: &App, area: Rect, matches: usize) {
-    // While a message is being rewritten the line replaces the title: it is the
+    // While a message is being rewritten the line replaces the list: it is the
     // only thing the keys act on.
     if let Some(reword) = &app.release.reword {
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(theme::focused_panel())
-            .title(Line::from(Span::styled(
-                format!(" reword {} ", reword.short_id),
-                theme::focused_panel(),
-            )));
-        let mut lines: Vec<Line> = Vec::new();
-        for row in crate::ui::form::wrap_field(&reword.text, area.width.saturating_sub(4) as usize)
-            .into_iter()
-            .take(area.height.saturating_sub(3) as usize)
-        {
-            lines.push(Line::styled(format!(" {row}"), HINT));
-        }
-        lines.push(Line::styled(" Enter writes · Esc cancels", MUTED));
-        frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
+        draw_reword(frame, reword, area);
         return;
     }
 
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::focused_panel())
+        .title(Line::from(Span::styled(
+            list_title(app, matches),
+            theme::focused_panel(),
+        )));
+
+    let height = area.height.saturating_sub(2) as usize;
+    let mut lines = commit_rows(app, height, area.width);
+    // The type summary belongs at the bottom: the title stays short, and the eye
+    // finds the counts where the list ends (Marc, 26.11.).
+    push_summary(app, height, &mut lines);
+
+    frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
+}
+
+/// The reword line: the message being rewritten, wrapped, with its keys.
+fn draw_reword(frame: &mut Frame, reword: &crate::application::release_view::Reword, area: Rect) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::focused_panel())
+        .title(Line::from(Span::styled(
+            format!(" reword {} ", reword.short_id),
+            theme::focused_panel(),
+        )));
+    let mut lines: Vec<Line> = Vec::new();
+    for row in crate::ui::form::wrap_field(&reword.text, area.width.saturating_sub(4) as usize)
+        .into_iter()
+        .take(area.height.saturating_sub(3) as usize)
+    {
+        lines.push(Line::styled(format!(" {row}"), HINT));
+    }
+    lines.push(Line::styled(" Enter writes · Esc cancels", MUTED));
+    frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
+}
+
+/// `log · 20 · ↑2 local`, or the filter while it is being typed.
+fn list_title(app: &App, matches: usize) -> String {
     // How many commits are local only: the same number the footer shows, read
     // from the sync pair the branch list already loaded — no extra git call.
     let local = app.repo.sync.map(|(ahead, _)| ahead).unwrap_or(0);
@@ -55,7 +79,7 @@ fn draw_list(frame: &mut Frame, app: &App, area: Rect, matches: usize) {
         0 => String::new(),
         ahead => format!(" · ↑{ahead} local"),
     };
-    let title = match &app.release.log.input {
+    match &app.release.log.input {
         Some(text) => format!(" filter › {text}▏ "),
         None => {
             let filter = app.release.log.filter.describe();
@@ -68,103 +92,119 @@ fn draw_list(frame: &mut Frame, app: &App, area: Rect, matches: usize) {
                 )
             }
         }
-    };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(theme::focused_panel())
-        .title(Line::from(Span::styled(title, theme::focused_panel())));
+    }
+}
 
-    let height = area.height.saturating_sub(2) as usize;
+/// The visible rows, or the one line that says why there are none.
+fn commit_rows(app: &App, height: usize, width: u16) -> Vec<Line<'static>> {
     let mut lines: Vec<Line> = Vec::new();
-
+    let matches = app.release.log.visible(&app.history.commits).len();
     if app.history.commits.is_empty() {
         lines.push(Line::styled("  no commits yet", MUTED));
-    } else if matches == 0 {
+        return lines;
+    }
+    if matches == 0 {
         lines.push(Line::styled(
             format!("  no matches for “{}”", app.release.log.filter.describe()),
             MUTED,
         ));
         lines.push(Line::styled("  c clears the filter", MUTED));
-    } else {
-        // One row is kept for the summary line at the bottom of the list.
-        let rows_height = height.saturating_sub(1).max(1);
-        let offset = app
-            .release
-            .log
-            .selected
-            .saturating_sub(rows_height.saturating_sub(1));
-        let name_width = area.width.saturating_sub(18) as usize;
-        for (index, commit) in app
-            .release
-            .log
-            .visible(&app.history.commits)
-            .iter()
-            .enumerate()
-            .skip(offset)
-        {
-            if lines.len() >= rows_height {
-                break;
-            }
-            let selected = index == app.release.log.selected;
-            let (mark, mark_style) = match app.log_mark(commit) {
-                crate::validate::Severity::Error => ("✗", theme::bad()),
-                crate::validate::Severity::Warning => ("▲", theme::warn()),
-                _ => ("✓", theme::ok()),
-            };
-            let kind = match (&commit.kind, &commit.scope) {
-                _ if commit.merge => "merge".to_string(),
-                (Some(kind), Some(scope)) => format!("{kind}({scope})"),
-                (Some(kind), None) => kind.clone(),
-                _ => "plain".to_string(),
-            };
-            let spans = vec![
-                Span::styled(
-                    if selected { " ▌" } else { "  " },
-                    if selected {
-                        theme::focused_label()
-                    } else {
-                        MUTED
-                    },
-                ),
-                Span::styled(format!(" {mark} "), mark_style),
-                Span::styled(format!("{} ", commit.short_id), HINT),
-                Span::styled(
-                    format!("{kind:<9} "),
-                    if selected {
-                        theme::focused_value()
-                    } else {
-                        theme::idle_row()
-                    },
-                ),
-                Span::styled(
-                    crate::ui::history::fit(&commit.summary, name_width),
-                    if selected {
-                        theme::focused_value()
-                    } else {
-                        HINT
-                    },
-                ),
-            ];
-            let row = Line::from(spans);
-            lines.push(if selected {
-                row.style(theme::focused_row())
+        return lines;
+    }
+
+    // One row is kept for the summary line at the bottom of the list.
+    let rows_height = height.saturating_sub(1).max(1);
+    let offset = app
+        .release
+        .log
+        .selected
+        .saturating_sub(rows_height.saturating_sub(1));
+    let name_width = width.saturating_sub(18) as usize;
+    for (index, commit) in app
+        .release
+        .log
+        .visible(&app.history.commits)
+        .iter()
+        .enumerate()
+        .skip(offset)
+    {
+        if lines.len() >= rows_height {
+            break;
+        }
+        lines.push(commit_row(
+            app,
+            commit,
+            index == app.release.log.selected,
+            name_width,
+        ));
+    }
+    lines
+}
+
+/// One commit: a lint mark, its id, the type with its scope, and the summary.
+fn commit_row(
+    app: &App,
+    commit: &crate::git::PastCommit,
+    selected: bool,
+    name_width: usize,
+) -> Line<'static> {
+    let (mark, mark_style) = match app.log_mark(commit) {
+        crate::validate::Severity::Error => ("✗", theme::bad()),
+        crate::validate::Severity::Warning => ("▲", theme::warn()),
+        _ => ("✓", theme::ok()),
+    };
+    let kind = match (&commit.kind, &commit.scope) {
+        _ if commit.merge => "merge".to_string(),
+        (Some(kind), Some(scope)) => format!("{kind}({scope})"),
+        (Some(kind), None) => kind.clone(),
+        _ => "plain".to_string(),
+    };
+    let row = Line::from(vec![
+        Span::styled(
+            if selected { " ▌" } else { "  " },
+            if selected {
+                theme::focused_label()
             } else {
-                row
-            });
-        }
+                MUTED
+            },
+        ),
+        Span::styled(format!(" {mark} "), mark_style),
+        Span::styled(format!("{} ", commit.short_id), HINT),
+        Span::styled(
+            format!("{kind:<9} "),
+            if selected {
+                theme::focused_value()
+            } else {
+                theme::idle_row()
+            },
+        ),
+        Span::styled(
+            fit(&commit.summary, name_width),
+            if selected {
+                theme::focused_value()
+            } else {
+                HINT
+            },
+        ),
+    ]);
+    if selected {
+        row.style(theme::focused_row())
+    } else {
+        row
     }
+}
 
-    // The type summary belongs at the bottom: the title stays short, and the eye
-    // finds the counts where the list ends (Marc, 26.11.).
-    if height > 1 && !app.history.commits.is_empty() {
-        let counts = type_counts(&app.history.commits);
-        if !counts.is_empty() {
-            lines.truncate(height - 1);
-            lines.push(Line::styled(format!(" {counts}"), MUTED));
-        }
+/// `feat 12 · fix 3` under the list, in the row the list keeps for it.
+fn push_summary(app: &App, height: usize, lines: &mut Vec<Line<'static>>) {
+    if height <= 1 || app.history.commits.is_empty() {
+        return;
     }
-
-    frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
+    let counts = type_counts(&app.history.commits);
+    if counts.is_empty() {
+        return;
+    }
+    lines.truncate(height - 1);
+    lines.push(Line::styled(format!(" {counts}"), MUTED));
 }
 
 fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
