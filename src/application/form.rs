@@ -321,6 +321,69 @@ impl Form {
     }
 }
 
+impl App {
+    /// What the branch says about a message here: type and ticket.
+    pub fn branch_context(&self) -> commitsmith::domain::prefill::Context {
+        self.repo
+            .branch_name
+            .as_deref()
+            .map(commitsmith::domain::prefill::context)
+            .unwrap_or_default()
+    }
+
+    /// Who the co-author line names: the configured text, else the handle.
+    pub fn co_author_name(&self) -> Option<String> {
+        self.config
+            .co_author_name
+            .clone()
+            .or_else(|| self.config.prefix.clone())
+            .filter(|name| !name.trim().is_empty())
+    }
+
+    /// Suggested footer for a new message: the branch's ticket as the reference
+    /// and — unless switched off — the co-author line. Both come from
+    /// `domain::prefill`, the same place the `prepare-commit-msg` hook reads.
+    pub fn suggested_footer(&self) -> Option<String> {
+        let co_author = self
+            .config
+            .co_author
+            .then(|| self.co_author_name())
+            .flatten();
+        let branch = self.repo.branch_name.as_deref().unwrap_or_default();
+        let lines = commitsmith::domain::prefill::footer_lines(
+            branch,
+            &self.config.reference,
+            co_author.as_deref(),
+        );
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    pub(crate) fn seed_footer(&mut self) {
+        let untouched = self.form.commit.footer.trim().is_empty()
+            || self.form.footer_seed.as_deref() == Some(self.form.commit.footer.as_str());
+        if !untouched {
+            return;
+        }
+        match self.suggested_footer() {
+            Some(footer) => {
+                self.form.commit.footer.clone_from(&footer);
+                self.form.cursors[FIELDS.iter().position(|f| *f == Field::Footer).unwrap_or(0)] =
+                    self.form.commit.footer.chars().count();
+                self.form.footer_seed = Some(footer);
+            }
+            None => {
+                // The suggestion is gone (no ticket, no co-author): clear what it
+                // wrote, but only that.
+                if self.form.footer_seed.is_some() {
+                    self.form.commit.footer.clear();
+                    self.form.footer_seed = None;
+                }
+            }
+        }
+        self.revalidate();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Cleared, Form};

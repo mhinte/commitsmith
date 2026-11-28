@@ -8,6 +8,9 @@ use std::cell::RefCell;
 use commitsmith::domain::errors::GitError;
 use commitsmith::domain::ports::{ChangedFile, GitRepository};
 
+use super::*;
+use crate::application::input::{Code as KeyCode, Key as KeyEvent};
+
 /// A destructive action waiting for a second keypress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
@@ -180,6 +183,171 @@ impl Staging {
         let diff = repo.diff(&file.path, self.selected_staged)?;
         self.set_diff(diff);
         Ok(())
+    }
+}
+
+impl App {
+    /// Keys of the file list on tab 2: the same Space stages, the same arrows move.
+    pub(crate) fn files_key(&mut self, key: KeyEvent) {
+        // A destructive action asks first: `y` does it, anything else drops it.
+        if let Some(pending) = self.branches.files.confirm.take() {
+            self.answer_confirm(pending, key);
+            return;
+        }
+        match key.code {
+            KeyCode::Down | KeyCode::Up => {
+                // A message about the last action must not follow the cursor.
+                self.status.clear();
+                if let Some(git) = self.repo.git.as_deref() {
+                    let delta = if key.code == KeyCode::Down { 1 } else { -1 };
+                    self.branches.files.move_by(delta, git);
+                }
+            }
+            KeyCode::Char(' ') | KeyCode::Enter => {
+                let outcome = match self.repo.git.as_deref() {
+                    Some(git) => self
+                        .branches
+                        .files
+                        .toggle(git)
+                        .map(|message| (message, self.branches.files.show_diff)),
+                    None => return,
+                };
+                match outcome {
+                    Ok((message, diff_open)) => {
+                        self.status = message;
+                        // The list cleared its diff when it reloaded; with the
+                        // pane open that looked like an empty file.
+                        if diff_open {
+                            if let Some(git) = self.repo.git.as_deref() {
+                                let _ = self.branches.files.refresh_diff(git);
+                            }
+                        }
+                        self.refresh_sync();
+                        self.refresh_repo_line();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
+            KeyCode::Char('v') => {
+                if self.branches.files.show_diff {
+                    // Second press: close it and keep the list.
+                    self.branches.files.show_diff = false;
+                    self.branches.panel = Panel::Files;
+                    return;
+                }
+                // Only now is the diff worth a process.
+                self.branches.files.show_diff = true;
+                self.branches.panel = Panel::Diff;
+                if let Some(git) = self.repo.git.as_deref() {
+                    let _ = self.branches.files.refresh_diff(git);
+                }
+            }
+            // `r` takes the file out of the index, `x` throws its changes away,
+            // `z` parks everything and `Z` takes the newest stash back.
+            KeyCode::Char('r') => self.unstage_selected(),
+            KeyCode::Char('x') => self.ask_confirm(),
+            KeyCode::Char('z') => self.stash_now(),
+            KeyCode::Char('Z') => {
+                self.branches.files.confirm = Some(Confirm::StashPop);
+                self.status = "take the newest stash back? y confirms".to_string();
+            }
+            _ => {}
+        }
+    }
+
+    /// `r`: the file leaves the index, the working tree keeps its changes.
+    fn unstage_selected(&mut self) {
+        let Some(git) = self.repo.git.as_deref() else {
+            return;
+        };
+        let Some(path) = self.branches.files.selected_path() else {
+            self.status = "nothing selected".to_string();
+            return;
+        };
+        if !self.branches.files.selected_is_staged() {
+            self.status = format!("{path} is not staged");
+            return;
+        }
+        if let Err(error) = git.unstage(&path) {
+            self.status = error.to_string();
+            return;
+        }
+        self.status = format!("{path} left the index, the changes stayed");
+        self.reload_staging();
+        self.refresh_sync();
+        self.refresh_repo_line();
+    }
+
+    /// `x`: ask before the working-tree changes of the file are thrown away.
+    fn ask_confirm(&mut self) {
+        let Some(path) = self.branches.files.selected_path() else {
+            self.status = "nothing selected".to_string();
+            return;
+        };
+        if !self.branches.files.selected_has_worktree_changes() {
+            self.status = format!("{path} has no unstaged changes to throw away");
+            return;
+        }
+        self.status = format!("throw away the changes in {path}? y confirms");
+        self.branches.files.confirm = Some(Confirm::Discard(path));
+    }
+
+    pub(crate) fn answer_confirm(&mut self, pending: Confirm, key: KeyEvent) {
+        if key.code != KeyCode::Char('y') {
+            self.status = "cancelled".to_string();
+            return;
+        }
+        let Some(git) = self.repo.git.as_deref() else {
+            return;
+        };
+        let outcome = match pending {
+            Confirm::Discard(path) => git.discard(&path).map(|_| format!("discarded {path}")),
+            Confirm::StashPop => git
+                .stash_pop()
+                .map(|_| "took the newest stash back".to_string()),
+        };
+        match outcome {
+            Ok(message) => {
+                self.status = message;
+                self.reload_staging();
+                self.refresh_sync();
+                self.refresh_repo_line();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// `z`: park every change, tracked or not, in one stash entry.
+    fn stash_now(&mut self) {
+        let branch = self
+            .repo
+            .branch_name
+            .clone()
+            .unwrap_or_else(|| "detached".to_string());
+        let message = format!("commitsmith {branch}");
+        let Some(git) = self.repo.git.as_deref() else {
+            return;
+        };
+        match git.stash(&message) {
+            Ok(()) => {
+                self.status = "parked in a stash · Z takes it back".to_string();
+                self.reload_staging();
+                self.refresh_sync();
+                self.refresh_repo_line();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Re-read the changed files and the diff of the highlighted one.
+    pub fn reload_staging(&mut self) {
+        let (git, staging) = (&self.repo.git, &mut self.branches.files);
+        let Some(git) = git.as_deref() else {
+            return;
+        };
+        if let Err(error) = staging.reload(git) {
+            self.status = error.to_string();
+        }
     }
 }
 
