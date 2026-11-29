@@ -90,26 +90,72 @@ pub fn download(version: &str, asset: &str, dir: &Path) -> Result<PathBuf, Strin
     let actual = sha256(&path)?;
     if actual != expected {
         return Err(format!(
-            "checksum mismatch for {asset}\nexpected {expected}\ngot      {actual}"
+            "checksum mismatch for {asset}\nexpected {expected:?}\ngot      {actual:?}"
         ));
     }
     Ok(path)
 }
 
-/// `sha256sum` / `shasum -a 256`, whichever this machine has.
+/// The hash of a file: `sha256sum`, `shasum -a 256` or Windows' `certutil`,
+/// whichever this machine has.
+///
+/// Git for Windows brings the first two only when its `usr/bin` is on `PATH`,
+/// which it is not in PowerShell — so `certutil` is not a luxury, it is the only
+/// one a plain Windows install has.
 fn sha256(path: &Path) -> Result<String, String> {
-    for (program, args) in [("sha256sum", vec![]), ("shasum", vec!["-a", "256"])] {
-        let Ok(output) = Command::new(program).args(&args).arg(path).output() else {
+    let mut tried: Vec<String> = Vec::new();
+    for program in ["sha256sum", "shasum", "certutil"] {
+        let mut command = Command::new(program);
+        match program {
+            "shasum" => command.args(["-a", "256"]),
+            // `certutil -hashfile <path> SHA256`
+            "certutil" => command.args(["-hashfile"]),
+            _ => &mut command,
+        };
+        command.arg(path);
+        if program == "certutil" {
+            command.arg("SHA256");
+        }
+        let Ok(output) = command.output() else {
+            tried.push(format!("{program} not found"));
             continue;
         };
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout).to_string();
-            if let Some(sum) = text.split_whitespace().next() {
-                return Ok(sum.to_lowercase());
-            }
+        if !output.status.success() {
+            tried.push(format!("{program} failed"));
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        match first_hex64(&text) {
+            Some(sum) => return Ok(sum),
+            None => tried.push(format!("{program} printed no sha256")),
         }
     }
-    Err("no sha256sum or shasum on this machine".to_string())
+    Err(format!(
+        "cannot compute a sha256 here ({})",
+        tried.join(", ")
+    ))
+}
+
+/// The first sha256 in a tool's output.
+///
+/// Not "the first word": `sha256sum` prints `hash  file`, `certutil` prints the
+/// hash with spaces between the byte pairs, and a Windows shell can hand a value
+/// over with a `\` in front. One rule that covers all three: the first run of 64
+/// hex characters, on a token of its own or squeezed out of a line that holds
+/// nothing else.
+fn first_hex64(text: &str) -> Option<String> {
+    if let Some(token) = text.split_whitespace().find(|token| {
+        let token = token.trim_start_matches(|c: char| !c.is_ascii_hexdigit());
+        token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit())
+    }) {
+        let token = token.trim_start_matches(|c: char| !c.is_ascii_hexdigit());
+        return Some(token.to_ascii_lowercase());
+    }
+    text.lines().find_map(|line| {
+        let squeezed: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        (squeezed.len() == 64 && squeezed.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| squeezed.to_ascii_lowercase())
+    })
 }
 
 /// Unpack the archive and hand back the binary inside it.
@@ -318,5 +364,51 @@ pub fn run(check_only: bool) -> Result<Outcome, String> {
                 to: latest,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_hex64;
+
+    const SUM: &str = "c316caa6479076b6e308ade3dd957f0b16fecd7b4a2357e9fa380840f290fcda";
+
+    #[test]
+    fn gnu_sha256sum_output_is_read() {
+        assert_eq!(
+            first_hex64(&format!(
+                "{SUM}  commitsmith-0.32.4-x86_64-unknown-linux-musl.tar.gz"
+            )),
+            Some(SUM.to_string())
+        );
+    }
+
+    #[test]
+    fn certutil_output_is_read() {
+        // Byte pairs, one line, a label above and a note below.
+        let spaced: Vec<String> = SUM
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| String::from_utf8_lossy(pair).to_string())
+            .collect();
+        let text = format!(
+            "SHA256 hash of file C:\\tmp\\x.zip:\n{}\nCertUtil: -hashfile command completed successfully.\n",
+            spaced.join(" ")
+        );
+        assert_eq!(first_hex64(&text), Some(SUM.to_string()));
+    }
+
+    #[test]
+    fn a_stray_prefix_does_not_hide_the_hash() {
+        assert_eq!(
+            first_hex64(&format!("\\{SUM}  file")),
+            Some(SUM.to_string())
+        );
+    }
+
+    #[test]
+    fn output_without_a_hash_is_not_mistaken_for_one() {
+        assert_eq!(first_hex64("CertUtil: -hashfile command failed"), None);
+        assert_eq!(first_hex64(""), None);
     }
 }

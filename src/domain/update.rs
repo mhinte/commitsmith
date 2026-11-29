@@ -88,15 +88,32 @@ pub fn decide(current: Option<SemVer>, tag: &str) -> Decision {
 }
 
 /// The line for our file out of a `SHA256SUMS` file.
+///
+/// Tolerant on purpose, because the file is assembled from three machines: GNU
+/// `sha256sum` writes two spaces, some tools mark binary mode with `*` in front
+/// of the name, a line may carry a Windows path, and PowerShell's `Set-Content`
+/// ends its line with CR. The rule that survives all of them: on a line that
+/// names our asset, the first run of 64 hex characters is the sum.
+///
+/// This exact tolerance is the fix for the 0.32.4 bug: the zip line ended in
+/// CRLF, the old parser compared two strings that looked identical on screen.
 pub fn checksum_for<'a>(sums: &'a str, asset: &str) -> Option<&'a str> {
     sums.lines().find_map(|line| {
-        let mut parts = line.split_whitespace();
-        let sum = parts.next()?;
-        let name = parts.next()?;
-        // Some tools prefix the name with `*` for binary mode.
-        let name = name.trim_start_matches('*');
-        (name == asset && sum.chars().all(|c| c.is_ascii_hexdigit()) && sum.len() == 64)
-            .then_some(sum)
+        let line = line.trim_end_matches('\r');
+        let names_asset = line.split_whitespace().skip(1).any(|part| {
+            part.trim_start_matches(['*', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(asset))
+        });
+        if !names_asset {
+            return None;
+        }
+        let sum = line
+            .split_whitespace()
+            .next()?
+            .trim_start_matches(|c: char| !c.is_ascii_hexdigit());
+        (sum.len() == 64 && sum.chars().all(|c| c.is_ascii_hexdigit())).then_some(sum)
     })
 }
 
@@ -184,5 +201,36 @@ mod tests {
             None
         );
         assert_eq!(checksum_for("abc  file.tar.gz\n", "file.tar.gz"), None);
+    }
+
+    /// The 0.32.4 failure: the zip line was written on Windows, so it ends in
+    /// CRLF. On screen the two hashes looked identical.
+    #[test]
+    fn a_line_written_on_windows_still_yields_its_sum() {
+        let sum = "c316caa6479076b6e308ade3dd957f0b16fecd7b4a2357e9fa380840f290fcda";
+        let sums = format!("{sum}  commitsmith-0.32.4-x86_64-pc-windows-msvc.zip\r\n");
+        assert_eq!(
+            checksum_for(&sums, "commitsmith-0.32.4-x86_64-pc-windows-msvc.zip"),
+            Some(sum)
+        );
+    }
+
+    /// GNU writes two spaces, some tools mark binary mode with `*`, and a line
+    /// copied from a Windows shell may carry a path.
+    #[test]
+    fn the_markers_around_a_name_do_not_matter() {
+        let sum = "a".repeat(64);
+        for line in [
+            format!("{sum} *file.zip\n"),
+            format!("{sum}  C:\\dist\\file.zip\n"),
+            format!("{sum}  ./file.zip\r\n"),
+            format!("{sum}\tfile.zip\n"),
+        ] {
+            assert_eq!(
+                checksum_for(&line, "file.zip"),
+                Some(sum.as_str()),
+                "{line:?}"
+            );
+        }
     }
 }
