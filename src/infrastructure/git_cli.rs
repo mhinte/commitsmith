@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::errors::GitError;
 use crate::domain::history::{PastCommit, ScopeInfo};
-use crate::domain::ports::{BranchInfo, BranchOverview, ChangedFile, GitRepository};
+use crate::domain::ports::{
+    BranchInfo, BranchOverview, ChangedFile, GitBranch, GitRead, GitRemote, GitWrite,
+};
 use crate::infrastructure::gix_repo::{GixRepo, file_state};
 
 /// A repository that reads with `gix` and writes with `git`.
@@ -174,18 +176,16 @@ pub(crate) fn classify(args: &[&str], stderr: &str, workdir: &Path) -> GitError 
     GitError::remote(operation, stderr.to_string())
 }
 
-impl GitRepository for GitBackend {
+impl GitRead for GitBackend {
     fn current_branch(&self) -> Result<Option<BranchInfo>, GitError> {
         self.reader.current_branch()
     }
-
     /// Read the branches with `git`, not from the cached `gix` snapshot: a
     /// checkout rewrites `HEAD` behind that snapshot, which is why a freshly
     /// created branch used to stay grey until the program was restarted.
     fn branches(&self) -> Result<Vec<BranchInfo>, GitError> {
         Ok(self.branch_overview()?.branches)
     }
-
     /// One `for-each-ref` answers both questions: the branches and how far each
     /// one is from its upstream.
     fn branch_overview(&self) -> Result<BranchOverview, GitError> {
@@ -197,7 +197,6 @@ impl GitRepository for GitBackend {
         ])?;
         Ok(parse_branch_overview(&output))
     }
-
     fn changes(&self) -> Result<Vec<ChangedFile>, GitError> {
         // `git status` is the authority for untracked, ignored and conflict
         // states; reimplementing that with `gix` would only add a second truth.
@@ -208,19 +207,15 @@ impl GitRepository for GitBackend {
         let output = self.git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
         Ok(parse_status(&output))
     }
-
     fn recent_commits(&self, limit: usize) -> Result<Vec<PastCommit>, GitError> {
         self.reader.recent_commits(limit)
     }
-
     fn tags(&self) -> Result<Vec<String>, GitError> {
         self.reader.tags()
     }
-
     fn scopes(&self, configured: &[String], depth: usize) -> Result<ScopeInfo, GitError> {
         self.reader.scopes(configured, depth)
     }
-
     fn commits_since(
         &self,
         since: Option<&str>,
@@ -228,7 +223,6 @@ impl GitRepository for GitBackend {
     ) -> Result<Vec<crate::domain::history::PastCommit>, GitError> {
         self.reader.commits_since(since, limit)
     }
-
     fn commits_not_on(&self, base: &str, limit: usize) -> Result<Vec<PastCommit>, GitError> {
         // The merge base is the honest cut: everything after it is this branch's
         // own work. Walking far enough matters — the base can be deep.
@@ -244,7 +238,6 @@ impl GitRepository for GitBackend {
         // window.
         self.reader.commits_before(sha, limit)
     }
-
     /// `git log -1 --format=%B` — the message as it was recorded, footers and all,
     /// so amending it cannot silently drop a `BREAKING CHANGE:` line.
     fn head_message(&self) -> Result<Option<String>, GitError> {
@@ -255,14 +248,6 @@ impl GitRepository for GitBackend {
             Err(error) => Err(error),
         }
     }
-
-    /// Replace the message of the last commit. The tree is untouched, so this is
-    /// only about words — `--only` would silently drop staged files.
-    fn amend(&self, message: &str) -> Result<String, GitError> {
-        let output = self.git(&["commit", "--amend", "-m", message])?;
-        short_id(&output).ok_or_else(|| GitError::invalid_state("git printed no commit id"))
-    }
-
     fn local_commits(&self) -> Result<Vec<String>, GitError> {
         match self.git(&["rev-list", "@{upstream}..HEAD"]) {
             Ok(out) => Ok(out
@@ -277,7 +262,68 @@ impl GitRepository for GitBackend {
             Err(error) => Err(error),
         }
     }
-
+    /// `git show --name-status` for one commit. Through the shared `git` helper,
+    /// so a failure is classified and reported instead of silently yielding an
+    /// empty list.
+    fn commit_files(&self, id: &str) -> Result<Vec<String>, GitError> {
+        let output = self.git(&[
+            "show",
+            "--no-commit-id",
+            "--name-status",
+            "--format=",
+            "-M",
+            id,
+        ])?;
+        Ok(parse_name_status(&output))
+    }
+    fn staged_diff(&self) -> Result<String, GitError> {
+        // `-U0` keeps it small: the hints only look at added lines.
+        self.git(&["diff", "--cached", "-U0", "--no-color"])
+    }
+    fn diff(&self, path: &str, staged: bool) -> Result<String, GitError> {
+        // No pager, no colour: the pane decides how to paint the hunks.
+        let args: Vec<&str> = if staged {
+            vec![
+                "diff",
+                "--cached",
+                "--no-color",
+                "--no-ext-diff",
+                "--",
+                path,
+            ]
+        } else {
+            vec!["diff", "--no-color", "--no-ext-diff", "--", path]
+        };
+        self.git(&args)
+    }
+    fn branch_sync(&self) -> Result<Vec<(String, usize, usize)>, GitError> {
+        Ok(self.branch_overview()?.sync)
+    }
+    /// `git rev-list --left-right --count HEAD...@{upstream}` answers both numbers
+    /// in one call: left is ahead, right is behind. A missing upstream is not an
+    /// error — it is a state the caller has to explain to the user — and git
+    /// says so itself ("no upstream configured"), so there is no probing call
+    /// in front of this one.
+    fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError> {
+        let output = match self.git(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])
+        {
+            Ok(output) => output,
+            Err(GitError::InvalidState { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut parts = output.split_whitespace();
+        let ahead: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let behind: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        Ok(Some((ahead, behind)))
+    }
+}
+impl GitWrite for GitBackend {
+    /// Replace the message of the last commit. The tree is untouched, so this is
+    /// only about words — `--only` would silently drop staged files.
+    fn amend(&self, message: &str) -> Result<String, GitError> {
+        let output = self.git(&["commit", "--amend", "-m", message])?;
+        short_id(&output).ok_or_else(|| GitError::invalid_state("git printed no commit id"))
+    }
     /// Rewrite one local commit message with a scripted `rebase -i`.
     ///
     /// Measured on git 2.47: the sequence editor gets the todo file as an
@@ -364,54 +410,14 @@ impl GitRepository for GitBackend {
             .to_string();
         Err(GitError::invalid_state(format!("reword failed: {reason}")))
     }
-
-    /// `git show --name-status` for one commit. Through the shared `git` helper,
-    /// so a failure is classified and reported instead of silently yielding an
-    /// empty list.
-    fn commit_files(&self, id: &str) -> Result<Vec<String>, GitError> {
-        let output = self.git(&[
-            "show",
-            "--no-commit-id",
-            "--name-status",
-            "--format=",
-            "-M",
-            id,
-        ])?;
-        Ok(parse_name_status(&output))
-    }
-
-    fn staged_diff(&self) -> Result<String, GitError> {
-        // `-U0` keeps it small: the hints only look at added lines.
-        self.git(&["diff", "--cached", "-U0", "--no-color"])
-    }
-
-    fn diff(&self, path: &str, staged: bool) -> Result<String, GitError> {
-        // No pager, no colour: the pane decides how to paint the hunks.
-        let args: Vec<&str> = if staged {
-            vec![
-                "diff",
-                "--cached",
-                "--no-color",
-                "--no-ext-diff",
-                "--",
-                path,
-            ]
-        } else {
-            vec!["diff", "--no-color", "--no-ext-diff", "--", path]
-        };
-        self.git(&args)
-    }
-
     fn stage(&self, path: &str) -> Result<(), GitError> {
         self.git(&["add", "--", path]).map(|_| ())
     }
-
     /// `-A` with both sides: the new path goes in, the old one is recorded as
     /// deleted. With the new path alone the move never reaches the index.
     fn stage_move(&self, origin: &str, path: &str) -> Result<(), GitError> {
         self.git(&["add", "-A", "--", origin, path]).map(|_| ())
     }
-
     fn unstage(&self, path: &str) -> Result<(), GitError> {
         // `reset --` puts the index back to HEAD and also handles a *staged
         // deletion*, which `restore --staged` refuses ("pathspec did not
@@ -424,7 +430,6 @@ impl GitRepository for GitBackend {
         };
         self.git(&args).map(|_| ())
     }
-
     /// Both sides, or the old path keeps sitting in the index as a deletion.
     fn unstage_move(&self, origin: &str, path: &str) -> Result<(), GitError> {
         let args: Vec<&str> = if self.has_head {
@@ -434,79 +439,49 @@ impl GitRepository for GitBackend {
         };
         self.git(&args).map(|_| ())
     }
-
     fn discard(&self, path: &str) -> Result<(), GitError> {
         // `restore` without `--staged` rewrites the file from the index; that is
         // what "discard my changes" means and it cannot be undone.
         self.git(&["restore", "--", path]).map(|_| ())
     }
-
     fn stash(&self, message: &str) -> Result<(), GitError> {
         self.git(&["stash", "push", "-u", "-m", message])
             .map(|_| ())
     }
-
     fn stash_pop(&self) -> Result<(), GitError> {
         self.git(&["stash", "pop"]).map(|_| ())
     }
-
     fn commit(&self, message: &str) -> Result<String, GitError> {
         let output = self.git(&["commit", "-m", message])?;
         short_id(&output).ok_or_else(|| GitError::invalid_state("git printed no commit id"))
     }
-
-    fn checkout(&self, branch: &str) -> Result<(), GitError> {
-        self.git(&["checkout", branch]).map(|_| ())
-    }
-
-    fn create_branch(&self, name: &str) -> Result<(), GitError> {
-        self.git(&["checkout", "-b", name]).map(|_| ())
-    }
-
-    fn merge(&self, branch: &str) -> Result<(), GitError> {
-        self.git(&["merge", "--no-edit", branch]).map(|_| ())
-    }
-
-    fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
-        self.git(&["branch", "-d", branch]).map(|_| ())
-    }
-
-    fn pull(&self) -> Result<(), GitError> {
-        self.git(&["pull", "--ff-only"]).map(|_| ())
-    }
-
-    fn push(&self) -> Result<(), GitError> {
-        self.git(&["push"]).map(|_| ())
-    }
-
-    fn branch_sync(&self) -> Result<Vec<(String, usize, usize)>, GitError> {
-        Ok(self.branch_overview()?.sync)
-    }
-
-    fn fetch(&self) -> Result<(), GitError> {
-        self.git(&["fetch", "--prune", "--quiet"]).map(|_| ())
-    }
-
     fn create_tag(&self, tag: &str, message: &str) -> Result<(), GitError> {
         self.git(&["tag", "-a", tag, "-m", message]).map(|_| ())
     }
-
-    /// `git rev-list --left-right --count HEAD...@{upstream}` answers both numbers
-    /// in one call: left is ahead, right is behind. A missing upstream is not an
-    /// error — it is a state the caller has to explain to the user — and git
-    /// says so itself ("no upstream configured"), so there is no probing call
-    /// in front of this one.
-    fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError> {
-        let output = match self.git(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])
-        {
-            Ok(output) => output,
-            Err(GitError::InvalidState { .. }) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let mut parts = output.split_whitespace();
-        let ahead: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
-        let behind: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
-        Ok(Some((ahead, behind)))
+}
+impl GitBranch for GitBackend {
+    fn checkout(&self, branch: &str) -> Result<(), GitError> {
+        self.git(&["checkout", branch]).map(|_| ())
+    }
+    fn create_branch(&self, name: &str) -> Result<(), GitError> {
+        self.git(&["checkout", "-b", name]).map(|_| ())
+    }
+    fn merge(&self, branch: &str) -> Result<(), GitError> {
+        self.git(&["merge", "--no-edit", branch]).map(|_| ())
+    }
+    fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
+        self.git(&["branch", "-d", branch]).map(|_| ())
+    }
+}
+impl GitRemote for GitBackend {
+    fn pull(&self) -> Result<(), GitError> {
+        self.git(&["pull", "--ff-only"]).map(|_| ())
+    }
+    fn push(&self) -> Result<(), GitError> {
+        self.git(&["push"]).map(|_| ())
+    }
+    fn fetch(&self) -> Result<(), GitError> {
+        self.git(&["fetch", "--prune", "--quiet"]).map(|_| ())
     }
 }
 

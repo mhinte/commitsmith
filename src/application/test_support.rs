@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 
 use commitsmith::domain::errors::ConfigError;
 use commitsmith::domain::ports::{
-    BranchInfo, ChangedFile, ConfigDocument, ConfigStore, FileState, GitRepository,
+    BranchInfo, ChangedFile, ConfigDocument, ConfigStore, FileState, GitBranch, GitRead, GitRemote,
+    GitWrite,
 };
 
 /// A repository that records what the surface asked it to do.
@@ -82,37 +83,21 @@ impl RecordingGit {
     }
 }
 
-impl GitRepository for RecordingGit {
+impl GitRead for RecordingGit {
     fn current_branch(&self) -> Result<Option<BranchInfo>, GitError> {
         Ok(self.branches.borrow().iter().find(|b| b.is_head).cloned())
     }
-
     fn branches(&self) -> Result<Vec<BranchInfo>, GitError> {
         Ok(self.branches.borrow().clone())
     }
-
     fn local_commits(&self) -> Result<Vec<String>, GitError> {
         self.calls.borrow_mut().push("local_commits".to_string());
         Ok(self.local.clone())
     }
-
-    fn reword_header(&self, target: &str, header: &str) -> Result<(), GitError> {
-        self.calls
-            .borrow_mut()
-            .push(format!("reword {target} {header}"));
-        Ok(())
-    }
-
     fn head_message(&self) -> Result<Option<String>, GitError> {
         self.calls.borrow_mut().push("head_message".to_string());
         Ok(self.head.borrow().clone())
     }
-
-    fn amend(&self, message: &str) -> Result<String, GitError> {
-        self.calls.borrow_mut().push(format!("amend {message}"));
-        Ok("abc1234".to_string())
-    }
-
     fn commit_files(&self, id: &str) -> Result<Vec<String>, GitError> {
         self.calls.borrow_mut().push(format!("commit_files {id}"));
         Ok(match self.file_lists.get(id) {
@@ -120,30 +105,70 @@ impl GitRepository for RecordingGit {
             None => vec![format!("M {id}.rs")],
         })
     }
-
     fn diff(&self, path: &str, staged: bool) -> Result<String, GitError> {
         self.calls
             .borrow_mut()
             .push(format!("diff {path} staged={staged}"));
         Ok(format!("diff --git a/{path} b/{path}\n+added\n-removed\n"))
     }
-
     fn changes(&self) -> Result<Vec<ChangedFile>, GitError> {
         Ok(self.files.borrow().clone())
     }
-
     fn recent_commits(&self, _limit: usize) -> Result<Vec<PastCommit>, GitError> {
         Ok(Vec::new())
     }
-
     fn tags(&self) -> Result<Vec<String>, GitError> {
         Ok(Vec::new())
     }
-
     fn scopes(&self, _configured: &[String], _depth: usize) -> Result<ScopeInfo, GitError> {
         Ok(ScopeInfo::default())
     }
-
+    fn commits_since(
+        &self,
+        _since: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PastCommit>, GitError> {
+        Ok(self.commits.borrow().iter().take(limit).cloned().collect())
+    }
+    fn branch_overview(&self) -> Result<commitsmith::domain::ports::BranchOverview, GitError> {
+        self.calls.borrow_mut().push("branch_overview".to_string());
+        Ok(commitsmith::domain::ports::BranchOverview {
+            branches: self.branches.borrow().clone(),
+            sync: self.branch_sync()?,
+        })
+    }
+    fn branch_sync(&self) -> Result<Vec<(String, usize, usize)>, GitError> {
+        Ok(self
+            .sync_map
+            .iter()
+            .map(|(name, (ahead, behind))| (name.clone(), *ahead, *behind))
+            .collect())
+    }
+    fn commits_not_on(
+        &self,
+        base: &str,
+        _limit: usize,
+    ) -> Result<Vec<commitsmith::domain::history::PastCommit>, GitError> {
+        // A read, not an action: it stays out of the call log.
+        let _ = base;
+        Ok(self.commits.borrow().clone())
+    }
+    fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError> {
+        // A read: it must not show up in the call log that tests compare against.
+        Ok(self.sync)
+    }
+}
+impl GitWrite for RecordingGit {
+    fn reword_header(&self, target: &str, header: &str) -> Result<(), GitError> {
+        self.calls
+            .borrow_mut()
+            .push(format!("reword {target} {header}"));
+        Ok(())
+    }
+    fn amend(&self, message: &str) -> Result<String, GitError> {
+        self.calls.borrow_mut().push(format!("amend {message}"));
+        Ok("abc1234".to_string())
+    }
     fn stage(&self, path: &str) -> Result<(), GitError> {
         self.calls.borrow_mut().push(format!("stage {path}"));
         let mut files = self.files.borrow_mut();
@@ -156,7 +181,6 @@ impl GitRepository for RecordingGit {
         }
         Ok(())
     }
-
     fn unstage_move(&self, origin: &str, path: &str) -> Result<(), GitError> {
         self.calls
             .borrow_mut()
@@ -168,7 +192,6 @@ impl GitRepository for RecordingGit {
         }
         Ok(())
     }
-
     fn stage_move(&self, origin: &str, path: &str) -> Result<(), GitError> {
         self.calls
             .borrow_mut()
@@ -180,7 +203,6 @@ impl GitRepository for RecordingGit {
         }
         Ok(())
     }
-
     fn discard(&self, path: &str) -> Result<(), GitError> {
         self.calls.borrow_mut().push(format!("discard {path}"));
         let mut files = self.files.borrow_mut();
@@ -190,17 +212,14 @@ impl GitRepository for RecordingGit {
         }
         Ok(())
     }
-
     fn stash(&self, message: &str) -> Result<(), GitError> {
         self.calls.borrow_mut().push(format!("stash {message}"));
         Ok(())
     }
-
     fn stash_pop(&self) -> Result<(), GitError> {
         self.calls.borrow_mut().push("stash pop".to_string());
         Ok(())
     }
-
     fn unstage(&self, path: &str) -> Result<(), GitError> {
         self.calls.borrow_mut().push(format!("unstage {path}"));
         let mut files = self.files.borrow_mut();
@@ -210,18 +229,24 @@ impl GitRepository for RecordingGit {
         }
         Ok(())
     }
-
     fn commit(&self, message: &str) -> Result<String, GitError> {
         self.calls.borrow_mut().push(format!("commit {message}"));
         Ok("abc1234".to_string())
     }
-
+    fn create_tag(&self, tag: &str, _message: &str) -> Result<(), GitError> {
+        self.calls.borrow_mut().push(format!("tag {tag}"));
+        match &self.tag_error {
+            Some(message) => Err(GitError::remote("tag", message.clone())),
+            None => Ok(()),
+        }
+    }
+}
+impl GitBranch for RecordingGit {
     fn checkout(&self, branch: &str) -> Result<(), GitError> {
         self.calls.borrow_mut().push(format!("checkout {branch}"));
         self.set_head(branch);
         Ok(())
     }
-
     fn create_branch(&self, name: &str) -> Result<(), GitError> {
         self.calls.borrow_mut().push(format!("create {name}"));
         if self.create_fails {
@@ -234,7 +259,6 @@ impl GitRepository for RecordingGit {
             .push(BranchInfo::local(name, false));
         Ok(())
     }
-
     fn merge(&self, branch: &str) -> Result<(), GitError> {
         self.calls.borrow_mut().push(format!("merge {branch}"));
         if self.merge_fails {
@@ -242,7 +266,6 @@ impl GitRepository for RecordingGit {
         }
         Ok(())
     }
-
     fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
         self.calls.borrow_mut().push(format!("delete {branch}"));
         let mut branches = self.branches.borrow_mut();
@@ -254,7 +277,8 @@ impl GitRepository for RecordingGit {
         branches.retain(|b| b.name != branch);
         Ok(())
     }
-
+}
+impl GitRemote for RecordingGit {
     fn pull(&self) -> Result<(), GitError> {
         self.calls.borrow_mut().push("pull".to_string());
         match &self.sync_error {
@@ -262,7 +286,6 @@ impl GitRepository for RecordingGit {
             None => Ok(()),
         }
     }
-
     fn push(&self) -> Result<(), GitError> {
         self.calls.borrow_mut().push("push".to_string());
         match &self.sync_error {
@@ -270,57 +293,9 @@ impl GitRepository for RecordingGit {
             None => Ok(()),
         }
     }
-
-    fn commits_since(
-        &self,
-        _since: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<PastCommit>, GitError> {
-        Ok(self.commits.borrow().iter().take(limit).cloned().collect())
-    }
-
-    fn branch_overview(&self) -> Result<commitsmith::domain::ports::BranchOverview, GitError> {
-        self.calls.borrow_mut().push("branch_overview".to_string());
-        Ok(commitsmith::domain::ports::BranchOverview {
-            branches: self.branches.borrow().clone(),
-            sync: self.branch_sync()?,
-        })
-    }
-
-    fn branch_sync(&self) -> Result<Vec<(String, usize, usize)>, GitError> {
-        Ok(self
-            .sync_map
-            .iter()
-            .map(|(name, (ahead, behind))| (name.clone(), *ahead, *behind))
-            .collect())
-    }
-
-    fn commits_not_on(
-        &self,
-        base: &str,
-        _limit: usize,
-    ) -> Result<Vec<commitsmith::domain::history::PastCommit>, GitError> {
-        // A read, not an action: it stays out of the call log.
-        let _ = base;
-        Ok(self.commits.borrow().clone())
-    }
-
     fn fetch(&self) -> Result<(), GitError> {
         self.calls.borrow_mut().push("fetch".to_string());
         Ok(())
-    }
-
-    fn create_tag(&self, tag: &str, _message: &str) -> Result<(), GitError> {
-        self.calls.borrow_mut().push(format!("tag {tag}"));
-        match &self.tag_error {
-            Some(message) => Err(GitError::remote("tag", message.clone())),
-            None => Ok(()),
-        }
-    }
-
-    fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError> {
-        // A read: it must not show up in the call log that tests compare against.
-        Ok(self.sync)
     }
 }
 
