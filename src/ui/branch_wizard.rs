@@ -100,7 +100,7 @@ fn field_text(app: &App, field: WizardField) -> (String, String) {
         WizardField::Ticket => (
             wizard.ticket.clone(),
             if wizard.ticket.is_empty() {
-                format!("  {} number or JIRA key", app.config.ticket_prefix)
+                "  TICKET number".to_string()
             } else {
                 String::new()
             },
