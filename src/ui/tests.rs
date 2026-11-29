@@ -1355,8 +1355,7 @@ fn the_compact_view_keeps_a_status_and_the_help_key_on_a_narrow_terminal() {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    let mut config = crate::config::Config::conventional();
-    config.compact_form = true;
+    let config = crate::config::Config::conventional();
     let mut app = App::with_config(config, Vec::new());
     app.problem("hooks not installed");
 
