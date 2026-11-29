@@ -113,11 +113,7 @@ impl Parsed {
 /// Comment lines (`#`) and surrounding blank lines are ignored, like git does
 /// with `core.commentChar`.
 pub fn parse(input: &str) -> Parsed {
-    let lines: Vec<&str> = input
-        .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .collect();
-
+    let lines = content_lines(input);
     let mut parsed = Parsed::default();
     let Some(header_idx) = lines.iter().position(|line| !line.trim().is_empty()) else {
         parsed.problems.push("message is empty".to_string());
@@ -130,23 +126,9 @@ pub fn parse(input: &str) -> Parsed {
             .problems
             .push("header has trailing whitespace".to_string());
     }
-
-    let (prefix, subject) = match header.split_once(':') {
-        Some((prefix, subject)) => (prefix.trim(), subject),
-        None => {
-            parsed
-                .problems
-                .push("header must look like `type(scope): subject`".to_string());
-            return parsed;
-        }
+    let Some((prefix, subject)) = split_header(&mut parsed, header) else {
+        return parsed;
     };
-
-    if !subject.starts_with(' ') {
-        parsed
-            .problems
-            .push("subject must be separated from the type by `: `".to_string());
-    }
-    let subject = subject.trim_start();
 
     parsed.header_ok = true;
     let (kind, scope, bang) = split_prefix(prefix);
@@ -154,16 +136,59 @@ pub fn parse(input: &str) -> Parsed {
     parsed.commit.scope = scope.to_string();
     parsed.commit.subject = subject.trim_end().to_string();
 
-    let rest: Vec<&str> = lines[header_idx + 1..].to_vec();
-    let first_content = rest.iter().position(|line| !line.trim().is_empty());
-    if let Some(idx) = first_content {
-        if idx == 0 && rest.iter().any(|line| !line.trim().is_empty()) {
-            parsed
-                .problems
-                .push("leave one blank line between the subject and the body".to_string());
-        }
-    }
+    let rest = &lines[header_idx + 1..];
+    warn_missing_blank_line(&mut parsed, rest);
+    let (body, footer) = split_body_footer(rest);
+    let (breaking, footer) = take_breaking(&footer);
+    parsed.commit.breaking = breaking;
+    parsed.commit.body = body.trim().to_string();
+    parsed.commit.footer = footer.trim().to_string();
 
+    if bang && !parsed.commit.is_breaking() {
+        parsed
+            .problems
+            .push("header uses `!` but no BREAKING CHANGE footer explains the break".to_string());
+    }
+    parsed
+}
+
+/// The message without the comment lines git leaves in `COMMIT_EDITMSG`.
+fn content_lines(input: &str) -> Vec<&str> {
+    input
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect()
+}
+
+/// `type(scope)!: subject` — the problems of a malformed header go into
+/// `parsed`, the two halves come back when it is readable.
+fn split_header<'a>(parsed: &mut Parsed, header: &'a str) -> Option<(&'a str, &'a str)> {
+    let Some((prefix, subject)) = header.split_once(':') else {
+        parsed
+            .problems
+            .push("header must look like `type(scope): subject`".to_string());
+        return None;
+    };
+    if !subject.starts_with(' ') {
+        parsed
+            .problems
+            .push("subject must be separated from the type by `: `".to_string());
+    }
+    Some((prefix.trim(), subject.trim_start()))
+}
+
+/// A body that starts right under the subject is a habit git forgives and a
+/// reader does not.
+fn warn_missing_blank_line(parsed: &mut Parsed, rest: &[&str]) {
+    if rest.first().is_some_and(|line| !line.trim().is_empty()) {
+        parsed
+            .problems
+            .push("leave one blank line between the subject and the body".to_string());
+    }
+}
+
+/// Everything after the subject, split where the footers begin.
+fn split_body_footer(rest: &[&str]) -> (String, String) {
     let mut body: Vec<&str> = Vec::new();
     let mut footer: Vec<&str> = Vec::new();
     let mut in_footer = false;
@@ -177,39 +202,30 @@ pub fn parse(input: &str) -> Parsed {
             body.push(line);
         }
     }
+    (body.join("\n"), footer.join("\n"))
+}
 
-    let body_text = body.join("\n");
-    let mut footer_text = footer.join("\n");
-
-    // Pull the breaking change out of the footer so the header gets its `!`.
-    if let Some(idx) = footer.iter().position(|line| is_breaking_footer(line)) {
-        let mut breaking_lines = vec![strip_breaking_footer(footer[idx]).trim().to_string()];
-        let mut end = idx + 1;
-        while end < footer.len() {
-            let line = footer[end];
-            if line.trim().is_empty() || is_footer(line) {
-                break;
-            }
-            breaking_lines.push(line.trim().to_string());
-            end += 1;
+/// Pull the breaking change out of the footer, so the header can carry its `!`.
+///
+/// Returns the breaking text and what is left of the footer.
+fn take_breaking(footer: &str) -> (String, String) {
+    let lines: Vec<&str> = footer.lines().collect();
+    let Some(idx) = lines.iter().position(|line| is_breaking_footer(line)) else {
+        return (String::new(), footer.to_string());
+    };
+    let mut breaking = vec![strip_breaking_footer(lines[idx]).trim().to_string()];
+    let mut end = idx + 1;
+    while end < lines.len() {
+        let line = lines[end];
+        if line.trim().is_empty() || is_footer(line) {
+            break;
         }
-        parsed.commit.breaking = breaking_lines.join(" ").trim().to_string();
-
-        let mut remaining: Vec<&str> = footer[..idx].to_vec();
-        remaining.extend_from_slice(&footer[end..]);
-        footer_text = remaining.join("\n");
+        breaking.push(line.trim().to_string());
+        end += 1;
     }
-
-    parsed.commit.body = body_text.trim().to_string();
-    parsed.commit.footer = footer_text.trim().to_string();
-
-    if bang && !parsed.commit.is_breaking() {
-        parsed
-            .problems
-            .push("header uses `!` but no BREAKING CHANGE footer explains the break".to_string());
-    }
-
-    parsed
+    let mut remaining: Vec<&str> = lines[..idx].to_vec();
+    remaining.extend_from_slice(&lines[end..]);
+    (breaking.join(" ").trim().to_string(), remaining.join("\n"))
 }
 
 fn split_prefix(prefix: &str) -> (&str, &str, bool) {
