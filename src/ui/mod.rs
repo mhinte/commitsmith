@@ -241,9 +241,9 @@ fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
             Line::styled("  start with a subject on the left", MUTED),
             Line::styled(
                 if app.commit_mode {
-                    "  Ctrl+D runs git commit with this message"
+                    "  Ctrl+C runs git commit with this message"
                 } else {
-                    "  Ctrl+D prints the message and exits (start with -c to commit)"
+                    "  Ctrl+C prints the message and exits (start with -c to commit)"
                 },
                 MUTED,
             ),

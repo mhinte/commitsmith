@@ -194,9 +194,11 @@ impl App {
     pub(crate) fn wizard_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
+            // `Ctrl+C` no longer quits: in the wizard it cancels the wizard,
+            // which is what the user meant when the draft was going wrong.
             KeyCode::Char('c') if ctrl => {
                 self.branches.wizard.close();
-                self.should_quit = true;
+                self.note("branch wizard cancelled");
             }
             KeyCode::Tab => self.branches.wizard.field = self.branches.wizard.field.next(),
             KeyCode::BackTab => self.branches.wizard.field = self.branches.wizard.field.previous(),

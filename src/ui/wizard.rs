@@ -166,8 +166,8 @@ impl Wizard {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Enter => self.submit(),
+            // Esc is the only way out: `Ctrl+C` creates now, everywhere.
             KeyCode::Esc => self.done = Some(Outcome::Cancelled),
-            KeyCode::Char('c') if ctrl => self.done = Some(Outcome::Cancelled),
             // Ctrl+U empties the line, so a prefilled value does not have to be
             // deleted character by character.
             KeyCode::Char('u') if ctrl => {

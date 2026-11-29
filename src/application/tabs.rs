@@ -73,7 +73,7 @@ impl Tab {
     /// Keys that work on every tab.
     pub fn global_help() -> Vec<(&'static str, &'static str)> {
         vec![
-            ("1-3", "switch tab"),
+            ("Alt+1-3", "switch tab"),
             ("Ctrl+PgUp/PgDn", "previous or next tab"),
             ("?", "close this help"),
             ("Ctrl+C", "quit without output"),
@@ -90,16 +90,14 @@ impl Tab {
         }
         let mut keys = match panel {
             Panel::Branches => vec![
-                ("↓ ↑", "move"),
                 ("Enter", "checkout"),
-                ("d", "delete"),
-                ("m", "merge"),
+                ("Ctrl+D", "delete"),
+                ("M", "merge"),
                 ("n", "new branch"),
                 ("f", "fetch"),
                 ("Tab", "pane"),
             ],
             Panel::Files => vec![
-                ("↓ ↑", "move"),
                 ("Space", "stage"),
                 ("v", "diff"),
                 ("r", "unstage"),
@@ -114,7 +112,7 @@ impl Tab {
                 ("Tab", "pane"),
             ],
         };
-        keys.push(("1-3", "tabs"));
+        keys.push(("Alt+1-3", ""));
         keys.push(("?", "help"));
         keys
     }
@@ -178,7 +176,7 @@ mod tests {
     #[test]
     fn the_global_help_names_the_tab_keys_and_quitting() {
         let globals = Tab::global_help();
-        for expected in ["1-3", "?", "Ctrl+C"] {
+        for expected in ["Alt+1-3", "?", "Ctrl+C"] {
             assert!(
                 globals.iter().any(|(key, _)| *key == expected),
                 "{expected} missing: {globals:?}"
@@ -190,7 +188,7 @@ mod tests {
     fn the_tab_hint_and_help_are_on_every_tab() {
         for tab in Tab::ALL {
             let keys = tab.keys();
-            assert!(keys.iter().any(|(key, _)| *key == "1-3"), "{tab:?}");
+            assert!(keys.iter().any(|(key, _)| *key == "Alt+1-3"), "{tab:?}");
             assert!(keys.iter().any(|(key, _)| *key == "?"), "{tab:?}");
         }
     }
