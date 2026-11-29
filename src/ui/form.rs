@@ -13,11 +13,7 @@ pub(crate) fn draw_form(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16
     let mut drawn = Drawn::new(inner);
 
     for (idx, field) in FIELDS.iter().enumerate() {
-        // Folded fields keep their text and are still validated; they are just
-        // not drawn.
-        if app.field_visible(*field) {
-            drawn.field(app, *field, idx, width, inner.x);
-        }
+        drawn.field(app, *field, idx, width, inner.x);
     }
 
     let block = compose_block(app, area);

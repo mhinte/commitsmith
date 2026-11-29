@@ -545,43 +545,10 @@ fn the_palette_offers_the_letter_commands_of_the_tab() {
 }
 
 #[test]
-fn ctrl_o_folds_the_optional_fields_and_keeps_their_text() {
+fn tab_walks_every_field_in_both_directions() {
+    // Every field is on screen since the fold is gone (E13-3).
     let mut app = App::with_config(Config::conventional(), Vec::new());
-    // Body is field 3.
-    while app.active_field() != Field::Body {
-        app.next_field();
-    }
-    app.handle_paste("body text");
-
-    ctrl(&mut app, 'o');
-    assert!(app.form.compact, "Ctrl+O folds");
-    assert_eq!(app.value(Field::Body), "body text");
-    assert_ne!(
-        app.active_field(),
-        Field::Body,
-        "the focus leaves a field that is no longer drawn"
-    );
-
-    // The folded text is still part of the message and still validated.
-    app.form.commit.subject = "add a thing".to_string();
-    let rendered = app.form.commit.render();
-    assert!(
-        rendered.contains("body text"),
-        "a folded body still goes into the commit: {rendered}"
-    );
-
-    ctrl(&mut app, 'o');
-    assert!(!app.form.compact, "Ctrl+O unfolds again");
-    assert_eq!(app.value(Field::Body), "body text");
-}
-
-#[test]
-fn tab_skips_folded_fields_in_both_directions() {
-    let mut app = App::with_config(Config::conventional(), Vec::new());
-    ctrl(&mut app, 'o');
-    assert!(app.form.compact);
-
-    let order: Vec<Field> = (0..4)
+    let order: Vec<Field> = (0..6)
         .map(|_| {
             let field = app.active_field();
             app.next_field();
@@ -590,34 +557,19 @@ fn tab_skips_folded_fields_in_both_directions() {
         .collect();
     assert_eq!(
         order,
-        vec![Field::Type, Field::Scope, Field::Subject, Field::Type],
-        "forward: only the three visible fields"
+        vec![
+            Field::Type,
+            Field::Scope,
+            Field::Subject,
+            Field::Body,
+            Field::Breaking,
+            Field::Footer
+        ],
+        "forward: all six, in order"
     );
 
-    let back: Vec<Field> = (0..3)
-        .map(|_| {
-            app.previous_field();
-            app.active_field()
-        })
-        .collect();
-    assert_eq!(
-        back,
-        vec![Field::Type, Field::Subject, Field::Scope],
-        "backward: the same three, in reverse"
-    );
-}
-
-#[test]
-fn the_compact_choice_is_written_to_the_config() {
-    let mut app = App::with_config(Config::conventional(), Vec::new());
-    let store = crate::application::test_support::RecordingConfig::default();
-    let written = store.written.clone();
-    app.set_config_store(Box::new(store));
-
-    ctrl(&mut app, 'o');
-    let text = written.borrow().clone();
-    assert!(text.contains("compact_form = true"), "{text}");
-    assert!(app.status.contains("compact"), "{}", app.status);
+    app.previous_field();
+    assert_eq!(app.active_field(), Field::Footer, "back wraps around");
 }
 
 fn app_with_remote(

@@ -25,8 +25,6 @@ pub struct Form {
     /// What `seed_footer` last wrote, so a later suggestion may replace its own
     /// text but never what the user typed.
     pub(crate) footer_seed: Option<String>,
-    /// Body, breaking and footer folded away.
-    pub compact: bool,
     /// Ctrl+A loaded the message of `HEAD`: Ctrl+D replaces that commit instead
     /// of creating a new one.
     pub amend: bool,
@@ -93,11 +91,6 @@ impl Form {
         }
     }
 
-    /// A field is on screen unless it is optional and the form is compact.
-    pub fn field_visible(&self, field: Field) -> bool {
-        !self.compact || !field.optional()
-    }
-
     /// Put the cursor on a field, never past the end of its text.
     pub(crate) fn focus(&mut self, index: usize) {
         self.field = index % FIELDS.len();
@@ -105,18 +98,11 @@ impl Form {
         self.cursors[self.field] = self.cursors[self.field].min(len);
     }
 
-    /// Move to the next field that is actually on screen. Hidden fields keep
-    /// their content, so walking past them must not clear or skip anything else.
+    /// Move to the next field, wrapping around.
     pub(crate) fn step_field(&mut self, delta: isize) {
         let len = FIELDS.len() as isize;
-        let mut index = self.field as isize;
-        for _ in 0..len {
-            index = (index + delta).rem_euclid(len);
-            if self.field_visible(FIELDS[index as usize]) {
-                self.focus(index as usize);
-                return;
-            }
-        }
+        let index = (self.field as isize + delta).rem_euclid(len);
+        self.focus(index as usize);
     }
 
     pub(crate) fn next_field(&mut self) {
@@ -455,21 +441,6 @@ mod tests {
         let mut form = form(Field::Subject);
         form.paste("add the\nthing");
         assert_eq!(form.value(Field::Subject), "add the thing");
-    }
-
-    #[test]
-    fn a_folded_form_walks_past_the_optional_fields() {
-        let mut form = Form::with_kind("feat".to_string());
-        form.compact = true;
-        form.focus(0);
-        form.next_field();
-        assert_eq!(form.active_field(), Field::Scope);
-        form.next_field();
-        assert_eq!(
-            form.active_field(),
-            Field::Subject,
-            "body, breaking and footer are folded away"
-        );
     }
 
     #[test]

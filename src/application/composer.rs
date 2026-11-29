@@ -33,10 +33,7 @@ impl App {
             .first()
             .map(|t| t.name.clone())
             .unwrap_or_default();
-        self.form = Form {
-            compact: self.form.compact,
-            ..Form::with_kind(kind)
-        };
+        self.form = Form::with_kind(kind);
         self.form.footer_seed = None;
         self.apply_branch_type();
         self.seed_footer();
@@ -129,10 +126,6 @@ impl App {
 
     pub(crate) fn previous_field(&mut self) {
         self.form.previous_field();
-    }
-
-    pub(crate) fn field_visible(&self, field: Field) -> bool {
-        self.form.field_visible(field)
     }
 
     pub(crate) fn cycle_type(&mut self, forward: bool) {

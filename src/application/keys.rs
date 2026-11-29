@@ -36,7 +36,6 @@ pub enum Action {
     Reuse,
     TypePicker,
     ProfilePicker,
-    ToggleCompact,
     Setup,
     Help,
     Palette,
@@ -55,7 +54,6 @@ impl Action {
             Self::Reuse => "reuse a recent commit",
             Self::TypePicker => "pick the type",
             Self::ProfilePicker => "switch the type profile",
-            Self::ToggleCompact => "fold or unfold the form",
             Self::Setup => "setup",
             Self::Help => "help",
             Self::Palette => "commands",
@@ -75,7 +73,6 @@ impl Action {
             Self::Reuse => "reuse",
             Self::TypePicker => "type",
             Self::ProfilePicker => "profile",
-            Self::ToggleCompact => "fold",
             Self::Setup => "setup",
             Self::Help => "help",
             Self::Palette => "palette",
@@ -93,7 +90,6 @@ impl Action {
             Self::Reuse,
             Self::TypePicker,
             Self::ProfilePicker,
-            Self::ToggleCompact,
             Self::Setup,
             Self::Help,
             Self::Palette,
@@ -116,14 +112,13 @@ impl Action {
             | Self::Suggest
             | Self::Reuse
             | Self::TypePicker
-            | Self::ProfilePicker
-            | Self::ToggleCompact => tab == Tab::Commit,
+            | Self::ProfilePicker => tab == Tab::Commit,
             Self::Setup | Self::Help | Self::Palette | Self::Quit => true,
         }
     }
 
     /// Everything the palette offers, in the order it reads best.
-    pub const PALETTE: [Self; 11] = [
+    pub const PALETTE: [Self; 10] = [
         Self::Suggest,
         Self::Reuse,
         Self::TypePicker,
@@ -131,7 +126,6 @@ impl Action {
         Self::ClearField,
         Self::NewCommit,
         Self::Amend,
-        Self::ToggleCompact,
         Self::Setup,
         Self::Help,
         Self::Quit,
@@ -265,7 +259,6 @@ pub const BINDINGS: &[Binding] = &[
         "commands: everything without a key of its own",
     ),
     key("Ctrl+N", "new", Commit, false, "start a new, empty commit"),
-    key("Ctrl+O", "fold", Commit, true, "fold or unfold the form"),
     note("S", "setup", Commit, false, "setup"),
     note(
         "Esc",
@@ -476,7 +469,6 @@ pub fn from_event(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('n') => Some(Action::NewCommit),
         KeyCode::Char('t') => Some(Action::TypePicker),
         KeyCode::Char('a') => Some(Action::Amend),
-        KeyCode::Char('o') => Some(Action::ToggleCompact),
         // For the terminals that report it: `Ctrl+Enter` is the same request.
         KeyCode::Enter => Some(Action::Finish),
         _ => None,
@@ -636,10 +628,8 @@ mod tests {
             Some(Action::TypePicker)
         );
         assert_eq!(from_event(ctrl(KeyCode::Char('a'))), Some(Action::Amend));
-        assert_eq!(
-            from_event(ctrl(KeyCode::Char('o'))),
-            Some(Action::ToggleCompact)
-        );
+        // Ctrl+O folded the form until E13-3; Marc wants every field on screen.
+        assert_eq!(from_event(ctrl(KeyCode::Char('o'))), None);
         // Without the modifier a letter belongs to whatever pane has the keyboard.
         assert_eq!(
             from_event(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)),
@@ -665,7 +655,6 @@ mod tests {
             Action::ClearField,
             Action::NewCommit,
             Action::Amend,
-            Action::ToggleCompact,
         ] {
             assert!(action.available(Tab::Commit), "{action:?}");
             assert!(!action.available(Tab::Branches), "{action:?}");
