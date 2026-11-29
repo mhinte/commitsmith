@@ -7,6 +7,9 @@ impl App {
     /// Rebuild the release plan: last version tag, the commits since it, and what
     /// they demand. Reading only — nothing is written until the user asks.
     pub(crate) fn refresh_plan(&mut self) {
+        // A new plan is a new text: the scroll position would land somewhere
+        // random in it.
+        self.release.release_scroll = 0;
         let Some(git) = self.repo.git.as_deref() else {
             self.release.plan = None;
             return;
@@ -146,6 +149,12 @@ impl App {
             KeyCode::Char('e') => self.export_plan(),
             // `E` rewrites the message of a commit that is not published yet.
             KeyCode::Char('E') => self.start_reword(),
+            // The release text scrolls, the list keeps the arrows: the hand can
+            // do both without switching (E13-7).
+            KeyCode::Char('j') => self.scroll_release(1),
+            KeyCode::Char('k') => self.scroll_release(-1),
+            KeyCode::PageDown => self.scroll_release(page()),
+            KeyCode::PageUp => self.scroll_release(-page()),
             _ => {}
         }
     }
@@ -313,6 +322,20 @@ fn note_name(basis: Basis, last_tag: Option<&str>, base: Option<String>) -> Stri
         .map(|slug| slug.as_str().to_uppercase())
         .unwrap_or_else(|_| "ALL".to_string());
     format!("RELEASE-NOTES-{slug}.md")
+}
+
+/// A page of the release pane, in lines; the pane is taller than the list.
+fn page() -> isize {
+    10
+}
+
+impl App {
+    /// Scroll the release text. The lower bound is zero; the top bound is the
+    /// pane's business at draw time, where the height is known.
+    pub(crate) fn scroll_release(&mut self, delta: isize) {
+        let next = self.release.release_scroll as isize + delta;
+        self.release.release_scroll = next.max(0) as usize;
+    }
 }
 
 #[cfg(test)]
