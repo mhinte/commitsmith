@@ -20,6 +20,8 @@
 
 use crate::application::tabs::Tab;
 
+use crate::application::Panel;
+
 use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
 
 /// What a key does. The palette runs the same actions, so an action exists once
@@ -143,6 +145,12 @@ pub struct Binding {
     /// The one spelling used everywhere. `Ctrl+Enter`, never `C-Enter`.
     pub keys: &'static str,
     pub tab: Tab,
+    /// Which pane of the tab the row belongs to; `None` for the whole tab.
+    ///
+    /// The footer of tab 2 shows three different rows depending on where the
+    /// cursor is. This field is what used to be a second, hand-kept table in
+    /// `tabs.rs` — same knowledge, two homes, and they disagreed.
+    pub panel: Option<Panel>,
     /// How the footer names it. Short: the footer has one row.
     pub label: &'static str,
     /// False for the ones that only live in the help overlay: a footer has room
@@ -161,9 +169,18 @@ const fn key(
     Binding {
         keys,
         tab,
+        panel: None,
         label,
         in_footer,
         help,
+    }
+}
+
+/// The same row, but only while that pane has the cursor.
+const fn pane(binding: Binding, panel: Panel) -> Binding {
+    Binding {
+        panel: Some(panel),
+        ..binding
     }
 }
 
@@ -179,6 +196,7 @@ const fn note(
     Binding {
         keys,
         tab,
+        panel: None,
         label,
         in_footer,
         help,
@@ -262,26 +280,66 @@ pub const BINDINGS: &[Binding] = &[
     // No label: "tabs" cost four cells the footer does not have at 80 columns,
     // and the key says what it does.
     note("Alt+1-3", "", Commit, true, "switch tab, also while typing"),
-    // Branches
-    note("Enter", "checkout", Branches, true, "checkout"),
-    note("Ctrl+D", "delete", Branches, true, "delete"),
+    // Branches — the pane that has the cursor decides which rows show.
+    pane(
+        note("Enter", "checkout", Branches, true, "checkout"),
+        Panel::Branches,
+    ),
+    pane(
+        note("Ctrl+D", "delete", Branches, true, "delete"),
+        Panel::Branches,
+    ),
     // `Ctrl+M` would be the obvious key for merge, but it is Enter: a terminal
     // sends CR for both, so the two cannot be told apart. `M` it is.
-    note("M", "merge", Branches, true, "merge"),
-    note("Tab", "pane", Branches, true, "switch pane"),
-    note("Space", "stage", Branches, true, "stage the file"),
-    note("n", "new branch", Branches, true, "new branch"),
-    note("f", "fetch", Branches, true, "fetch"),
-    note("r", "unstage", Branches, false, "unstage the file"),
-    note("x", "discard", Branches, false, "discard the change"),
-    note("z", "stash", Branches, false, "stash"),
+    pane(note("M", "merge", Branches, true, "merge"), Panel::Branches),
+    pane(
+        note("n", "new branch", Branches, true, "new branch"),
+        Panel::Branches,
+    ),
+    pane(note("f", "fetch", Branches, true, "fetch"), Panel::Branches),
+    pane(
+        note("Space", "stage", Branches, true, "stage the file"),
+        Panel::Files,
+    ),
+    pane(
+        note("v", "diff", Branches, true, "show the diff"),
+        Panel::Files,
+    ),
+    pane(
+        note("r", "unstage", Branches, false, "unstage the file"),
+        Panel::Files,
+    ),
+    pane(
+        note("x", "discard", Branches, false, "discard the change"),
+        Panel::Files,
+    ),
+    pane(note("z", "stash", Branches, false, "stash"), Panel::Files),
+    pane(note("↓ ↑", "scroll", Branches, true, "scroll"), Panel::Diff),
+    pane(
+        note("PgUp PgDn", "page", Branches, true, "page"),
+        Panel::Diff,
+    ),
+    pane(
+        note("Esc", "close", Branches, true, "close the diff"),
+        Panel::Diff,
+    ),
+    pane(
+        note("Tab", "pane", Branches, true, "switch pane"),
+        Panel::Branches,
+    ),
+    pane(
+        note("Tab", "pane", Branches, true, "switch pane"),
+        Panel::Files,
+    ),
+    pane(
+        note("Tab", "pane", Branches, true, "switch pane"),
+        Panel::Diff,
+    ),
     key("Ctrl+P", "commands", Branches, true, "commands"),
     note(
         "Esc",
         "quit",
         Branches,
-        // Help only: a footer that names the quit key has no room for the
-        // keys a commit needs.
         false,
         "quit · Esc closes a dialog first",
     ),
@@ -313,11 +371,13 @@ pub const BINDINGS: &[Binding] = &[
     note("Alt+1-3", "", History, true, "switch tab"),
 ];
 
-/// The footer row for a tab: the keys that fit, most important first.
-pub fn footer(tab: Tab) -> Vec<(&'static str, &'static str)> {
+/// The footer row: the keys of this tab, narrowed to the pane that has the
+/// cursor. One table, one answer — `tabs.rs` used to keep a second list here.
+pub fn rows(tab: Tab, panel: Panel) -> Vec<(&'static str, &'static str)> {
     BINDINGS
         .iter()
         .filter(|binding| binding.tab == tab && binding.in_footer)
+        .filter(|binding| binding.panel.is_none() || binding.panel == Some(panel))
         .map(|binding| (binding.keys, binding.label))
         .collect()
 }
@@ -484,7 +544,8 @@ pub fn palette_entries(tab: Tab) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, BINDINGS, footer, help, palette_entries};
+    use super::{Action, BINDINGS, help, palette_entries, rows};
+    use crate::application::Panel;
     use crate::application::tabs::Tab;
 
     #[test]
@@ -510,7 +571,7 @@ mod tests {
     #[test]
     fn every_footer_entry_comes_from_the_table() {
         for tab in Tab::ALL {
-            let entries = footer(tab);
+            let entries = rows(tab, Panel::Branches);
             assert!(!entries.is_empty(), "{tab:?} has no footer");
             for (keys, _) in entries {
                 assert!(
@@ -527,7 +588,7 @@ mod tests {
     fn the_help_shows_at_least_what_the_footer_shows() {
         for tab in Tab::ALL {
             let help_keys: Vec<&str> = help(tab).into_iter().map(|(keys, _)| keys).collect();
-            for (keys, _) in footer(tab) {
+            for (keys, _) in rows(tab, Panel::Branches) {
                 assert!(
                     help_keys.contains(&keys),
                     "{keys} is advertised in the footer of {tab:?} but missing from its help"
@@ -637,5 +698,48 @@ mod tests {
             assert_eq!(Action::from_key(action.key()), Some(action));
         }
         assert_eq!(Action::from_key("nonsense"), None);
+    }
+
+    /// The point of the merge (E13-11): the row of tab 2 is one table, filtered
+    /// by the pane that has the cursor. Before, `tabs.rs` kept its own list, and
+    /// after a key changed it still advertised the old one.
+    #[test]
+    fn the_row_follows_the_pane() {
+        let labels = |panel| -> Vec<&'static str> {
+            rows(Tab::Branches, panel)
+                .into_iter()
+                .map(|(keys, label)| {
+                    assert!(!keys.is_empty());
+                    label
+                })
+                .collect()
+        };
+
+        let branches = labels(Panel::Branches);
+        assert!(branches.contains(&"checkout"), "{branches:?}");
+        assert!(branches.contains(&"merge"), "{branches:?}");
+        assert!(
+            !branches.contains(&"stage"),
+            "files belong to the other pane"
+        );
+
+        let files = labels(Panel::Files);
+        assert!(files.contains(&"stage"), "{files:?}");
+        assert!(files.contains(&"diff"), "{files:?}");
+        assert!(!files.contains(&"checkout"), "{files:?}");
+
+        let diff = labels(Panel::Diff);
+        assert!(diff.contains(&"page"), "{diff:?}");
+        assert!(!diff.contains(&"merge"), "{diff:?}");
+
+        // The two globals are on every pane.
+        for panel in [Panel::Branches, Panel::Files, Panel::Diff] {
+            let keys: Vec<&str> = rows(Tab::Branches, panel)
+                .into_iter()
+                .map(|(keys, _)| keys)
+                .collect();
+            assert!(keys.contains(&"?"), "{panel:?}");
+            assert!(keys.contains(&"Alt+1-3"), "{panel:?}");
+        }
     }
 }

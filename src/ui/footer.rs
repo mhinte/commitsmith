@@ -16,7 +16,7 @@ use commitsmith::domain::text::{fit, fit_left};
 use super::{HINT, KEY, MUTED, theme};
 
 pub(crate) fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let keys = app.tab.pane_keys(app.branches.panel);
+    let keys = app.tab.rows(app.branches.panel);
     // The keys come first: the context is a hint and gives way. It gets what is
     // left after the essentials, never more — before this, a long branch name
     // squeezed the hints off the row, and a full row let the name run into the
