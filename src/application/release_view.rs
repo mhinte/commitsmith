@@ -53,6 +53,8 @@ pub struct Release {
     pub basis: Basis,
     /// `Some` while one local commit message is being edited in place.
     pub reword: Option<Reword>,
+    /// How far the release text is scrolled; the pane clamps at draw time.
+    pub release_scroll: usize,
 }
 
 /// The message being rewritten, and which commit it belongs to.

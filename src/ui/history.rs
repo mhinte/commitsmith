@@ -326,13 +326,11 @@ fn draw_release(frame: &mut Frame, app: &App, area: Rect) {
     match &app.release.plan {
         None => lines.push(Line::styled("  no repository", MUTED)),
         Some(plan) => {
+            // The whole text first, then the window: a release can be longer
+            // than the pane, and `j`/`k` walk it (E13-7).
             lines.push(Line::styled(format!("  {}", plan.headline()), HINT));
             lines.push(Line::raw(""));
             for line in commitsmith::domain::release::render_section(plan, None).lines() {
-                if lines.len() >= height {
-                    lines.push(Line::styled("  …", MUTED));
-                    break;
-                }
                 let style = if line.starts_with('#') {
                     theme::accent()
                 } else {
@@ -340,6 +338,12 @@ fn draw_release(frame: &mut Frame, app: &App, area: Rect) {
                 };
                 lines.push(Line::styled(format!("  {line}"), style));
             }
+            let offset = app
+                .release
+                .release_scroll
+                .min(lines.len().saturating_sub(1));
+            let window: Vec<Line> = lines.into_iter().skip(offset).take(height).collect();
+            lines = window;
         }
     }
 

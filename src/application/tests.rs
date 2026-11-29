@@ -602,6 +602,21 @@ fn a_remote_branch_is_checked_out_by_its_short_name() {
 }
 
 #[test]
+fn tab_three_scrolls_the_release_text() {
+    // E13-7: `j`/`k` walk the release text, the list keeps the arrows.
+    let mut app = App::default();
+    press(&mut app, KeyCode::Char('3'));
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.release.release_scroll, 1, "j scrolls down");
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.release.release_scroll, 0, "k scrolls up");
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.release.release_scroll, 0, "never before the first line");
+    app.scroll_release(20);
+    assert_eq!(app.release.release_scroll, 20);
+}
+
+#[test]
 fn the_palette_offers_the_letter_commands_of_the_tab() {
     use crate::application::keys::palette_entries;
     let branches: Vec<String> = palette_entries(tabs::Tab::Branches)
