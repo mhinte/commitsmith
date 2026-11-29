@@ -100,7 +100,12 @@ fn field_text(app: &App, field: WizardField) -> (String, String) {
         WizardField::Ticket => (
             wizard.ticket.clone(),
             if wizard.ticket.is_empty() {
-                "  TICKET number".to_string()
+                // The prefix names the tracker this repository uses; without it
+                // the hint says "TICKET number" and nothing else.
+                match app.config.ticket_prefix.trim() {
+                    "" => "  TICKET number".to_string(),
+                    prefix => format!("  {prefix} TICKET number"),
+                }
             } else {
                 String::new()
             },
