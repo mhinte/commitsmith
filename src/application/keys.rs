@@ -350,6 +350,13 @@ pub const BINDINGS: &[Binding] = &[
         true,
         "edit the message of a local commit",
     ),
+    note(
+        "v",
+        "scroll",
+        History,
+        true,
+        "give the keyboard to the release text; arrows scroll, Esc hands it back",
+    ),
     key("Ctrl+P", "commands", History, true, "commands"),
     note(
         "Esc",
