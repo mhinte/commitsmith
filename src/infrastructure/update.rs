@@ -169,23 +169,24 @@ pub fn unpack(
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default();
-    let status = match name.ends_with(".zip") {
-        true => Command::new("unzip")
-            .args(["-q", "-o"])
-            .arg(archive)
-            .arg("-d")
-            .arg(dir)
-            .status(),
-        false => Command::new("tar")
-            .args(["-xzf"])
-            .arg(archive)
-            .arg("-C")
-            .arg(dir)
-            .status(),
+    // Windows ships no `unzip`. It does ship `tar` (bsdtar, which reads zip) and
+    // PowerShell; Git brings `unzip` only if its `usr/bin` is on PATH. Try in
+    // that order and take the first that works.
+    let attempts = unpackers(&name, archive, dir);
+    let mut failures: Vec<String> = Vec::new();
+    let mut unpacked = false;
+    for (program, args) in &attempts {
+        match Command::new(program).args(args).status() {
+            Ok(status) if status.success() => {
+                unpacked = true;
+                break;
+            }
+            Ok(_) => failures.push(format!("{program} failed")),
+            Err(_) => failures.push(format!("{program} not found")),
+        }
     }
-    .map_err(|error| format!("cannot unpack {name}: {error}"))?;
-    if !status.success() {
-        return Err(format!("cannot unpack {name}"));
+    if !unpacked {
+        return Err(format!("cannot unpack {name}: {}", failures.join(", ")));
     }
     let relative = platform
         .binary_in_archive(version)
@@ -305,6 +306,54 @@ fn spawn_finisher(staged: &Path, target: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot start the finishing step: {error}"))
 }
 
+/// The commands that can unpack this archive, most likely first.
+///
+/// `.tar.gz` is `tar` everywhere. `.zip` needs three candidates: `tar` (bsdtar
+/// ships with Windows 10 and reads zip), PowerShell's `Expand-Archive` (every
+/// Windows), and `unzip` (Linux and macOS).
+fn unpackers(name: &str, archive: &Path, dir: &Path) -> Vec<(&'static str, Vec<String>)> {
+    let archive = archive.display().to_string();
+    let dir = dir.display().to_string();
+    if name.ends_with(".zip") {
+        vec![
+            (
+                "tar",
+                vec![
+                    "-xf".to_string(),
+                    archive.clone(),
+                    "-C".to_string(),
+                    dir.clone(),
+                ],
+            ),
+            (
+                "powershell",
+                vec![
+                    "-NoProfile".to_string(),
+                    "-Command".to_string(),
+                    format!(
+                        "Expand-Archive -LiteralPath '{archive}' -DestinationPath '{dir}' -Force"
+                    ),
+                ],
+            ),
+            (
+                "unzip",
+                vec![
+                    "-q".to_string(),
+                    "-o".to_string(),
+                    archive,
+                    "-d".to_string(),
+                    dir,
+                ],
+            ),
+        ]
+    } else {
+        vec![(
+            "tar",
+            vec!["-xzf".to_string(), archive, "-C".to_string(), dir],
+        )]
+    }
+}
+
 /// The version the given binary reports, if it can be run.
 pub fn version_of(binary: &Path) -> Option<SemVer> {
     let output = Command::new(binary).arg("--version").output().ok()?;
@@ -369,7 +418,8 @@ pub fn run(check_only: bool) -> Result<Outcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_hex64;
+    use super::{first_hex64, unpackers};
+    use std::path::Path;
 
     const SUM: &str = "c316caa6479076b6e308ade3dd957f0b16fecd7b4a2357e9fa380840f290fcda";
 
@@ -410,5 +460,20 @@ mod tests {
     fn output_without_a_hash_is_not_mistaken_for_one() {
         assert_eq!(first_hex64("CertUtil: -hashfile command failed"), None);
         assert_eq!(first_hex64(""), None);
+    }
+
+    /// Windows has no `unzip`; the plan has to know that.
+    #[test]
+    fn a_zip_is_unpacked_with_what_windows_has() {
+        let plan = unpackers("x.zip", Path::new("a.zip"), Path::new("out"));
+        let programs: Vec<&str> = plan.iter().map(|(program, _)| *program).collect();
+        assert_eq!(programs, ["tar", "powershell", "unzip"], "{programs:?}");
+    }
+
+    #[test]
+    fn a_tarball_uses_tar_alone() {
+        let plan = unpackers("x.tar.gz", Path::new("a.tgz"), Path::new("out"));
+        assert_eq!(plan.len(), 1, "{plan:?}");
+        assert_eq!(plan[0].0, "tar");
     }
 }
