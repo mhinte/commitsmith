@@ -748,91 +748,35 @@ impl App {
         false
     }
 
+    /// Every key the program sees, in the order the layers sit.
+    ///
+    /// It read as one 134-line function with fourteen returns; each step is a
+    /// question now ("does a tab key want this?"), and the answer is a bool.
+    /// The order is the rule: the innermost layer gets the key first.
     pub fn handle_key(&mut self, key: KeyEvent) {
-        // A note has done its job once the next key arrives; a problem stays.
-        if self.status_is_note {
-            self.status.clear();
-            self.status_is_note = false;
-        }
-        // Alt+1/2/3 switches the tab wherever the keyboard is — including
-        // inside a field, which a bare digit cannot do: there the digit is
-        // text. Marc, 29.11.2026.
-        if key.modifiers.contains(KeyModifiers::ALT) {
-            if let KeyCode::Char(digit @ '1'..='3') = key.code {
-                if let Some(tab) = tabs::Tab::from_digit(digit) {
-                    self.switch_tab(tab);
-                    return;
-                }
-            }
-        }
-        // Replacing a published commit asks once: y/Enter go ahead, every other
-        // key is "no" and drops the question (the same rule as the destructive
-        // staging actions).
-        if self.form.confirm_amend && !self.show_help && self.picker.is_none() {
-            self.form.confirm_amend = false;
-            match key.code {
-                KeyCode::Enter | KeyCode::Char('y') => {
-                    self.output = Some(self.form.commit.render());
-                    self.should_quit = true;
-                    self.status = "replacing the last commit".to_string();
-                }
-                _ => {
-                    self.status = "amend cancelled · nothing was rewritten".to_string();
-                    self.form.amend = false;
-                }
-            }
+        self.clear_note_on_key();
+        if self.alt_tab_key(key) {
             return;
         }
-        // Ctrl+O folds the optional fields away, wherever the keyboard is — the
-        // form and its visibility are a property of the tab, not of a field.
-        // Alt+P pulls (fast-forward only), Alt+U pushes. Letters alone belong to
-        // the composer, so the sync keys need a modifier.
-        if self.tab == tabs::Tab::Commit
-            && key.modifiers.contains(KeyModifiers::ALT)
-            && !self.show_help
-            && self.picker.is_none()
-        {
-            match key.code {
-                KeyCode::Char('p' | 'P') => {
-                    self.sync_with_remote(true);
-                    return;
-                }
-                KeyCode::Char('u' | 'U') => {
-                    self.sync_with_remote(false);
-                    return;
-                }
-                _ => {}
-            }
+        if self.amend_question(key) {
+            return;
+        }
+        if self.sync_key(key) {
+            return;
         }
         if self.picker_key(key) {
             return;
         }
-        // Command keys come from the one table (`keys::from_event`): a
-        // combination means here exactly what the footer advertises. An action
-        // that does not apply to this tab is not consumed, so the key falls
-        // through to the tab's own handler.
-        if let Some(action) = crate::application::keys::from_event(key) {
-            if self.run_action(action) {
-                return;
-            }
+        if self.command_key(key) {
+            return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.tab_key(key) {
             return;
         }
-
-        if self.show_help {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('?') => self.show_help = false,
-                _ => {}
-            }
+        if self.help_key(key) {
             return;
         }
-
-        // Esc closes one layer per press, in the order the layers were opened.
-        // It used to be decided in four places ("panel back" on tab 2, "cancel
-        // the filter" on tab 3, "quit" at the bottom) and on tab 3 it fell
-        // through to nothing at all.
         if key.code == KeyCode::Esc {
             // Nothing left to close: Esc leaves, as it always did.
             if !self.escape() {
@@ -840,35 +784,118 @@ impl App {
             }
             return;
         }
-
-        // Tab 3 keeps its own keyboard: the filter line takes typing, the list
-        // takes the arrows.
-        if self.tab == tabs::Tab::History {
-            self.history_key(key);
-            return;
+        match self.tab {
+            tabs::Tab::History => self.history_key(key),
+            tabs::Tab::Commit => self.composer_key(key, ctrl),
+            // Typing a subject on the branch list would be a surprise, so the
+            // composer never sees these events.
+            tabs::Tab::Branches => self.branch_key(key),
         }
+    }
 
-        // The other tabs have their own keys; typing a subject there would be
-        // a surprise, so the composer never sees these events.
-        if self.tab != tabs::Tab::Commit {
-            self.branch_key(key);
-            return;
+    /// A note has done its job once the next key arrives; a problem stays.
+    fn clear_note_on_key(&mut self) {
+        if self.status_is_note {
+            self.status.clear();
+            self.status_is_note = false;
         }
+    }
 
+    /// `Alt+1/2/3` switches the tab wherever the keyboard is — including inside
+    /// a field, where a bare digit is text (Marc, 29.11.2026).
+    fn alt_tab_key(&mut self, key: KeyEvent) -> bool {
+        if !key.modifiers.contains(KeyModifiers::ALT) {
+            return false;
+        }
+        let KeyCode::Char(digit @ '1'..='3') = key.code else {
+            return false;
+        };
+        match tabs::Tab::from_digit(digit) {
+            Some(tab) => {
+                self.switch_tab(tab);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Replacing a published commit asks once: `y`/`Enter` go ahead, every other
+    /// key is "no" and drops the question — the same rule as the destructive
+    /// staging actions.
+    fn amend_question(&mut self, key: KeyEvent) -> bool {
+        if !self.form.confirm_amend || self.show_help || self.picker.is_some() {
+            return false;
+        }
+        self.form.confirm_amend = false;
         match key.code {
-            KeyCode::Esc => self.should_quit = true,
+            KeyCode::Enter | KeyCode::Char('y') => {
+                self.output = Some(self.form.commit.render());
+                self.should_quit = true;
+                self.status = "replacing the last commit".to_string();
+            }
+            _ => {
+                self.status = "amend cancelled · nothing was rewritten".to_string();
+                self.form.amend = false;
+            }
+        }
+        true
+    }
+
+    /// `Alt+P` pulls (fast-forward only), `Alt+U` pushes. Letters alone belong
+    /// to the composer, so the sync keys need a modifier.
+    fn sync_key(&mut self, key: KeyEvent) -> bool {
+        if self.tab != tabs::Tab::Commit
+            || !key.modifiers.contains(KeyModifiers::ALT)
+            || self.show_help
+            || self.picker.is_some()
+        {
+            return false;
+        }
+        match key.code {
+            KeyCode::Char('p' | 'P') => self.sync_with_remote(true),
+            KeyCode::Char('u' | 'U') => self.sync_with_remote(false),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Command keys come from the one table (`keys::from_event`): a combination
+    /// means here exactly what the footer advertises. An action that does not
+    /// apply to this tab is not consumed, so the key falls through to the tab's
+    /// own handler.
+    fn command_key(&mut self, key: KeyEvent) -> bool {
+        match crate::application::keys::from_event(key) {
+            Some(action) => self.run_action(action),
+            None => false,
+        }
+    }
+
+    /// The help overlay takes only the two keys that close it.
+    fn help_key(&mut self, key: KeyEvent) -> bool {
+        if !self.show_help {
+            return false;
+        }
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
+            self.show_help = false;
+        }
+        true
+    }
+
+    /// The composer's own keys: what depends on the field under the cursor.
+    ///
+    /// The command combinations were handled before this, straight from
+    /// `keys::from_event`; `Esc` too, one layer up.
+    fn composer_key(&mut self, key: KeyEvent, ctrl: bool) {
+        match key.code {
             KeyCode::Char('?') => self.show_help = true,
             KeyCode::Char('S') => {
                 self.setup_request = true;
                 self.should_quit = true;
             }
-            // The command combinations were already handled above, straight from
-            // `keys::from_event` — this match only holds what depends on the
-            // field under the cursor.
             KeyCode::Tab => self.next_field(),
             KeyCode::BackTab => self.previous_field(),
-            // The type list: Enter (and Space) open it, Ctrl+N is for the
-            // things one has to think about.
+            // The type list: Enter (and Space) open it, Ctrl+N is for the things
+            // one has to think about.
             KeyCode::Enter if self.active_field() == Field::Type => self.open_type_picker(),
             KeyCode::Enter => self.enter(),
             KeyCode::Up | KeyCode::Down => self.vertical(key),
