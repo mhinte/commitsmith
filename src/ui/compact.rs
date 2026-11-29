@@ -172,7 +172,10 @@ fn counter(app: &App, field: Field) -> String {
 /// always there when they fit, so the row is never empty.
 fn draw_keys(frame: &mut Frame, app: &App, footer: Rect) {
     let entries = crate::application::keys::fitting(
-        &crate::application::keys::footer(crate::application::tabs::Tab::Commit),
+        &crate::application::keys::rows(
+            crate::application::tabs::Tab::Commit,
+            crate::application::Panel::Branches,
+        ),
         2,
         footer.width as usize / 2,
     );

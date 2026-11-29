@@ -61,10 +61,6 @@ impl Tab {
     /// `commit_mode` is gone from the signature: the table says `Ctrl+Enter`
     /// writes the message, and whether that commits or prints is a property of
     /// the run, not of the key.
-    pub fn keys(self) -> Vec<(&'static str, &'static str)> {
-        crate::application::keys::footer(self)
-    }
-
     /// The help overlay: everything from the table, including what the footer drops.
     pub fn help(self) -> Vec<(&'static str, &'static str)> {
         crate::application::keys::help(self)
@@ -84,37 +80,9 @@ impl Tab {
 impl Tab {
     /// The footer on tab 2 follows the pane, not the tab: `Space` stages in the
     /// file list and does nothing in the branch list.
-    pub fn pane_keys(self, panel: Panel) -> Vec<(&'static str, &'static str)> {
-        if self != Self::Branches {
-            return self.keys();
-        }
-        let mut keys = match panel {
-            Panel::Branches => vec![
-                ("Enter", "checkout"),
-                ("Ctrl+D", "delete"),
-                ("M", "merge"),
-                ("n", "new branch"),
-                ("f", "fetch"),
-                ("Tab", "pane"),
-            ],
-            Panel::Files => vec![
-                ("Space", "stage"),
-                ("v", "diff"),
-                ("r", "unstage"),
-                ("x", "discard"),
-                ("z", "stash"),
-                ("Tab", "pane"),
-            ],
-            Panel::Diff => vec![
-                ("↓ ↑", "scroll"),
-                ("PgUp PgDn", "page"),
-                ("Esc", "close"),
-                ("Tab", "pane"),
-            ],
-        };
-        keys.push(("Alt+1-3", ""));
-        keys.push(("?", "help"));
-        keys
+    /// The footer row for this tab while `panel` has the cursor.
+    pub fn rows(self, panel: Panel) -> Vec<(&'static str, &'static str)> {
+        crate::application::keys::rows(self, panel)
     }
 }
 
@@ -165,7 +133,7 @@ mod tests {
     #[test]
     fn no_tab_advertises_a_key_that_collides_with_a_terminal() {
         for tab in Tab::ALL {
-            for (keys, _) in tab.help().into_iter().chain(tab.keys()) {
+            for (keys, _) in tab.help().into_iter().chain(tab.rows(Panel::Branches)) {
                 for forbidden in ["Ctrl+S", "Ctrl+K", "Ctrl+Space", "Ctrl+Q"] {
                     assert_ne!(keys, forbidden, "{tab:?} still offers {forbidden}");
                 }
@@ -187,7 +155,7 @@ mod tests {
     #[test]
     fn the_tab_hint_and_help_are_on_every_tab() {
         for tab in Tab::ALL {
-            let keys = tab.keys();
+            let keys = tab.rows(Panel::Branches);
             assert!(keys.iter().any(|(key, _)| *key == "Alt+1-3"), "{tab:?}");
             assert!(keys.iter().any(|(key, _)| *key == "?"), "{tab:?}");
         }
@@ -195,9 +163,9 @@ mod tests {
 
     #[test]
     fn the_footer_follows_the_pane_on_the_branch_tab() {
-        let files = Tab::Branches.pane_keys(Panel::Files);
-        let branches = Tab::Branches.pane_keys(Panel::Branches);
-        let diff = Tab::Branches.pane_keys(Panel::Diff);
+        let files = Tab::Branches.rows(Panel::Files);
+        let branches = Tab::Branches.rows(Panel::Branches);
+        let diff = Tab::Branches.rows(Panel::Diff);
         assert!(files.iter().any(|(key, _)| *key == "Space"), "{files:?}");
         assert!(
             !branches.iter().any(|(key, _)| *key == "Space"),
