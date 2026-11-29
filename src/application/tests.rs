@@ -531,7 +531,7 @@ fn f_queues_the_fetch_and_the_tick_runs_it() {
     press(&mut app, KeyCode::Char('2'));
 
     press(&mut app, KeyCode::Char('f'));
-    assert!(app.busy, "the popup is up");
+    assert_eq!(app.busy.as_deref(), Some("fetching …"), "the popup is up");
     assert!(
         calls.borrow().is_empty(),
         "nothing ran yet: {:?}",
@@ -539,7 +539,7 @@ fn f_queues_the_fetch_and_the_tick_runs_it() {
     );
 
     app.run_fetch();
-    assert!(!app.busy, "the popup goes away");
+    assert_eq!(app.busy, None, "the popup goes away");
     assert!(
         calls.borrow().iter().any(|call| call == "fetch"),
         "the tick runs the call: {:?}",
