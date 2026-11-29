@@ -119,7 +119,7 @@ impl App {
     }
 
     /// How many files are staged right now, read from the index.
-    pub(crate) fn staged_count(git: &dyn GitRepository) -> usize {
+    pub(crate) fn staged_count<T: GitRead + ?Sized>(git: &T) -> usize {
         git.changes()
             .map(|files| files.iter().filter(|file| file.is_staged()).count())
             .unwrap_or(0)

@@ -4,7 +4,7 @@
 //! the actions live in [`crate::application::App`], which owns the repository.
 
 use commitsmith::domain::errors::GitError;
-use commitsmith::domain::ports::{BranchInfo, GitRepository};
+use commitsmith::domain::ports::{BranchInfo, GitRead};
 
 use super::*;
 use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
@@ -26,7 +26,7 @@ impl BranchList {
     /// The selection follows the branch it was on, not the row number: after a
     /// checkout the list is re-sorted, and jumping to whatever happens to be at
     /// the old index would feel like the list scrolled on its own.
-    pub fn reload(&mut self, repo: &dyn GitRepository) -> Result<(), GitError> {
+    pub fn reload<T: GitRead + ?Sized>(&mut self, repo: &T) -> Result<(), GitError> {
         let keep = self.current().map(|branch| branch.name.clone());
         // One read answers both: the list and how far each branch is from its
         // upstream. Two `for-each-ref` processes per reload were felt.

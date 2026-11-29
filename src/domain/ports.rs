@@ -146,11 +146,10 @@ pub struct ConfigDocument {
     pub text: String,
 }
 
-/// Reading and writing the repository.
-///
-/// Read methods go through `gix`; the mutating ones shell out to `git`, because
-/// reimplementing commit/merge/push is how a tool breaks a repository.
-pub trait GitRepository {
+/// What the repository reports. No method here changes anything: a caller that
+/// only reads cannot stage, commit or check out, and does not have to implement
+/// the ability to.
+pub trait GitRead {
     fn current_branch(&self) -> Result<Option<BranchInfo>, GitError>;
     fn branches(&self) -> Result<Vec<BranchInfo>, GitError>;
     /// Branches and their sync marks together. A reload needs both, and two
@@ -180,20 +179,6 @@ pub trait GitRepository {
         Ok(Vec::new())
     }
 
-    /// Replace the header (first line) of one local commit, keeping body,
-    /// footers, its tree, its position and every commit after it.
-    ///
-    /// Only the header: the log knows the body without its footers, so handing
-    /// a rebuilt message to git dropped `Refs:` and `Co-authored-by:` lines.
-    /// Only commits that are not published may be rewritten; the check happens
-    /// in the application (`local_commits`), the adapter trusts its caller.
-    fn reword_header(&self, target: &str, header: &str) -> Result<(), GitError> {
-        let _ = (target, header);
-        Err(GitError::invalid_state(
-            "rewriting history is not supported here",
-        ))
-    }
-
     /// The whole staged diff in one piece, for the pre-commit hints. Per-file
     /// diffs would be one process per file, which is the thing the hints must
     /// not do.
@@ -213,6 +198,36 @@ pub trait GitRepository {
     /// otherwise the working tree with the index.
     fn diff(&self, path: &str, staged: bool) -> Result<String, GitError>;
 
+    /// `(ahead, behind)` against the upstream. `None` means the branch has no
+    /// upstream, which is a different state from being in sync.
+    fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError>;
+
+    /// Commits since `since` (a tag), newest first. `None` means the whole window.
+    fn commits_since(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<crate::domain::history::PastCommit>, GitError>;
+
+    /// Commits on `HEAD` that are not on `base` yet: the branch's own work,
+    /// found through the merge base rather than by guesswork.
+    fn commits_not_on(
+        &self,
+        base: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::domain::history::PastCommit>, GitError>;
+
+    /// Ahead/behind per local branch, against its upstream. Branches without an
+    /// upstream are not in the list — that is the caller's business to show.
+    fn branch_sync(&self) -> Result<Vec<(String, usize, usize)>, GitError>;
+}
+
+/// What changes the index, the work tree or a commit.
+///
+/// These are the calls that can lose work, so the type says so: a module that
+/// only wants to look at a diff cannot reach them. The mutating ones shell out
+/// to `git`, because reimplementing commit is how a tool breaks a repository.
+pub trait GitWrite {
     fn stage(&self, path: &str) -> Result<(), GitError>;
     /// Stage a moved file. `path` alone is not enough: `git` then keeps the old
     /// path as an unstaged deletion, so both sides of the move go into the
@@ -240,38 +255,54 @@ pub trait GitRepository {
     fn amend(&self, message: &str) -> Result<String, GitError> {
         self.commit(message)
     }
-    fn checkout(&self, branch: &str) -> Result<(), GitError>;
-    fn create_branch(&self, name: &str) -> Result<(), GitError>;
-    fn merge(&self, branch: &str) -> Result<(), GitError>;
-    fn delete_branch(&self, branch: &str) -> Result<(), GitError>;
-    fn pull(&self) -> Result<(), GitError>;
-    fn push(&self) -> Result<(), GitError>;
-    /// `(ahead, behind)` against the upstream. `None` means the branch has no
-    /// upstream, which is a different state from being in sync.
-    fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError>;
-    /// Commits since `since` (a tag), newest first. `None` means the whole window.
-    fn commits_since(
-        &self,
-        since: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<crate::domain::history::PastCommit>, GitError>;
-    /// Commits on `HEAD` that are not on `base` yet: the branch's own work,
-    /// found through the merge base rather than by guesswork.
-    fn commits_not_on(
-        &self,
-        base: &str,
-        limit: usize,
-    ) -> Result<Vec<crate::domain::history::PastCommit>, GitError>;
-    /// Ahead/behind per local branch, against its upstream. Branches without an
-    /// upstream are not in the list — that is the caller's business to show.
-    fn branch_sync(&self) -> Result<Vec<(String, usize, usize)>, GitError>;
-    /// Updates the remote-tracking branches; nothing in the work tree changes.
-    fn fetch(&self) -> Result<(), GitError>;
+    /// Replace the header (first line) of one local commit, keeping body,
+    /// footers, its tree, its position and every commit after it.
+    ///
+    /// Only the header: the log knows the body without its footers, so handing
+    /// a rebuilt message to git dropped `Refs:` and `Co-authored-by:` lines.
+    /// Only commits that are not published may be rewritten; the check happens
+    /// in the application (`local_commits`), the adapter trusts its caller.
+    fn reword_header(&self, target: &str, header: &str) -> Result<(), GitError> {
+        let _ = (target, header);
+        Err(GitError::invalid_state(
+            "rewriting history is not supported here",
+        ))
+    }
     /// Creates an annotated tag, which is what a release is.
     fn create_tag(&self, tag: &str, message: &str) -> Result<(), GitError>;
 }
 
-/// The user-wide and the project config file.
+/// Moving the working copy to another branch.
+///
+/// Separate from [`GitWrite`] on purpose: the staging pane edits the index and
+/// must not be able to check out or merge, and `staging.rs` now cannot — the
+/// compiler says so.
+pub trait GitBranch {
+    fn checkout(&self, branch: &str) -> Result<(), GitError>;
+    fn create_branch(&self, name: &str) -> Result<(), GitError>;
+    fn merge(&self, branch: &str) -> Result<(), GitError>;
+    fn delete_branch(&self, branch: &str) -> Result<(), GitError>;
+}
+
+/// The calls that talk to another machine. Slow and failing for reasons the
+/// user cannot fix here, which is why they are their own port.
+pub trait GitRemote {
+    fn pull(&self) -> Result<(), GitError>;
+    fn push(&self) -> Result<(), GitError>;
+    /// Updates the remote-tracking branches; nothing in the work tree changes.
+    fn fetch(&self) -> Result<(), GitError>;
+}
+
+/// Everything at once, for the callers that genuinely need all of it (`App`).
+///
+/// The blanket implementation is what keeps this from being a fourth set of
+/// methods to write: whoever implements the four ports is a `GitRepository`.
+/// A function that needs less should ask for less — `&T where T: GitRead` — so
+/// its signature says what it is allowed to do.
+pub trait GitRepository: GitRead + GitWrite + GitBranch + GitRemote {}
+
+impl<T: GitRead + GitWrite + GitBranch + GitRemote> GitRepository for T {}
+
 pub trait ConfigStore {
     /// `None` when the file does not exist yet.
     fn user_document(&self) -> Result<Option<ConfigDocument>, ConfigError>;
@@ -283,8 +314,8 @@ pub trait ConfigStore {
 
 /// A use case that only needs the port, to prove the trait is enough for the
 /// application layer: which scopes the picker offers.
-pub fn scope_choices(
-    repository: &dyn GitRepository,
+pub fn scope_choices<T: GitRead + ?Sized>(
+    repository: &T,
     configured: &[String],
     depth: usize,
 ) -> Result<Vec<String>, GitError> {
@@ -305,15 +336,13 @@ mod tests {
         pub calls: std::cell::RefCell<Vec<String>>,
     }
 
-    impl GitRepository for FakeRepo {
+    impl GitRead for FakeRepo {
         fn current_branch(&self) -> Result<Option<BranchInfo>, GitError> {
             Ok(self.branches.iter().find(|b| b.is_head).cloned())
         }
-
         fn branches(&self) -> Result<Vec<BranchInfo>, GitError> {
             Ok(self.branches.clone())
         }
-
         fn changes(&self) -> Result<Vec<ChangedFile>, GitError> {
             Ok(self
                 .staged
@@ -321,97 +350,30 @@ mod tests {
                 .map(|path| ChangedFile::new(path.clone(), Some(FileState::Modified), None))
                 .collect())
         }
-
         fn recent_commits(&self, limit: usize) -> Result<Vec<PastCommit>, GitError> {
             Ok(self.commits.iter().take(limit).cloned().collect())
         }
-
         fn tags(&self) -> Result<Vec<String>, GitError> {
             Ok(Vec::new())
         }
-
         fn scopes(&self, configured: &[String], _depth: usize) -> Result<ScopeInfo, GitError> {
             Ok(ScopeInfo {
                 history: self.scopes.clone(),
                 configured: configured.to_vec(),
             })
         }
-
         fn diff(&self, path: &str, staged: bool) -> Result<String, GitError> {
             self.calls
                 .borrow_mut()
                 .push(format!("diff {path} staged={staged}"));
             Ok(format!("diff --git a/{path} b/{path}\n+added\n-removed\n"))
         }
-
-        fn stage(&self, path: &str) -> Result<(), GitError> {
-            self.calls.borrow_mut().push(format!("stage {path}"));
-            Ok(())
-        }
-
-        fn discard(&self, path: &str) -> Result<(), GitError> {
-            self.calls.borrow_mut().push(format!("discard {path}"));
-            Ok(())
-        }
-
-        fn stash(&self, message: &str) -> Result<(), GitError> {
-            self.calls.borrow_mut().push(format!("stash {message}"));
-            Ok(())
-        }
-
-        fn stash_pop(&self) -> Result<(), GitError> {
-            self.calls.borrow_mut().push("stash pop".to_string());
-            Ok(())
-        }
-
-        fn unstage(&self, path: &str) -> Result<(), GitError> {
-            self.calls.borrow_mut().push(format!("unstage {path}"));
-            Ok(())
-        }
-
-        fn commit(&self, message: &str) -> Result<String, GitError> {
-            self.calls.borrow_mut().push(format!("commit {message}"));
-            Ok("abc1234".to_string())
-        }
-
-        fn checkout(&self, branch: &str) -> Result<(), GitError> {
-            self.calls.borrow_mut().push(format!("checkout {branch}"));
-            Ok(())
-        }
-
-        fn create_branch(&self, name: &str) -> Result<(), GitError> {
-            self.calls.borrow_mut().push(format!("branch {name}"));
-            Ok(())
-        }
-
-        fn merge(&self, branch: &str) -> Result<(), GitError> {
-            self.calls.borrow_mut().push(format!("merge {branch}"));
-            Ok(())
-        }
-
-        fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
-            self.calls.borrow_mut().push(format!("delete {branch}"));
-            Ok(())
-        }
-
-        fn pull(&self) -> Result<(), GitError> {
-            self.calls.borrow_mut().push("pull".to_string());
-            Ok(())
-        }
-
-        fn push(&self) -> Result<(), GitError> {
-            self.calls.borrow_mut().push("push".to_string());
-            Ok(())
-        }
-
         fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError> {
             Ok(Some((0, 0)))
         }
-
         fn branch_sync(&self) -> Result<Vec<(String, usize, usize)>, GitError> {
             Ok(Vec::new())
         }
-
         fn commits_since(
             &self,
             _since: Option<&str>,
@@ -419,7 +381,6 @@ mod tests {
         ) -> Result<Vec<crate::domain::history::PastCommit>, GitError> {
             Ok(Vec::new())
         }
-
         fn commits_not_on(
             &self,
             base: &str,
@@ -430,16 +391,126 @@ mod tests {
                 .push(format!("commits_not_on {base}"));
             Ok(Vec::new())
         }
-
-        fn fetch(&self) -> Result<(), GitError> {
-            self.calls.borrow_mut().push("fetch".to_string());
+    }
+    impl GitWrite for FakeRepo {
+        fn stage(&self, path: &str) -> Result<(), GitError> {
+            self.calls.borrow_mut().push(format!("stage {path}"));
             Ok(())
         }
-
+        fn discard(&self, path: &str) -> Result<(), GitError> {
+            self.calls.borrow_mut().push(format!("discard {path}"));
+            Ok(())
+        }
+        fn stash(&self, message: &str) -> Result<(), GitError> {
+            self.calls.borrow_mut().push(format!("stash {message}"));
+            Ok(())
+        }
+        fn stash_pop(&self) -> Result<(), GitError> {
+            self.calls.borrow_mut().push("stash pop".to_string());
+            Ok(())
+        }
+        fn unstage(&self, path: &str) -> Result<(), GitError> {
+            self.calls.borrow_mut().push(format!("unstage {path}"));
+            Ok(())
+        }
+        fn commit(&self, message: &str) -> Result<String, GitError> {
+            self.calls.borrow_mut().push(format!("commit {message}"));
+            Ok("abc1234".to_string())
+        }
         fn create_tag(&self, tag: &str, _message: &str) -> Result<(), GitError> {
             self.calls.borrow_mut().push(format!("tag {tag}"));
             Ok(())
         }
+    }
+    impl GitBranch for FakeRepo {
+        fn checkout(&self, branch: &str) -> Result<(), GitError> {
+            self.calls.borrow_mut().push(format!("checkout {branch}"));
+            Ok(())
+        }
+        fn create_branch(&self, name: &str) -> Result<(), GitError> {
+            self.calls.borrow_mut().push(format!("branch {name}"));
+            Ok(())
+        }
+        fn merge(&self, branch: &str) -> Result<(), GitError> {
+            self.calls.borrow_mut().push(format!("merge {branch}"));
+            Ok(())
+        }
+        fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
+            self.calls.borrow_mut().push(format!("delete {branch}"));
+            Ok(())
+        }
+    }
+    impl GitRemote for FakeRepo {
+        fn pull(&self) -> Result<(), GitError> {
+            self.calls.borrow_mut().push("pull".to_string());
+            Ok(())
+        }
+        fn push(&self) -> Result<(), GitError> {
+            self.calls.borrow_mut().push("push".to_string());
+            Ok(())
+        }
+        fn fetch(&self) -> Result<(), GitError> {
+            self.calls.borrow_mut().push("fetch".to_string());
+            Ok(())
+        }
+    }
+    /// The point of the split: a caller that only reads implements only the
+    /// eleven read methods. No `commit`, no `checkout`, no empty stubs for them
+    /// — this struct would not compile if `scope_choices` asked for more.
+    struct ReaderOnly {
+        names: Vec<String>,
+    }
+
+    impl GitRead for ReaderOnly {
+        fn current_branch(&self) -> Result<Option<BranchInfo>, GitError> {
+            Ok(None)
+        }
+        fn branches(&self) -> Result<Vec<BranchInfo>, GitError> {
+            Ok(Vec::new())
+        }
+        fn changes(&self) -> Result<Vec<ChangedFile>, GitError> {
+            Ok(Vec::new())
+        }
+        fn recent_commits(&self, _limit: usize) -> Result<Vec<PastCommit>, GitError> {
+            Ok(Vec::new())
+        }
+        fn tags(&self) -> Result<Vec<String>, GitError> {
+            Ok(Vec::new())
+        }
+        fn scopes(&self, _configured: &[String], _depth: usize) -> Result<ScopeInfo, GitError> {
+            Ok(ScopeInfo {
+                history: self.names.clone(),
+                configured: Vec::new(),
+            })
+        }
+        fn diff(&self, _path: &str, _staged: bool) -> Result<String, GitError> {
+            Ok(String::new())
+        }
+        fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError> {
+            Ok(None)
+        }
+        fn commits_since(
+            &self,
+            _since: Option<&str>,
+            _limit: usize,
+        ) -> Result<Vec<PastCommit>, GitError> {
+            Ok(Vec::new())
+        }
+        fn commits_not_on(&self, _base: &str, _limit: usize) -> Result<Vec<PastCommit>, GitError> {
+            Ok(Vec::new())
+        }
+        fn branch_sync(&self) -> Result<Vec<(String, usize, usize)>, GitError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_reader_does_not_have_to_be_a_writer() {
+        let reader = ReaderOnly {
+            names: vec!["api".to_string()],
+        };
+        let choices = scope_choices(&reader, &[], 50).expect("a read is enough here");
+        assert_eq!(choices, vec!["api".to_string()]);
     }
 
     #[test]

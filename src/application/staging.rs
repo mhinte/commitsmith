@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 
 use commitsmith::domain::errors::GitError;
-use commitsmith::domain::ports::{ChangedFile, GitRepository};
+use commitsmith::domain::ports::{ChangedFile, GitRead, GitWrite};
 
 use super::*;
 use crate::application::input::{Code as KeyCode, Key as KeyEvent};
@@ -83,7 +83,8 @@ impl Staging {
         (total, before)
     }
 
-    pub fn reload(&mut self, repo: &dyn GitRepository) -> Result<(), GitError> {
+    /// Only reads: the staging pane may look at the index, not change it.
+    pub fn reload<T: GitRead + ?Sized>(&mut self, repo: &T) -> Result<(), GitError> {
         let keep = self.selected_path();
         let mut items = repo.changes()?;
         // Stable order: by path, so a stage toggle does not shuffle the list.
@@ -135,7 +136,7 @@ impl Staging {
         self.items.get(self.selected)
     }
 
-    pub fn move_by(&mut self, delta: isize, repo: &dyn GitRepository) {
+    pub fn move_by<T: GitRead + ?Sized>(&mut self, delta: isize, repo: &T) {
         if self.items.is_empty() {
             return;
         }
@@ -145,7 +146,9 @@ impl Staging {
     }
 
     /// Stage or unstage the highlighted file, then reload the list.
-    pub fn toggle(&mut self, repo: &dyn GitRepository) -> Result<String, GitError> {
+    /// The one action here that writes: it stages or unstages, and needs the
+    /// read side to reload the list afterwards.
+    pub fn toggle<T: GitRead + GitWrite + ?Sized>(&mut self, repo: &T) -> Result<String, GitError> {
         let Some(file) = self.selected_file().cloned() else {
             return Ok("nothing selected".to_string());
         };
@@ -172,7 +175,7 @@ impl Staging {
     }
 
     /// Read the diff for the highlighted file; the index if it is staged.
-    pub fn refresh_diff(&mut self, repo: &dyn GitRepository) -> Result<(), GitError> {
+    pub fn refresh_diff<T: GitRead + ?Sized>(&mut self, repo: &T) -> Result<(), GitError> {
         self.diff_offset = 0;
         let Some(file) = self.selected_file().cloned() else {
             self.set_diff(String::new());

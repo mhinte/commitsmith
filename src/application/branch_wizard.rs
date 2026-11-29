@@ -10,7 +10,7 @@ use commitsmith::domain::branch::{
     BranchError, BranchKind, BranchTemplate, ConventionalBranchName,
 };
 use commitsmith::domain::errors::GitError;
-use commitsmith::domain::ports::GitRepository;
+use commitsmith::domain::ports::GitBranch;
 use commitsmith::domain::ticket::TicketId;
 
 /// Which input has the focus.
@@ -169,7 +169,7 @@ impl BranchWizard {
     /// Create the branch and check it out. On success the wizard closes.
     pub fn create(
         &mut self,
-        repo: &dyn GitRepository,
+        repo: &(impl GitBranch + ?Sized),
         author: Option<&str>,
         ticket_prefix: &str,
         template: &str,

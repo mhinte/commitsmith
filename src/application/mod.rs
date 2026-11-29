@@ -42,7 +42,7 @@ use crate::git::{PastCommit, ScopeInfo};
 use crate::validate::{self, Issue, Rules, Severity};
 use branch_wizard::BranchWizard;
 use branches::BranchList;
-use commitsmith::domain::ports::{ConfigStore, GitRepository};
+use commitsmith::domain::ports::{ConfigStore, GitRead, GitRepository};
 use log::LogState;
 use staging::Staging;
 

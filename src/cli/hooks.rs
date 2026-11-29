@@ -95,7 +95,7 @@ pub(crate) fn run_hooks_wizard() -> ExitCode {
 }
 
 pub(crate) fn run_hints() -> ExitCode {
-    use commitsmith::domain::ports::GitRepository;
+    use commitsmith::domain::ports::GitRead;
     use commitsmith::infrastructure::git_cli::GitBackend;
 
     let Ok(root) = std::env::current_dir() else {
