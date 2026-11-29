@@ -110,7 +110,19 @@ pub fn validate(commit: &Commit) -> Vec<Issue> {
 
 pub fn validate_with(commit: &Commit, rules: &Rules) -> Vec<Issue> {
     let mut issues = Vec::new();
+    check_type(commit, rules, &mut issues);
+    check_scope(commit, &mut issues);
+    check_subject(commit, &mut issues);
+    check_breaking(commit, &mut issues);
+    // The body hint depends on there being no errors yet, so it runs after the
+    // checks that can produce one.
+    check_body(commit, &mut issues);
+    check_line_lengths(commit, &mut issues);
+    issues
+}
 
+/// The type: present, and one the rules know.
+fn check_type(commit: &Commit, rules: &Rules, issues: &mut Vec<Issue>) {
     let kind = commit.kind.trim();
     if kind.is_empty() {
         issues.push(Issue::error("type", "pick a type, e.g. feat or fix"));
@@ -123,7 +135,10 @@ pub fn validate_with(commit: &Commit, rules: &Rules) -> Vec<Issue> {
             ),
         ));
     }
+}
 
+/// The scope: one word, lower case, no parentheses — with one exception.
+fn check_scope(commit: &Commit, issues: &mut Vec<Issue>) {
     let scope = commit.scope.trim();
     if scope.contains(char::is_whitespace) {
         issues.push(Issue::warning("scope", "one word, no spaces (e.g. `api`)"));
@@ -144,7 +159,10 @@ pub fn validate_with(commit: &Commit, rules: &Rules) -> Vec<Issue> {
             "no parentheses here, they belong to the header",
         ));
     }
+}
 
+/// The subject: the line people read. Length, period, case, tense, spacing.
+fn check_subject(commit: &Commit, issues: &mut Vec<Issue>) {
     let subject = commit.subject.trim();
     let subject_len = subject.chars().count();
     if subject.is_empty() {
@@ -152,52 +170,61 @@ pub fn validate_with(commit: &Commit, rules: &Rules) -> Vec<Issue> {
             "subject",
             "empty: say what changes, in one line",
         ));
-    } else {
-        if subject_len > MAX_SUBJECT {
-            issues.push(Issue::error(
-                "subject",
-                format!("{subject_len} characters, {MAX_SUBJECT} is the limit"),
-            ));
-        } else if subject_len > RECOMMENDED_SUBJECT {
-            issues.push(Issue::warning(
-                "subject",
-                format!("{subject_len} characters, {RECOMMENDED_SUBJECT} reads better"),
-            ));
-        }
-        if subject.ends_with('.') {
-            issues.push(Issue::warning("subject", "no period at the end"));
-        }
-        if subject.chars().next().is_some_and(char::is_uppercase) {
-            issues.push(Issue::warning(
-                "subject",
-                "lower case: the type already sets the tone",
-            ));
-        }
-        if let Some(verb) = past_tense_verb(subject) {
-            issues.push(Issue::warning(
-                "subject",
-                format!("imperative: `{}`, not `{verb}`", imperative(verb)),
-            ));
-        }
-        if subject.contains("  ") {
-            issues.push(Issue::warning("subject", "one space between words"));
-        }
+        return;
     }
+    if subject_len > MAX_SUBJECT {
+        issues.push(Issue::error(
+            "subject",
+            format!("{subject_len} characters, {MAX_SUBJECT} is the limit"),
+        ));
+    } else if subject_len > RECOMMENDED_SUBJECT {
+        issues.push(Issue::warning(
+            "subject",
+            format!("{subject_len} characters, {RECOMMENDED_SUBJECT} reads better"),
+        ));
+    }
+    if subject.ends_with('.') {
+        issues.push(Issue::warning("subject", "no period at the end"));
+    }
+    if subject.chars().next().is_some_and(char::is_uppercase) {
+        issues.push(Issue::warning(
+            "subject",
+            "lower case: the type already sets the tone",
+        ));
+    }
+    if let Some(verb) = past_tense_verb(subject) {
+        issues.push(Issue::warning(
+            "subject",
+            format!("imperative: `{}`, not `{verb}`", imperative(verb)),
+        ));
+    }
+    if subject.contains("  ") {
+        issues.push(Issue::warning("subject", "one space between words"));
+    }
+}
 
+/// A breaking change has to say what breaks.
+fn check_breaking(commit: &Commit, issues: &mut Vec<Issue>) {
     if commit.is_breaking() && commit.breaking.chars().count() < 10 {
         issues.push(Issue::warning(
             "breaking",
             "say what breaks and what to use instead",
         ));
     }
+}
 
-    if !has_errors(&issues) && commit.body.trim().is_empty() && commit.footer.trim().is_empty() {
+/// A hint, not a finding: a message without a body is fine, one line is better.
+fn check_body(commit: &Commit, issues: &mut Vec<Issue>) {
+    if !has_errors(issues) && commit.body.trim().is_empty() && commit.footer.trim().is_empty() {
         issues.push(Issue::info(
             "body",
             "optional: one line on the why helps reviewers",
         ));
     }
+}
 
+/// Body and footer wrap at 100 cells, and a long line is named by its number.
+fn check_line_lengths(commit: &Commit, issues: &mut Vec<Issue>) {
     for (field, text) in [("body", &commit.body), ("footer", &commit.footer)] {
         for (idx, line) in text.lines().enumerate() {
             let len = line.chars().count();
@@ -209,8 +236,6 @@ pub fn validate_with(commit: &Commit, rules: &Rules) -> Vec<Issue> {
             }
         }
     }
-
-    issues
 }
 
 const PAST_TENSE: [(&str, &str); 12] = [
