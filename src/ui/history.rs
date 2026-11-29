@@ -169,6 +169,17 @@ fn commit_row(
             },
         ),
         Span::styled(format!(" {mark} "), mark_style),
+        // A local-only commit gets an arrow: it is the one thing that decides
+        // whether the message can still be rewritten (E13-6). The cell is there
+        // either way, so the columns do not jump.
+        Span::styled(
+            if app.is_local_commit(commit) {
+                "↑ "
+            } else {
+                "  "
+            },
+            theme::warn(),
+        ),
         Span::styled(format!("{} ", commit.short_id), HINT),
         Span::styled(
             format!("{kind:<9} "),

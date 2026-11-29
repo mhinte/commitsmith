@@ -274,6 +274,9 @@ pub struct App {
     /// blocks may set it — `fetch` is the first, `push` and `pull` the obvious
     /// next ones.
     pub busy: Option<String>,
+    /// Short ids of the commits that are only local (`@{upstream}..HEAD`), read
+    /// when tab 3 opens. Empty means everything here is published.
+    pub local_commits: Vec<String>,
     /// The queued call to run once the popup is on screen. `None` = nothing
     /// waiting, which is the normal state.
     pub(crate) pending: Option<Pending>,
@@ -315,6 +318,7 @@ impl App {
             should_quit: false,
             show_help: false,
             busy: None,
+            local_commits: Vec::new(),
             pending: None,
         };
         app.revalidate();
@@ -604,6 +608,16 @@ impl App {
                 // The plan is about the current HEAD, so it is read when the tab
                 // is opened, not once at startup.
                 self.refresh_plan();
+                // Which commits are local only: one read per visit, because a
+                // push elsewhere changes the answer and the list is what a user
+                // looks at before deciding whether a message can still be
+                // rewritten (E13-6).
+                self.local_commits = self
+                    .repo
+                    .git
+                    .as_deref()
+                    .and_then(|git| git.local_commits().ok())
+                    .unwrap_or_default();
             }
             tabs::Tab::Branches => {
                 // Files change outside the program; the list is read again
