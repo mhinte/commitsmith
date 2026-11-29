@@ -519,6 +519,36 @@ fn ctrl_u_is_gone_and_ctrl_d_clears() {
 }
 
 #[test]
+fn f_queues_the_fetch_and_the_tick_runs_it() {
+    // E13-5: `git fetch` blocks, so the key only sets the flag — the frame with
+    // the popup is drawn first, the call comes on the next tick.
+    use commitsmith::domain::ports::BranchInfo;
+    let git = RecordingGit::new(&["main"], "main");
+    let calls = git.calls();
+    let mut app = App::default();
+    app.set_in_repository(true);
+    app.set_git(Box::new(git));
+    press(&mut app, KeyCode::Char('2'));
+
+    press(&mut app, KeyCode::Char('f'));
+    assert!(app.busy, "the popup is up");
+    assert!(
+        calls.borrow().is_empty(),
+        "nothing ran yet: {:?}",
+        calls.borrow()
+    );
+
+    app.run_fetch();
+    assert!(!app.busy, "the popup goes away");
+    assert!(
+        calls.borrow().iter().any(|call| call == "fetch"),
+        "the tick runs the call: {:?}",
+        calls.borrow()
+    );
+    let _ = BranchInfo::remote("origin/main");
+}
+
+#[test]
 fn a_remote_branch_is_checked_out_by_its_short_name() {
     // E13-4: `git checkout feature` finds `origin/feature` and creates the
     // tracking branch; refusing remote rows only made the user type it by hand.
@@ -924,6 +954,8 @@ fn fetch_is_a_tab_two_key_that_reloads_the_marks() {
     app.set_git(Box::new(git));
 
     press(&mut app, KeyCode::Char('f'));
+    // The key queues the fetch (E13-5); the loop runs it on the next tick.
+    app.run_fetch();
     assert!(
         calls.borrow().iter().any(|call| call == "fetch"),
         "{:?}",

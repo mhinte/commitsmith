@@ -261,6 +261,9 @@ pub struct App {
     config_store: Option<Box<dyn ConfigStore>>,
     pub should_quit: bool,
     pub show_help: bool,
+    /// A fetch was asked for: the popup is up, the call is still to come.
+    pub busy: bool,
+    pub(crate) fetch_queued: bool,
 }
 
 impl Default for App {
@@ -298,6 +301,8 @@ impl App {
             tab: tabs::Tab::Commit,
             should_quit: false,
             show_help: false,
+            busy: false,
+            fetch_queued: false,
         };
         app.revalidate();
         app.seed_footer();
