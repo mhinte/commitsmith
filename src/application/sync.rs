@@ -69,15 +69,27 @@ impl App {
             self.status = "not a git repository · nothing to fetch".to_string();
             return;
         }
-        self.busy = true;
-        self.fetch_queued = true;
+        self.begin(Pending::Fetch, "fetching …");
+    }
+
+    /// Announce a blocking call: the popup is drawn, then the tick runs it.
+    pub(crate) fn begin(&mut self, pending: Pending, label: &str) {
+        self.busy = Some(label.to_string());
+        self.pending = Some(pending);
+    }
+
+    /// Run whatever was queued. Called by the loop on the tick after the key.
+    pub(crate) fn run_pending(&mut self) {
+        match self.pending.take() {
+            Some(Pending::Fetch) => self.run_fetch(),
+            None => {}
+        }
     }
 
     /// The call itself, run once the popup is on screen.
     pub(crate) fn run_fetch(&mut self) {
-        self.fetch_queued = false;
         let Some(git) = self.repo.git.as_deref() else {
-            self.busy = false;
+            self.busy = None;
             return;
         };
         match git.fetch() {
@@ -101,7 +113,7 @@ impl App {
             }
             Err(error) => self.status = explain_sync_error(&error, true, &self.branch_label()),
         }
-        self.busy = false;
+        self.busy = None;
     }
 
     /// The branch name as the user knows it, for messages.

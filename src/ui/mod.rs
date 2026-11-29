@@ -77,14 +77,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     // A fetch is running: the key only queued it, the call happens after this
     // frame, so the popup is what the user sees while git talks to the network.
-    if app.busy {
-        draw_busy(frame, area);
+    if let Some(label) = &app.busy {
+        draw_busy(frame, area, label);
     }
 }
 
-/// "fetching …" in the middle of the screen, over everything else.
-fn draw_busy(frame: &mut Frame, area: Rect) {
-    let width = 22.min(area.width);
+/// A blocking call in the middle of the screen, over everything else. The text
+/// comes from the caller, so the next long call reuses it as it is.
+fn draw_busy(frame: &mut Frame, area: Rect, label: &str) {
+    let width = (label.chars().count() as u16 + 6).min(area.width);
     let height = 3.min(area.height);
     let popup = Rect {
         x: area.x + (area.width.saturating_sub(width)) / 2,
@@ -94,7 +95,7 @@ fn draw_busy(frame: &mut Frame, area: Rect) {
     };
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(" fetching … ", crate::ui::HINT)))
+        Paragraph::new(Line::from(Span::styled(label, crate::ui::HINT)))
             .block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
@@ -416,8 +417,8 @@ pub fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             }
             // The fetch was queued by the key, the popup is on screen now: run
             // it. The frame after this one shows the result.
-            if app.fetch_queued {
-                app.run_fetch();
+            if app.pending.is_some() {
+                app.run_pending();
             }
             app.should_quit
         },

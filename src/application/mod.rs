@@ -216,6 +216,15 @@ fn explain_sync_error(
     format!("{} failed · {first}", if pull { "pull" } else { "push" })
 }
 
+/// A blocking call that waits for its own frame.
+///
+/// The key sets it, the loop draws the popup, the next tick runs it. Without
+/// this a `git fetch` would freeze the screen with the old frame on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    Fetch,
+}
+
 /// Which pane has the keyboard on tab 2: branches, the file list, or the diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Panel {
@@ -261,9 +270,13 @@ pub struct App {
     config_store: Option<Box<dyn ConfigStore>>,
     pub should_quit: bool,
     pub show_help: bool,
-    /// A fetch was asked for: the popup is up, the call is still to come.
-    pub busy: bool,
-    pub(crate) fetch_queued: bool,
+    /// A long call is running: the popup shows this line. Any module that
+    /// blocks may set it — `fetch` is the first, `push` and `pull` the obvious
+    /// next ones.
+    pub busy: Option<String>,
+    /// The queued call to run once the popup is on screen. `None` = nothing
+    /// waiting, which is the normal state.
+    pub(crate) pending: Option<Pending>,
 }
 
 impl Default for App {
@@ -301,8 +314,8 @@ impl App {
             tab: tabs::Tab::Commit,
             should_quit: false,
             show_help: false,
-            busy: false,
-            fetch_queued: false,
+            busy: None,
+            pending: None,
         };
         app.revalidate();
         app.seed_footer();
