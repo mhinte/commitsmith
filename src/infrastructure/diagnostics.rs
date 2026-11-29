@@ -52,11 +52,23 @@ pub fn recent(limit: usize) -> Option<String> {
 /// What `--doctor` prints: enough to tell a path problem from a repository problem.
 pub fn doctor(start: &Path) -> String {
     let mut out = String::new();
+    environment(&mut out, start);
+    config_paths(&mut out);
+    repository(&mut out, start);
+    git_version(&mut out);
+    startup_problems(&mut out);
+    out
+}
+
+/// Version, platform and the working directory: the three lines a report starts
+/// with.
+fn environment(out: &mut String, start: &Path) {
     let _ = writeln!(out, "commitsmith {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "os:        {}", std::env::consts::OS);
     let _ = writeln!(out, "arch:      {}", std::env::consts::ARCH);
     let _ = writeln!(out, "cwd:       {}", start.display());
-
+    // The variables that decide where a config file may live. Printing the unset
+    // ones is the point: "HOME is empty" explains a config that is not found.
     for (name, value) in [
         ("HOME", std::env::var("HOME").ok()),
         ("USERPROFILE", std::env::var("USERPROFILE").ok()),
@@ -70,7 +82,9 @@ pub fn doctor(start: &Path) -> String {
             value.unwrap_or_else(|| "<unset>".to_string())
         );
     }
+}
 
+fn config_paths(out: &mut String) {
     match Config::user_config_path() {
         Some(path) => {
             let _ = writeln!(out, "user config: {}", path.display());
@@ -83,56 +97,51 @@ pub fn doctor(start: &Path) -> String {
     if let Some(log) = log_path() {
         let _ = writeln!(out, "startup log: {}", log.display());
     }
+}
 
-    match crate::infrastructure::gix_repo::GixRepo::open(start) {
-        Ok(repo) => {
-            let _ = writeln!(out, "repository:  {}", repo.workdir().display());
-            match repo.current_branch() {
-                Ok(Some(branch)) => {
-                    let _ = writeln!(out, "  branch:    {}", branch.name);
-                }
-                Ok(None) => {
-                    let _ = writeln!(out, "  branch:    <detached or unborn>");
-                }
-                Err(error) => {
-                    let _ = writeln!(out, "  branch:    error: {error}");
-                }
-            }
-            match repo.branches() {
-                Ok(branches) => {
-                    let _ = writeln!(out, "  branches:  {}", branches.len());
-                }
-                Err(error) => {
-                    let _ = writeln!(out, "  branches:  error: {error}");
-                }
-            }
-            match repo.recent_commits(5) {
-                Ok(commits) => {
-                    let _ = writeln!(out, "  commits:   {} (read up to 5)", commits.len());
-                }
-                Err(error) => {
-                    let _ = writeln!(out, "  commits:   error: {error}");
-                }
-            }
-        }
+/// What the repository answers — or why there is none.
+fn repository(out: &mut String, start: &Path) {
+    let repo = match crate::infrastructure::gix_repo::GixRepo::open(start) {
+        Ok(repo) => repo,
         Err(error) => {
             let _ = writeln!(out, "repository:  none");
             let _ = writeln!(out, "  reason:    {error}");
+            return;
         }
-    }
+    };
+    let _ = writeln!(out, "repository:  {}", repo.workdir().display());
+    let branch = match repo.current_branch() {
+        Ok(Some(branch)) => branch.name,
+        Ok(None) => "<detached or unborn>".to_string(),
+        Err(error) => format!("error: {error}"),
+    };
+    let _ = writeln!(out, "  branch:    {branch}");
+    let branches = match repo.branches() {
+        Ok(branches) => branches.len().to_string(),
+        Err(error) => format!("error: {error}"),
+    };
+    let _ = writeln!(out, "  branches:  {branches}");
+    let commits = match repo.recent_commits(5) {
+        Ok(commits) => format!("{} (read up to 5)", commits.len()),
+        Err(error) => format!("error: {error}"),
+    };
+    let _ = writeln!(out, "  commits:   {commits}");
+}
 
-    let _ = writeln!(
-        out,
-        "git:         {}",
-        match super::process::run(None, &["--version"], &[]) {
-            Ok(output) if output.status.success() => {
-                String::from_utf8_lossy(&output.stdout).trim().to_string()
-            }
-            Ok(output) => format!("exit {}", output.status),
-            Err(error) => format!("not usable: {error}"),
+/// The `git` on PATH: the one binary every mutating action depends on.
+fn git_version(out: &mut String) {
+    let line = match super::process::run(None, &["--version"], &[]) {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
         }
-    );
+        Ok(output) => format!("exit {}", output.status),
+        Err(error) => format!("not usable: {error}"),
+    };
+    let _ = writeln!(out, "git:         {line}");
+}
 
+/// What the last start complained about, if anything.
+fn startup_problems(out: &mut String) {
     match recent(10) {
         Some(lines) if !lines.is_empty() => {
             let _ = writeln!(out, "\nlast startup problems:\n{lines}");
@@ -141,7 +150,6 @@ pub fn doctor(start: &Path) -> String {
             let _ = writeln!(out, "\nlast startup problems: none recorded");
         }
     }
-    out
 }
 
 #[cfg(test)]
