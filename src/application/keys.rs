@@ -503,6 +503,14 @@ pub fn press_for(value: &str) -> Option<KeyEvent> {
             if chars.next().is_some() {
                 return None;
             }
+            // The table spells `Ctrl+C` for the reader; a terminal sends
+            // `Char('c')` with the control modifier, never `Char('C')`. Without
+            // this, the palette presses a key no handler matches (E15-0).
+            let c = if modifiers.contains(KeyModifiers::CONTROL) && c.is_ascii_uppercase() {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            };
             KeyCode::Char(c)
         }
     };
@@ -736,6 +744,63 @@ mod tests {
                 .collect();
             assert!(keys.contains(&"?"), "{panel:?}");
             assert!(keys.contains(&"Alt+1-3"), "{panel:?}");
+        }
+    }
+
+    /// E15-0: every advertised key must reach a handler in the context it is
+    /// advertised for. A key the table shows but no handler claims is a promise
+    /// the program cannot keep — `d delete` in the footer next to `Ctrl+D delete`
+    /// in the help was exactly that kind of drift.
+    ///
+    /// `Binding` carries no action, so the test presses its own key: the display
+    /// string goes through `press_for`, the press through `from_event`. Command
+    /// rows only: letters, `Enter`, `Esc` and `↑ ↓` belong to the pane handlers,
+    /// and a note may legitimately have no action behind it.
+    ///
+    /// Pane-scoped rows (`panel: Some`) may be claimed by that pane's handler
+    /// instead — `Ctrl+D` clears the field on the composer and deletes a branch
+    /// on the branch list, both advertised with the same spelling.
+    #[test]
+    fn every_advertised_command_key_reaches_a_handler() {
+        use super::{from_event, press_for};
+
+        for binding in BINDINGS {
+            if !binding.keys.starts_with("Ctrl+") {
+                continue;
+            }
+            let press = press_for(binding.keys)
+                .unwrap_or_else(|| panic!("{} is advertised but not a key press", binding.keys));
+            let action = from_event(press).unwrap_or_else(|| {
+                panic!(
+                    "{} is advertised on {:?} but no command handler claims it",
+                    binding.keys, binding.tab
+                )
+            });
+            assert!(
+                action.available(binding.tab) || binding.panel.is_some(),
+                "{} on {:?} resolves to {:?}, which that tab does not offer",
+                binding.keys,
+                binding.tab,
+                action
+            );
+        }
+    }
+
+    /// The palette presses the key it offers (E13-2), so every entry has to be
+    /// either an action value or a pressable key. A third kind would do nothing
+    /// when picked — a menu row that lies.
+    #[test]
+    fn every_palette_entry_is_dispatchable() {
+        use super::press_for;
+
+        for tab in Tab::ALL {
+            for (label, value) in palette_entries(tab) {
+                assert!(
+                    Action::from_key(&value).is_some() || press_for(&value).is_some(),
+                    "palette entry {label:?} on {tab:?} carries {value:?}, \
+                     which neither names an action nor presses a key"
+                );
+            }
         }
     }
 }
