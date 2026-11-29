@@ -55,6 +55,9 @@ pub struct Release {
     pub reword: Option<Reword>,
     /// How far the release text is scrolled; the pane clamps at draw time.
     pub release_scroll: usize,
+    /// The release pane has the keyboard: arrows scroll the text, like the
+    /// diff pane on tab 2 (`v` in, Esc out).
+    pub release_focus: bool,
 }
 
 /// The message being rewritten, and which commit it belongs to.

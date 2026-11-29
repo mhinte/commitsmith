@@ -602,20 +602,69 @@ fn a_remote_branch_is_checked_out_by_its_short_name() {
 }
 
 #[test]
-fn tab_three_scrolls_the_release_text() {
-    // E13-7: `j`/`k` walk the release text, the list keeps the arrows.
+fn tab_three_scrolls_the_release_text_like_the_diff_pane() {
+    // E13-7, corrected: the same interaction as the diff pane on tab 2 — `v`
+    // hands the keyboard to the pane, the arrows scroll, Esc hands it back.
+    // `j`/`k` are gone, Marc found them unpractical.
+    let git = RecordingGit::new(&["main"], "main");
+    *git.commits.borrow_mut() = (1..=20)
+        .map(|n| {
+            past(
+                &format!("aaaa{n:03}"),
+                "feat",
+                None,
+                &format!("work {n}"),
+                "",
+            )
+        })
+        .collect::<Vec<_>>();
     let mut app = App::default();
-    press(&mut app, KeyCode::Char('3'));
-    press(&mut app, KeyCode::Char('j'));
-    assert_eq!(app.release.release_scroll, 1, "j scrolls down");
-    press(&mut app, KeyCode::Char('k'));
-    assert_eq!(app.release.release_scroll, 0, "k scrolls up");
-    press(&mut app, KeyCode::Char('k'));
-    assert_eq!(app.release.release_scroll, 0, "never before the first line");
-    app.scroll_release(20);
-    assert_eq!(app.release.release_scroll, 20);
-}
+    app.set_in_repository(true);
+    app.set_git(Box::new(git));
+    app.set_history(
+        (1..=10)
+            .map(|n| {
+                past(
+                    &format!("aaaa{n:03}"),
+                    "feat",
+                    None,
+                    &format!("work {n}"),
+                    "",
+                )
+            })
+            .collect(),
+    );
 
+    // On top of the release pane the text is longer than the pane — otherwise
+    // there would be nothing to scroll.
+    press(&mut app, KeyCode::Char('3'));
+    press(&mut app, KeyCode::Char('v'));
+    assert!(app.release.release_focus, "v gives the pane the keyboard");
+    let before = app.release.release_scroll;
+    press(&mut app, KeyCode::Down);
+    assert!(
+        app.release.release_scroll > before,
+        "the arrow scrolls the text ({} -> {})",
+        before,
+        app.release.release_scroll
+    );
+    let after_one = app.release.release_scroll;
+    press(&mut app, KeyCode::PageDown);
+    assert!(
+        app.release.release_scroll > after_one,
+        "a page is ten lines ({} -> {})",
+        after_one,
+        app.release.release_scroll
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.release.release_focus, "Esc hands the keyboard back");
+
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        app.release.log.selected, 1,
+        "the arrow is back on the commit list"
+    );
+}
 #[test]
 fn the_palette_offers_the_letter_commands_of_the_tab() {
     use crate::application::keys::palette_entries;

@@ -121,6 +121,21 @@ impl App {
             }
             return;
         }
+        // The release pane has the keyboard — the same keys as the diff pane
+        // on tab 2, pointed at the text instead of a diff.
+        if self.release.release_focus {
+            match key.code {
+                KeyCode::Char('v') | KeyCode::Esc | KeyCode::Tab => self.focus_release(false),
+                KeyCode::Down => self.scroll_release(1, page()),
+                KeyCode::Up => self.scroll_release(-1, page()),
+                KeyCode::PageDown => self.scroll_release(page() as isize, page()),
+                KeyCode::PageUp => self.scroll_release(-(page() as isize), page()),
+                KeyCode::Home => self.release.release_scroll = 0,
+                KeyCode::End => self.scroll_release(isize::MAX / 2, page()),
+                _ => {}
+            }
+            return;
+        }
         let len = self.release.log.visible(&self.history.commits).len();
         match key.code {
             KeyCode::Up => self.release.log.move_by(-1, len),
@@ -151,10 +166,11 @@ impl App {
             KeyCode::Char('E') => self.start_reword(),
             // The release text scrolls, the list keeps the arrows: the hand can
             // do both without switching (E13-7).
-            KeyCode::Char('j') => self.scroll_release(1),
-            KeyCode::Char('k') => self.scroll_release(-1),
-            KeyCode::PageDown => self.scroll_release(page()),
-            KeyCode::PageUp => self.scroll_release(-page()),
+            // `v` gives the keyboard to the release pane — the same shape as
+            // the diff pane on tab 2 (E13-7, Marc: no vim keys).
+            KeyCode::Char('v') => self.focus_release(true),
+            KeyCode::PageDown => self.scroll_release(page() as isize, page()),
+            KeyCode::PageUp => self.scroll_release(-(page() as isize), page()),
             _ => {}
         }
     }
@@ -325,16 +341,31 @@ fn note_name(basis: Basis, last_tag: Option<&str>, base: Option<String>) -> Stri
 }
 
 /// A page of the release pane, in lines; the pane is taller than the list.
-fn page() -> isize {
+fn page() -> usize {
     10
 }
 
 impl App {
-    /// Scroll the release text. The lower bound is zero; the top bound is the
-    /// pane's business at draw time, where the height is known.
-    pub(crate) fn scroll_release(&mut self, delta: isize) {
+    /// Give the keyboard to the release pane, or take it back.
+    pub(crate) fn focus_release(&mut self, on: bool) {
+        self.release.release_focus = on;
+    }
+
+    /// Scroll the release text — the same contract as the diff pane: `delta` in
+    /// lines, `height` is what the pane can show, and the offset clamps to
+    /// `0..=total - height`.
+    pub(crate) fn scroll_release(&mut self, delta: isize, height: usize) {
+        let total = match &self.release.plan {
+            Some(plan) => {
+                2 + commitsmith::domain::release::render_section(plan, None)
+                    .lines()
+                    .count()
+            }
+            None => 0,
+        };
+        let max = total.saturating_sub(height.max(1));
         let next = self.release.release_scroll as isize + delta;
-        self.release.release_scroll = next.max(0) as usize;
+        self.release.release_scroll = next.clamp(0, max as isize) as usize;
     }
 }
 

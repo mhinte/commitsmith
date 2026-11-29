@@ -709,7 +709,13 @@ impl App {
     /// One Esc, one layer. Closes whatever is on top and says whether it handled
     /// the key; only when nothing is open does Esc leave the program.
     fn escape(&mut self) -> bool {
-        // A destructive action waiting for its second press is the innermost
+        // The release pane with the keyboard is the innermost layer on tab 3:
+        // Esc hands the keyboard back to the commit list.
+        if self.release.release_focus {
+            self.release.release_focus = false;
+            return true;
+        }
+        // A destructive action waiting for its second press is the next
         // layer: Esc cancels it and keeps the program.
         if self.branches.list.confirming.take().is_some() {
             self.note("cancelled");
