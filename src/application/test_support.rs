@@ -13,12 +13,9 @@ use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as K
 
 use commitsmith::domain::errors::GitError;
 use commitsmith::domain::history::{PastCommit, ScopeInfo};
-use std::path::{Path, PathBuf};
 
-use commitsmith::domain::errors::ConfigError;
 use commitsmith::domain::ports::{
-    BranchInfo, ChangedFile, ConfigDocument, ConfigStore, FileState, GitBranch, GitRead, GitRemote,
-    GitWrite,
+    BranchInfo, ChangedFile, FileState, GitBranch, GitRead, GitRemote, GitWrite,
 };
 
 /// A repository that records what the surface asked it to do.
@@ -359,28 +356,6 @@ pub fn past(id: &str, kind: &str, scope: Option<&str>, summary: &str, body: &str
         scope: scope.map(str::to_string),
         files: vec!["M src/app.rs".to_string()],
         merge: false,
-    }
-}
-
-/// A config store that keeps what was written, so tests can read the file text
-/// without touching the disk.
-#[derive(Default)]
-pub struct RecordingConfig {
-    pub written: Rc<RefCell<String>>,
-}
-
-impl ConfigStore for RecordingConfig {
-    fn user_document(&self) -> Result<Option<ConfigDocument>, ConfigError> {
-        Ok(None)
-    }
-
-    fn project_document(&self, _start: &Path) -> Result<Option<ConfigDocument>, ConfigError> {
-        Ok(None)
-    }
-
-    fn write_user(&self, text: &str) -> Result<PathBuf, ConfigError> {
-        *self.written.borrow_mut() = text.to_string();
-        Ok(PathBuf::from("/tmp/commitsmith-test-config.toml"))
     }
 }
 

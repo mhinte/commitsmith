@@ -724,8 +724,8 @@ fn the_footer_fits_eighty_columns() {
         // start later than they used to.
         if width >= 120 {
             assert!(
-                footer.contains("fold"),
-                "a 120 column footer should reach the optional hints: {footer:?}"
+                footer.contains("Alt+1-3"),
+                "the tab hint must survive any width: {footer:?}"
             );
         }
     }
@@ -1036,28 +1036,6 @@ fn an_empty_filter_result_says_so() {
 }
 
 #[test]
-fn folding_takes_body_breaking_and_footer_off_the_screen() {
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    let mut app = App::with_config(crate::config::Config::conventional(), Vec::new());
-    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-    terminal.draw(|frame| draw(frame, &app)).unwrap();
-    let full = rows(&terminal).join("\n");
-    assert!(full.contains("breaking"), "{full}");
-
-    press_mod(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL);
-    terminal.draw(|frame| draw(frame, &app)).unwrap();
-    let folded = rows(&terminal).join("\n");
-    // The labels leave the form; the help text and the field list may still
-    // name them, so look for the row, not the word.
-    assert!(!folded.contains("breaking   "), "{folded}");
-    assert!(folded.contains("subject"), "{folded}");
-    // The preview still shows the message that would be committed.
-    assert!(folded.contains("preview"), "{folded}");
-}
-
-#[test]
 fn the_footer_names_the_highlighted_file_in_full() {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1341,8 +1319,7 @@ fn the_compact_view_counts_the_fields_it_can_reach_and_shows_a_status() {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    let mut config = crate::config::Config::conventional();
-    config.compact_form = true;
+    let config = crate::config::Config::conventional();
     let mut app = App::with_config(config, Vec::new());
     app.problem("the working tree is in the way");
 
@@ -1355,8 +1332,8 @@ fn the_compact_view_counts_the_fields_it_can_reach_and_shows_a_status() {
     terminal.draw(|frame| draw(frame, &app)).unwrap();
     let screen = rows(&terminal).join("\n");
     assert!(
-        screen.contains("1/3"),
-        "only the three reachable fields are counted: {screen}"
+        screen.contains("1/6"),
+        "every field is reachable since the fold is gone: {screen}"
     );
     assert!(
         screen.contains("the working tree is in the way"),

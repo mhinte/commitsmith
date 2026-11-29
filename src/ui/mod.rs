@@ -166,7 +166,6 @@ fn draw_commit_body(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u1
     let form_width = right.width.saturating_sub(LABEL_WIDTH as u16 + 4) as usize;
     let rows: u16 = FIELDS
         .iter()
-        .filter(|field| app.field_visible(**field))
         .map(|field| {
             if field.multiline() {
                 let wrapped = wrap_field(app.value(*field), form_width).len().max(1);

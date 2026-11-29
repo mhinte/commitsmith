@@ -69,10 +69,6 @@ pub enum Field {
 impl Field {
     /// Body, breaking and footer can be folded away; type, scope and subject
     /// carry the commit and are always on screen.
-    pub fn optional(self) -> bool {
-        matches!(self, Field::Body | Field::Breaking | Field::Footer)
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Field::Type => "type",
@@ -275,7 +271,6 @@ impl Default for App {
 
 impl App {
     pub fn with_config(config: Config, warnings: Vec<String>) -> Self {
-        let compact = config.compact_form;
         let rules = crate::validate::rules_from_config(&config);
         let scopes = crate::git::empty_scope_info(&config.scopes);
         let kind = config
@@ -284,10 +279,7 @@ impl App {
             .map(|t| t.name.clone())
             .unwrap_or_default();
         let mut app = Self {
-            form: Form {
-                compact,
-                ..Form::with_kind(kind)
-            },
+            form: Form::with_kind(kind),
             config,
             repo: RepoState::default(),
             history: History::default(),
@@ -537,7 +529,6 @@ impl App {
             Action::Reuse => self.open_history_picker(true),
             Action::TypePicker => self.open_type_picker(),
             Action::ProfilePicker => self.open_profile_picker(),
-            Action::ToggleCompact => self.toggle_compact_form(),
             Action::Setup => {
                 self.setup_request = true;
                 self.should_quit = true;
@@ -575,34 +566,6 @@ impl App {
         // choice fills one field or the whole form.
         let full = picker.full_reuse;
         self.apply_picker_choice(picker.kind, choice, full);
-    }
-
-    /// `Ctrl+O`: fold the optional fields away, or bring them back. The choice is
-    /// written to the user config right away, so it survives the restart.
-    fn toggle_compact_form(&mut self) {
-        self.form.compact = !self.form.compact;
-        self.config.compact_form = self.form.compact;
-        if !self.field_visible(self.active_field()) {
-            // The subject stays visible in both states; it is where typing
-            // continues after folding.
-            let subject = FIELDS
-                .iter()
-                .position(|field| self.field_visible(*field) && *field == Field::Subject)
-                .unwrap_or(0);
-            self.focus(subject);
-        }
-        let saved = match &self.config_store {
-            Some(store) => store
-                .write_user(&self.config.to_toml())
-                .map(|_| ())
-                .map_err(|error| error.to_string()),
-            None => Ok(()),
-        };
-        self.status = match (self.form.compact, saved) {
-            (true, Ok(())) => "compact form · Ctrl+O shows body, breaking and footer".to_string(),
-            (false, Ok(())) => "full form · Ctrl+O folds it back".to_string(),
-            (_, Err(error)) => format!("compact form not saved: {error}"),
-        };
     }
 
     /// The caller hands in the store that writes the user config.

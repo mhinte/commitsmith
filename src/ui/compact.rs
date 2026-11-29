@@ -69,11 +69,8 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 /// Only the fields this mode can reach are counted: the optional ones are
 /// hidden, and "2/6" while three fields are on screen was a lie.
 fn step(app: &App) -> String {
-    let visible: Vec<Field> = FIELDS
-        .iter()
-        .copied()
-        .filter(|field| app.field_visible(*field))
-        .collect();
+    // Every field is on screen since the fold is gone (E13-3).
+    let visible: Vec<Field> = FIELDS.to_vec();
     let position = visible
         .iter()
         .position(|field| *field == app.active_field())
