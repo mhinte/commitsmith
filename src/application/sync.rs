@@ -58,11 +58,26 @@ impl App {
         }
     }
 
-    /// `f` on tab 2: update the remote-tracking branches, then redraw the list so
-    /// the sync marks are right. Nothing in the work tree changes.
+    /// `f` on tab 2 asks for a fetch; the work happens on the next tick.
+    ///
+    /// `git fetch` blocks — it waits for the network, and the frame is only
+    /// drawn after the key handler returns. So the key sets the flag, the loop
+    /// draws "fetching …", and the tick right after that runs the call. No
+    /// thread, no channel: the loop already ticks every 200 ms.
     pub(crate) fn fetch_remote(&mut self) {
-        let Some(git) = self.repo.git.as_deref() else {
+        if self.repo.git.is_none() {
             self.status = "not a git repository · nothing to fetch".to_string();
+            return;
+        }
+        self.busy = true;
+        self.fetch_queued = true;
+    }
+
+    /// The call itself, run once the popup is on screen.
+    pub(crate) fn run_fetch(&mut self) {
+        self.fetch_queued = false;
+        let Some(git) = self.repo.git.as_deref() else {
+            self.busy = false;
             return;
         };
         match git.fetch() {
@@ -86,6 +101,7 @@ impl App {
             }
             Err(error) => self.status = explain_sync_error(&error, true, &self.branch_label()),
         }
+        self.busy = false;
     }
 
     /// The branch name as the user knows it, for messages.

@@ -75,6 +75,34 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if app.show_help {
         help::draw_help(frame, app, area);
     }
+    // A fetch is running: the key only queued it, the call happens after this
+    // frame, so the popup is what the user sees while git talks to the network.
+    if app.busy {
+        draw_busy(frame, area);
+    }
+}
+
+/// "fetching …" in the middle of the screen, over everything else.
+fn draw_busy(frame: &mut Frame, area: Rect) {
+    let width = 22.min(area.width);
+    let height = 3.min(area.height);
+    let popup = Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(" fetching … ", crate::ui::HINT)))
+            .block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(theme::accent()),
+            )
+            .alignment(ratatui::layout::Alignment::Center),
+        popup,
+    );
 }
 
 fn draw_full(frame: &mut Frame, app: &App, area: Rect) {
@@ -385,6 +413,11 @@ pub fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
                 // A resize is not a state change, but it is a reason to draw;
                 // everything else (and a tick without input) changes nothing.
                 _ => {}
+            }
+            // The fetch was queued by the key, the popup is on screen now: run
+            // it. The frame after this one shows the result.
+            if app.fetch_queued {
+                app.run_fetch();
             }
             app.should_quit
         },
