@@ -549,6 +549,30 @@ fn f_queues_the_fetch_and_the_tick_runs_it() {
 }
 
 #[test]
+fn tab_three_marks_the_commits_that_are_only_local() {
+    // E13-6: local means `@{upstream}..HEAD` — exactly what may still be
+    // rewritten, so the list says it before the user presses `E`.
+    let mut git = RecordingGit::new(&["main"], "main");
+    git.local = vec!["aaaa111".to_string()];
+    let mut app = App::default();
+    app.set_in_repository(true);
+    app.set_git(Box::new(git));
+    app.set_history(vec![
+        past("aaaa111", "feat", None, "local work", ""),
+        past("bbbb222", "fix", None, "already pushed", ""),
+    ]);
+
+    app.switch_tab(tabs::Tab::History);
+    let local = past("aaaa111", "feat", None, "local work", "");
+    let pushed = past("bbbb222", "fix", None, "already pushed", "");
+    assert!(
+        app.is_local_commit(&local),
+        "what @{{upstream}}..HEAD reports is local"
+    );
+    assert!(!app.is_local_commit(&pushed), "already on the remote");
+}
+
+#[test]
 fn a_remote_branch_is_checked_out_by_its_short_name() {
     // E13-4: `git checkout feature` finds `origin/feature` and creates the
     // tracking branch; refusing remote rows only made the user type it by hand.

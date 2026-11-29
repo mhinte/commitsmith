@@ -62,3 +62,16 @@ pub struct Reword {
     pub short_id: String,
     pub text: String,
 }
+
+impl App {
+    /// Is this commit still only on this machine?
+    ///
+    /// `local_commits` answers with the ids of `@{upstream}..HEAD`; a commit is
+    /// local when the list holds it. The comparison goes by prefix because the
+    /// list may carry full ids while the log knows the short ones.
+    pub fn is_local_commit(&self, commit: &crate::git::PastCommit) -> bool {
+        self.local_commits.iter().any(|id| {
+            commit.id.starts_with(id.as_str()) || id.starts_with(commit.short_id.as_str())
+        })
+    }
+}
