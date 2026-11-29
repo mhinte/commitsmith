@@ -519,6 +519,35 @@ fn ctrl_u_is_gone_and_ctrl_d_clears() {
 }
 
 #[test]
+fn a_remote_branch_is_checked_out_by_its_short_name() {
+    // E13-4: `git checkout feature` finds `origin/feature` and creates the
+    // tracking branch; refusing remote rows only made the user type it by hand.
+    use commitsmith::domain::ports::BranchInfo;
+    let git = RecordingGit::new(&["main"], "main");
+    git.branches
+        .borrow_mut()
+        .push(BranchInfo::remote("origin/feature"));
+    let calls = git.calls();
+    let mut app = App::default();
+    app.set_in_repository(true);
+    app.set_git(Box::new(git));
+    press(&mut app, KeyCode::Char('2'));
+
+    // The remote rows sort after the locals.
+    while app.selected_branch().is_none_or(|branch| !branch.is_remote) {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+
+    let actions: Vec<String> = calls.borrow().clone();
+    assert!(
+        actions.iter().any(|call| call == "checkout feature"),
+        "the short name is what git needs: {actions:?}"
+    );
+    assert!(!actions.iter().any(|call| call == "checkout origin/feature"));
+}
+
+#[test]
 fn the_palette_offers_the_letter_commands_of_the_tab() {
     use crate::application::keys::palette_entries;
     let branches: Vec<String> = palette_entries(tabs::Tab::Branches)

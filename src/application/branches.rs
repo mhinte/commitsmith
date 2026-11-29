@@ -258,17 +258,24 @@ impl App {
         let Some(branch) = self.selected_branch() else {
             return;
         };
-        if branch.is_remote {
-            self.status = format!("{} is remote · check out a local branch", branch.name);
-            return;
-        }
         let Some(git) = self.repo.git.as_deref() else {
             self.status = "no repository".to_string();
             return;
         };
-        match git.checkout(&branch.name) {
+        // A remote branch is checked out by its short name: `git checkout
+        // feature` finds `origin/feature` and creates the tracking branch
+        // itself. Refusing it, as this did until E13-4, was caution without a
+        // reason — the work tree is exactly where the user wanted to go.
+        let (target, created) = match branch.is_remote {
+            true => (short_name(&branch.name).to_string(), true),
+            false => (branch.name.clone(), false),
+        };
+        match git.checkout(&target) {
             Ok(()) => {
-                self.status = format!("checked out {}", branch.name);
+                self.status = match created {
+                    true => format!("checked out {} and tracking {}", target, branch.name),
+                    false => format!("checked out {target}"),
+                };
                 self.reload_branches();
             }
             Err(error) => self.status = error.to_string(),
@@ -398,6 +405,12 @@ impl App {
             self.revalidate();
         }
     }
+}
+
+/// `origin/feature` → `feature`. Everything before the first `/` is the remote
+/// as far as git's own shorthand is concerned.
+fn short_name(branch: &str) -> &str {
+    branch.split_once('/').map_or(branch, |(_, rest)| rest)
 }
 
 #[cfg(test)]
