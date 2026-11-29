@@ -458,9 +458,7 @@ fn the_composer_never_sees_keys_from_the_branch_tab() {
     );
 }
 
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-}
+use crate::application::test_support::{past, press, type_text};
 
 fn ctrl(app: &mut App, c: char) {
     app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
@@ -949,12 +947,6 @@ fn the_footer_takes_its_ticket_from_the_branch() {
     );
 }
 
-fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, KeyCode::Char(c));
-    }
-}
-
 #[test]
 fn starts_on_the_type_field() {
     let app = App::default();
@@ -1110,21 +1102,6 @@ fn ctrl_space_offers_scopes_from_history() {
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.form.commit.scope, "ui");
-}
-
-fn past(id: &str, kind: &str, scope: Option<&str>, summary: &str, body: &str) -> PastCommit {
-    PastCommit {
-        short_id: id[..7].to_string(),
-        id: id.to_string(),
-        author: "Marc".into(),
-        date: "2026-11-24".into(),
-        summary: summary.into(),
-        body: body.into(),
-        kind: Some(kind.into()),
-        scope: scope.map(str::to_string),
-        files: vec!["M src/app.rs".into()],
-        merge: false,
-    }
 }
 
 #[test]

@@ -23,6 +23,7 @@ pub mod staging;
 mod sync;
 pub mod tabs;
 #[cfg(test)]
+#[cfg(test)]
 pub mod test_support;
 
 use std::collections::HashMap;

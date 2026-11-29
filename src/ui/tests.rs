@@ -35,12 +35,16 @@ fn the_longest_field_still_shows_the_cursor() {
     assert!(display.ends_with("xxx"));
 }
 
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-}
+use crate::application::test_support::{press, press_mod};
 
-fn press_mod(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
-    app.handle_key(KeyEvent::new(code, modifiers));
+/// A log entry for the frames: the shared shape, with the date and file list
+/// this file's assertions were written against.
+fn past(kind: &str, scope: &str, summary: &str) -> commitsmith::domain::history::PastCommit {
+    let mut commit =
+        crate::application::test_support::past("abc1234", kind, Some(scope), summary, "");
+    commit.date = "2026-11-25".to_string();
+    commit.files.clear();
+    commit
 }
 
 /// Position of the first cell of `needle` in the rendered buffer.
@@ -866,21 +870,6 @@ fn a_long_path_is_shortened_but_named_in_full_in_the_diff() {
     // However narrow the pane, the file name itself survives; the whole path
     // lives in the footer and in the diff title.
     assert!(screen.contains("file_name.rs"), "{screen}");
-}
-
-fn past(kind: &str, scope: &str, summary: &str) -> commitsmith::domain::history::PastCommit {
-    commitsmith::domain::history::PastCommit {
-        short_id: "abc1234".to_string(),
-        id: "abc1234".to_string(),
-        author: "Marc".to_string(),
-        date: "2026-11-25".to_string(),
-        summary: summary.to_string(),
-        body: String::new(),
-        kind: Some(kind.to_string()),
-        scope: Some(scope.to_string()),
-        files: Vec::new(),
-        merge: false,
-    }
 }
 
 #[test]
