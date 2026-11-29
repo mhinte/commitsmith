@@ -1442,3 +1442,27 @@ fn fix_needs_a_file_to_write() {
     assert_eq!(output.status.code(), Some(2), "clap refuses it: {output:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// E13-1: two ways into the help was one too many, and the two commands that
+/// take arguments said nothing about them.
+#[test]
+fn the_help_names_one_way_in_and_the_arguments_of_every_command() {
+    let output = bin().arg("--help").output().expect("the binary runs");
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !help
+            .lines()
+            .any(|line| line.trim_start().starts_with("help ")),
+        "a `help` subcommand next to --help is the same thing twice:\n{help}"
+    );
+    assert!(help.contains("--file, --message or stdin"), "{help}");
+
+    // `prepare` cannot work without the file, and its help says so.
+    let output = bin()
+        .args(["prepare", "--help"])
+        .output()
+        .expect("the binary runs");
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("--file <FILE>"), "{help}");
+    assert!(help.contains("required"), "{help}");
+}

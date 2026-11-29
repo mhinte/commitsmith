@@ -20,6 +20,9 @@ mod validate;
 #[command(
     name = "commitsmith",
     version,
+    // `-h`/`--help` is the help; a `help` subcommand next to it is the same
+    // thing twice, and Marc asked for one (E13-1).
+    disable_help_subcommand = true,
     about = "Compose and lint Conventional Commits in your terminal",
     long_about = "Run without arguments to open the composer. `check` validates an existing \
                   message and is meant for commit-msg hooks and CI. `init` writes a starter \
@@ -57,7 +60,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Lint a commit message, for hooks and CI
+    /// Lint a commit message from --file, --message or stdin
+    ///
+    /// Without an argument the message is read from stdin, which is how a
+    /// commit-msg hook hands it over. `--file` is the path git passes to the
+    /// hook; `--message` is for trying a line out by hand.
+    #[command(after_help = "Examples:\n  \
+        commitsmith check --file .git/COMMIT_EDITMSG\n  \
+        commitsmith check --message \"feat(api): add a thing\"\n  \
+        echo \"feat: x\" | commitsmith check")]
     Check {
         /// Read the message from a file, e.g. .git/COMMIT_EDITMSG
         #[arg(long, conflicts_with = "message")]
@@ -100,6 +111,10 @@ enum Command {
         check: bool,
     },
     /// Start a new message from the branch name, for prepare-commit-msg hooks
+    ///
+    /// `--file` is required: it is the message file git hands to the hook.
+    #[command(after_help = "Example:\n  \
+        commitsmith prepare --file .git/COMMIT_EDITMSG")]
     Prepare {
         /// The message file git hands to the hook
         #[arg(long)]
