@@ -210,12 +210,8 @@ fn the_actions_go_through_the_repository_port() {
     // into the current branch is the normal direction.
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char('m'));
-    let actions: Vec<String> = log
-        .borrow()
-        .iter()
-        .filter(|call| call.as_str() != "branch_overview")
-        .cloned()
-        .collect();
+    // Reads have their own lane, so the log is the actions and nothing else.
+    let actions: Vec<String> = log.borrow().clone();
     assert_eq!(
         actions,
         ["checkout feature", "merge main"],
@@ -257,12 +253,8 @@ fn enter_creates_the_branch_and_checks_it_out() {
 
     assert_eq!(app.status, "created and checked out feat/hima/add-a-thing");
     assert!(!app.branches.wizard.open, "the wizard closes on success");
-    let actions: Vec<String> = log
-        .borrow()
-        .iter()
-        .filter(|call| call.as_str() != "branch_overview")
-        .cloned()
-        .collect();
+    // Reads have their own lane, so the log is the actions and nothing else.
+    let actions: Vec<String> = log.borrow().clone();
     assert_eq!(
         actions,
         [
@@ -1508,7 +1500,7 @@ fn ctrl_a_loads_the_head_message_for_an_amend() {
         "feat(ui): keep the old words\n\nThe body that was recorded.\n\nBREAKING CHANGE: gone\n"
             .to_string(),
     );
-    let log = git.calls();
+    let git_reads = git.reads();
     let mut app = App::default();
     app.set_in_repository(true);
     app.set_git(Box::new(git));
@@ -1524,7 +1516,8 @@ fn ctrl_a_loads_the_head_message_for_an_amend() {
         "a breaking marker must survive the round trip"
     );
     assert_eq!(app.active_field(), Field::Subject);
-    assert!(log.borrow().contains(&"head_message".to_string()));
+    let reads = git_reads.borrow();
+    assert!(reads.contains(&"head_message".to_string()), "{reads:?}");
 }
 
 #[test]
@@ -1595,7 +1588,7 @@ fn the_history_preview_loads_files_lazily_and_once() {
     // The file list comes through the port now, so there is no `gix::discover`
     // per keystroke — and the read happens once per commit, cached afterwards.
     let git = RecordingGit::new(&["main"], "main");
-    let log = git.calls();
+    let git_reads = git.reads();
     let mut app = App::default();
     app.set_in_repository(true);
     app.set_git(Box::new(git));
@@ -1605,8 +1598,11 @@ fn the_history_preview_loads_files_lazily_and_once() {
     ]);
 
     palette(&mut app, "reuse");
+    // The read lane also holds what the app asked at startup (`branch_overview`,
+    // `tags`) — true and worth seeing. What this test counts is the file list.
     let reads = || -> Vec<String> {
-        log.borrow()
+        git_reads
+            .borrow()
             .iter()
             .filter(|call| call.starts_with("commit_files"))
             .cloned()

@@ -454,29 +454,23 @@ mod tests {
     #[test]
     fn the_diff_is_read_for_the_selected_file_only() {
         let repo = files();
-        let calls = repo.calls();
+        let reads = repo.reads();
         let mut staging = Staging::default();
         staging.reload(&repo).unwrap();
         // Reading the list does not read a single diff: that costs a process and
         // nobody sees the result until the pane opens.
         assert!(staging.diff.is_empty(), "{}", staging.diff);
         assert!(
-            calls.borrow().iter().all(|call| !call.starts_with("diff ")),
-            "{:?}",
-            calls.borrow()
+            reads.borrow().is_empty(),
+            "a list reload must not read a single diff: {:?}",
+            reads.borrow()
         );
 
         // Opening it reads exactly the selected file.
         staging.refresh_diff(&repo).unwrap();
         assert!(staging.diff.contains("diff --git"), "{}", staging.diff);
-        let diffs: Vec<String> = calls
-            .borrow()
-            .iter()
-            .filter(|call| call.starts_with("diff "))
-            .cloned()
-            .collect();
         assert_eq!(
-            diffs,
+            *reads.borrow(),
             ["diff a.txt staged=false"],
             "one file, working-tree view for an unstaged file"
         );

@@ -22,9 +22,17 @@ use commitsmith::domain::ports::{
 };
 
 /// A repository that records what the surface asked it to do.
+///
+/// The log has two lanes, because two different questions are asked of it:
+/// `actions()` is what the surface *did* — stage, commit, check out — and must
+/// be exact; `reads()` is what it *looked at* with a `git` process behind it,
+/// which is about cost, not intent. Keeping them apart stops a read from
+/// slipping past an `actions()` assertion, and stops a test from sieving the
+/// log by hand.
 pub struct RecordingGit {
     pub branches: RefCell<Vec<BranchInfo>>,
     calls: Rc<RefCell<Vec<String>>>,
+    reads: Rc<RefCell<Vec<String>>>,
     pub merge_fails: bool,
     pub create_fails: bool,
     /// What `ahead_behind` answers; `None` means "no upstream".
@@ -57,6 +65,7 @@ impl RecordingGit {
                     .collect(),
             ),
             calls: Rc::new(RefCell::new(Vec::new())),
+            reads: Rc::new(RefCell::new(Vec::new())),
             merge_fails: false,
             create_fails: false,
             sync: Some((0, 0)),
@@ -71,9 +80,21 @@ impl RecordingGit {
         }
     }
 
-    /// A handle on the call log that outlives `set_git`, which boxes the fake.
+    /// What the surface did: stage, commit, check out, push. Never a read, so
+    /// an assertion here cannot be satisfied by something that only looked.
     pub fn calls(&self) -> Rc<RefCell<Vec<String>>> {
         Rc::clone(&self.calls)
+    }
+
+    /// What the surface looked at, when a `git` process would have run for it.
+    /// A test that counts these is measuring cost, not intent.
+    pub fn reads(&self) -> Rc<RefCell<Vec<String>>> {
+        Rc::clone(&self.reads)
+    }
+
+    /// One entry in the read lane.
+    fn note_read(&self, entry: String) {
+        self.reads.borrow_mut().push(entry);
     }
 
     pub fn set_head(&self, name: &str) {
@@ -91,36 +112,42 @@ impl GitRead for RecordingGit {
         Ok(self.branches.borrow().clone())
     }
     fn local_commits(&self) -> Result<Vec<String>, GitError> {
-        self.calls.borrow_mut().push("local_commits".to_string());
+        self.note_read("local_commits".to_string());
         Ok(self.local.clone())
     }
     fn head_message(&self) -> Result<Option<String>, GitError> {
-        self.calls.borrow_mut().push("head_message".to_string());
+        self.note_read("head_message".to_string());
         Ok(self.head.borrow().clone())
     }
     fn commit_files(&self, id: &str) -> Result<Vec<String>, GitError> {
-        self.calls.borrow_mut().push(format!("commit_files {id}"));
+        self.note_read(format!("commit_files {id}"));
         Ok(match self.file_lists.get(id) {
             Some(files) => files.clone(),
             None => vec![format!("M {id}.rs")],
         })
     }
     fn diff(&self, path: &str, staged: bool) -> Result<String, GitError> {
-        self.calls
-            .borrow_mut()
-            .push(format!("diff {path} staged={staged}"));
+        self.note_read(format!("diff {path} staged={staged}"));
         Ok(format!("diff --git a/{path} b/{path}\n+added\n-removed\n"))
     }
     fn changes(&self) -> Result<Vec<ChangedFile>, GitError> {
         Ok(self.files.borrow().clone())
     }
-    fn recent_commits(&self, _limit: usize) -> Result<Vec<PastCommit>, GitError> {
+    /// Not modelled: the history tab reads `commits_since`, which is. Counted
+    /// anyway, so a caller that starts asking for a page of the log shows up.
+    fn recent_commits(&self, limit: usize) -> Result<Vec<PastCommit>, GitError> {
+        self.note_read(format!("recent_commits {limit}"));
         Ok(Vec::new())
     }
+    /// Not modelled: no test needs tags yet. Counted, so the day one does, the
+    /// fake says so instead of answering empty in silence.
     fn tags(&self) -> Result<Vec<String>, GitError> {
+        self.note_read("tags".to_string());
         Ok(Vec::new())
     }
-    fn scopes(&self, _configured: &[String], _depth: usize) -> Result<ScopeInfo, GitError> {
+    /// Not modelled: the scope picker is fed by `ScopeInfo::default()` here.
+    fn scopes(&self, configured: &[String], depth: usize) -> Result<ScopeInfo, GitError> {
+        self.note_read(format!("scopes {} {depth}", configured.len()));
         Ok(ScopeInfo::default())
     }
     fn commits_since(
@@ -131,7 +158,7 @@ impl GitRead for RecordingGit {
         Ok(self.commits.borrow().iter().take(limit).cloned().collect())
     }
     fn branch_overview(&self) -> Result<commitsmith::domain::ports::BranchOverview, GitError> {
-        self.calls.borrow_mut().push("branch_overview".to_string());
+        self.note_read("branch_overview".to_string());
         Ok(commitsmith::domain::ports::BranchOverview {
             branches: self.branches.borrow().clone(),
             sync: self.branch_sync()?,
@@ -149,12 +176,14 @@ impl GitRead for RecordingGit {
         base: &str,
         _limit: usize,
     ) -> Result<Vec<commitsmith::domain::history::PastCommit>, GitError> {
-        // A read, not an action: it stays out of the call log.
+        // A read, but not a counted one: the fake answers from memory and no
+        // test measures this. Switch to `note_read` the moment one does.
         let _ = base;
         Ok(self.commits.borrow().clone())
     }
     fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError> {
-        // A read: it must not show up in the call log that tests compare against.
+        // A read, not counted: no test measures how often the header asks for
+        // the upstream distance. `note_read` if one ever does.
         Ok(self.sync)
     }
 }
@@ -352,5 +381,34 @@ impl ConfigStore for RecordingConfig {
     fn write_user(&self, text: &str) -> Result<PathBuf, ConfigError> {
         *self.written.borrow_mut() = text.to_string();
         Ok(PathBuf::from("/tmp/commitsmith-test-config.toml"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The guard for the two lanes: a read must never satisfy an `actions()`
+    /// assertion, and a read that a test counts must be visible in `reads()`.
+    #[test]
+    fn a_read_stays_out_of_the_actions_lane() {
+        let git = RecordingGit::new(&["main"], "main");
+        git.diff("a.txt", false).expect("the fake always answers");
+        git.tags().expect("the fake always answers");
+        assert!(
+            git.calls().borrow().is_empty(),
+            "reads are not actions: {:?}",
+            git.calls().borrow()
+        );
+        assert_eq!(*git.reads().borrow(), ["diff a.txt staged=false", "tags"]);
+    }
+
+    /// A write is in the actions lane, and only there.
+    #[test]
+    fn a_write_is_an_action() {
+        let git = RecordingGit::new(&["main"], "main");
+        git.commit("feat: x").expect("the fake always answers");
+        assert_eq!(*git.calls().borrow(), ["commit feat: x"]);
+        assert!(git.reads().borrow().is_empty());
     }
 }
