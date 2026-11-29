@@ -1,7 +1,15 @@
-//! A repository double for tests: records what the surface asked it to do.
+//! Test doubles and the fixtures both test files were building for themselves.
+//!
+//! `ui/tests.rs` and `application/tests.rs` each had a `press`, and each built its
+//! own `PastCommit`. The shape of a key press and of a log entry is the same in
+//! both places, so it lives here once; what differs (a date, a file list) stays
+//! a thin local wrapper.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+
+use crate::application::App;
+use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
 
 use commitsmith::domain::errors::GitError;
 use commitsmith::domain::history::{PastCommit, ScopeInfo};
@@ -313,6 +321,40 @@ impl GitRepository for RecordingGit {
     fn ahead_behind(&self) -> Result<Option<(usize, usize)>, GitError> {
         // A read: it must not show up in the call log that tests compare against.
         Ok(self.sync)
+    }
+}
+
+/// One key press, the way every test drives the app.
+pub fn press(app: &mut App, code: KeyCode) {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+}
+
+/// One key press with modifiers held.
+pub fn press_mod(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+    app.handle_key(KeyEvent::new(code, modifiers));
+}
+
+/// Type a string, one key at a time — the same path a user takes.
+pub fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() {
+        press(app, KeyCode::Char(c));
+    }
+}
+
+/// A commit for the log and the picker, with the values the tests compare
+/// against. Callers that need another date or file list adjust the result.
+pub fn past(id: &str, kind: &str, scope: Option<&str>, summary: &str, body: &str) -> PastCommit {
+    PastCommit {
+        short_id: id.chars().take(7).collect(),
+        id: id.to_string(),
+        author: "Marc".to_string(),
+        date: "2026-11-24".to_string(),
+        summary: summary.to_string(),
+        body: body.to_string(),
+        kind: Some(kind.to_string()),
+        scope: scope.map(str::to_string),
+        files: vec!["M src/app.rs".to_string()],
+        merge: false,
     }
 }
 
