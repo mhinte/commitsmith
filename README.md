@@ -108,14 +108,14 @@ commitsmith --commit         # compose, then run `git commit -m <message>`
 git commit -m "$(commitsmith)"
 ```
 
-`Ctrl+D` finishes, but only when the message has no errors: the composer stays
+`Ctrl+C` finishes, but only when the message has no errors: the composer stays
 open and names the first problem otherwise. Without `--commit` the message goes
-to stdout and the footer says `Ctrl+D message`; with `--commit` git runs directly,
-the footer says `Ctrl+D message`, and git's output (hooks, passphrase prompts,
+to stdout and the footer says `Ctrl+C create`; with `--commit` git runs directly,
+the footer says `Ctrl+C create`, and git's output (hooks, passphrase prompts,
 errors) is what you see. If git refuses, the message is printed again so it can
 be retried.
 
-`Ctrl+U` clears the field under the cursor — one field, nothing else. The type is
+`Ctrl+D` clears the field under the cursor — one field, nothing else. The type is
 a choice from the picker rather than text, so it stays.
 
 ### Lint an existing message
@@ -324,13 +324,12 @@ profile does not offer, leaves the current type alone.
 | `Enter` | next field or the type picker; new line in body, breaking and footer |
 | `Space`, `Ctrl+T` | type picker: type to filter, `1`–`9` jump, `0` last |
 | `Ctrl+N` | scope suggestions: config entries, then scopes from commit history |
-| `Ctrl+P` | switch the type profile |
-| `Ctrl+U` | clear the field under the cursor (the type stays) |
-| `Ctrl+R` | reuse type, scope and body of a recent commit, with preview |
+| `Ctrl+D` | delete: clear the field under the cursor (the type stays) |
+| `Ctrl+R` | suggest: type, scope and body of a recent commit, with preview |
 | `←` `→`, `h` `l` | previous/next type on the type field, cursor movement elsewhere |
-| `Ctrl+P` | commands: suggestions, reuse, type, profile, amend, quit — everything without a key |
-| `Ctrl+D` | finish: print the message, or commit with `--commit` |
-| `Ctrl+C` | quit without output |
+| `Ctrl+P` | commands: everything without a key of its own, per tab |
+| `Ctrl+C` | create: print the message, or commit with `--commit` |
+| `Esc` | quit (closes a dialog first) |
 | `?` | key help overlay, only what the current tab and pane can do |
 
 On the file list (tab 2):
@@ -351,7 +350,7 @@ exports the section as `RELEASE-NOTES-<version>.md`.
 
 There is one key set, no keymap profiles: `Ctrl+K`, `Ctrl+S`, `Ctrl+Space` and `Ctrl+Q`
 are claimed by terminals and IDEs (XOFF, autocompletion, clear-screen), so the program
-uses `Ctrl+U`, `Ctrl+D` and a palette on `Ctrl+P` instead — `Ctrl+Enter` also
+uses `Ctrl+D`, `Ctrl+C` and a palette on `Ctrl+P` instead — `Ctrl+Enter` also
 works, but most terminals cannot tell it from a plain Enter.
 
 **Visual Studio** (2022): `View > Terminal` or ``Ctrl+` `` opens a real terminal

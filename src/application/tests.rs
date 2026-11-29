@@ -470,6 +470,81 @@ fn press_with(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
 }
 
 #[test]
+fn alt_digits_switch_tabs_even_while_typing() {
+    // Marc, 29.11.2026: the tab change has to work from inside a field, which
+    // a bare digit cannot do — there it is text.
+    let mut app = App::default();
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "api");
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
+    assert_eq!(app.tab, tabs::Tab::Branches, "Alt+2 switches from a field");
+    press_with(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    assert_eq!(app.tab, tabs::Tab::Commit);
+    assert_eq!(app.value(Field::Scope), "api", "the text survived");
+}
+
+#[test]
+fn ctrl_c_creates_the_message_and_does_not_quit() {
+    let mut app = App::default();
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "api");
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "add greeting");
+    press_with(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let message = app.output.clone().expect("Ctrl+C writes the message");
+    assert!(message.starts_with("feat(api): add greeting"), "{message}");
+    assert!(app.should_quit, "writing the message leaves the program");
+}
+
+#[test]
+fn escape_is_the_quit_key() {
+    let mut app = App::default();
+    press(&mut app, KeyCode::Esc);
+    assert!(app.should_quit, "Esc quits when nothing is open");
+}
+
+#[test]
+fn ctrl_u_is_gone_and_ctrl_d_clears() {
+    let mut app = App::default();
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "api");
+    press_with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    assert_eq!(
+        app.value(Field::Scope),
+        "api",
+        "Ctrl+U no longer clears — one key for one job"
+    );
+    press_with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(app.value(Field::Scope), "");
+}
+
+#[test]
+fn the_palette_offers_the_letter_commands_of_the_tab() {
+    use crate::application::keys::palette_entries;
+    let branches: Vec<String> = palette_entries(tabs::Tab::Branches)
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    for expected in ["Ctrl+D", "M", "f", "n", "Space"] {
+        assert!(
+            branches.iter().any(|value| value == expected),
+            "{expected} missing: {branches:?}"
+        );
+    }
+    assert!(
+        !branches.iter().any(|value| value == "create"),
+        "the composer's commands do not belong on tab 2: {branches:?}"
+    );
+
+    let history: Vec<String> = palette_entries(tabs::Tab::History)
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    assert!(history.iter().any(|value| value == "/"), "{history:?}");
+    assert!(history.iter().any(|value| value == "E"), "{history:?}");
+}
+
+#[test]
 fn ctrl_o_folds_the_optional_fields_and_keeps_their_text() {
     let mut app = App::with_config(Config::conventional(), Vec::new());
     // Body is field 3.
@@ -1369,7 +1444,7 @@ fn ctrl_enter_renders_the_message() {
 }
 
 #[test]
-fn ctrl_u_clears_only_the_field_under_the_cursor() {
+fn ctrl_d_clears_only_the_field_under_the_cursor() {
     let mut app = App::default();
     press(&mut app, KeyCode::Tab);
     type_text(&mut app, "api");
@@ -1377,7 +1452,7 @@ fn ctrl_u_clears_only_the_field_under_the_cursor() {
     type_text(&mut app, "a subject");
     // Back to the scope, then clear it.
     press(&mut app, KeyCode::BackTab);
-    ctrl(&mut app, 'u');
+    ctrl(&mut app, 'd');
     assert_eq!(app.value(Field::Scope), "");
     assert_eq!(app.cursor(), 0);
     assert_eq!(app.value(Field::Subject), "a subject", "other fields stay");
@@ -1385,19 +1460,19 @@ fn ctrl_u_clears_only_the_field_under_the_cursor() {
 }
 
 #[test]
-fn ctrl_u_leaves_the_type_alone() {
+fn ctrl_d_leaves_the_type_alone() {
     let mut app = App::default();
     let before = app.value(Field::Type).to_string();
-    ctrl(&mut app, 'u');
+    ctrl(&mut app, 'd');
     assert_eq!(app.value(Field::Type), before);
     assert!(app.status.contains("type stays"));
 }
 
 #[test]
-fn ctrl_u_on_an_empty_field_says_so() {
+fn ctrl_d_on_an_empty_field_says_so() {
     let mut app = App::default();
     press(&mut app, KeyCode::Tab);
-    ctrl(&mut app, 'u');
+    ctrl(&mut app, 'd');
     assert!(app.status.contains("already empty"), "{}", app.status);
 }
 

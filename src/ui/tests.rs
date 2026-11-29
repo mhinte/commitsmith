@@ -309,7 +309,13 @@ fn the_help_shows_the_keys_of_the_active_tab() {
     terminal.draw(|frame| draw(frame, &app)).unwrap();
     let screen = rows(&terminal).join("\n");
     assert!(screen.contains("keys · Commit"), "{screen}");
-    assert!(screen.contains("open the type list"), "{screen}");
+    assert!(
+        screen.contains("open the list for the active field"),
+        "{screen}"
+    );
+    // The Space hint is gone: two keys opened the type list, one of them said
+    // nothing the Enter row does not say.
+    assert!(!screen.contains("otherwise type a space"), "{screen}");
     assert!(!screen.contains("checkout"), "{screen}");
 
     // Tab 2: the explorer's keys, and no commit shortcut.
@@ -588,10 +594,17 @@ fn a_long_status_does_not_run_under_the_context() {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| draw(frame, &app)).unwrap();
     let screen = rows(&terminal);
-    // The context moved to the keys row; it must survive there in full.
+    // The context moved to the keys row. It gives way before the keys do — the
+    // keys are how you work — so the branch name is cut at its tail, not
+    // overwritten.
     assert!(
-        screen[28].contains("feat/hima/TICKET-42/add-a-thing · 0 staged · conventional"),
-        "the context stays whole: {:?}",
+        screen[28].contains("feat/hima/TICKET-42"),
+        "the context keeps its head: {:?}",
+        screen[28]
+    );
+    assert!(
+        screen[28].contains('…'),
+        "the context is cut, not clipped mid-word: {:?}",
         screen[28]
     );
     // The status has the second row to itself and is cut, not dropped.
@@ -692,11 +705,11 @@ fn the_footer_fits_eighty_columns() {
             .collect();
         let footer = rows
             .iter()
-            .find(|row| row.contains("Ctrl+U"))
+            .find(|row| row.contains("Alt+1-3"))
             .unwrap_or_else(|| panic!("no footer at width {width}: {rows:?}"));
         // The essentials have to be readable at every width, including the
         // last entry, which used to be cut off at 80 columns.
-        for needed in ["Tab", "next", "Ctrl+U", "clear", "Ctrl+D", "message", "?"] {
+        for needed in ["Tab", "next", "Ctrl+C", "create", "Ctrl+D", "delete", "?"] {
             assert!(
                 footer.contains(needed),
                 "{needed:?} missing at {width}: {footer:?}"
@@ -711,8 +724,8 @@ fn the_footer_fits_eighty_columns() {
         // start later than they used to.
         if width >= 120 {
             assert!(
-                footer.contains("type"),
-                "a 120 column footer should reach the type hint: {footer:?}"
+                footer.contains("fold"),
+                "a 120 column footer should reach the optional hints: {footer:?}"
             );
         }
     }

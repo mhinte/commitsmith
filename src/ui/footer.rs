@@ -17,12 +17,29 @@ use super::{HINT, KEY, MUTED, theme};
 
 pub(crate) fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys = app.tab.pane_keys(app.branches.panel);
-    // The context takes the right end of the top row; the keys only get what is
-    // left. If the essentials cannot fit beside the name, the hints win.
-    let context = branch_context(app, area.width);
-    let context_width = width(&context);
+    // The keys come first: the context is a hint and gives way. It gets what is
+    // left after the essentials, never more — before this, a long branch name
+    // squeezed the hints off the row, and a full row let the name run into the
+    // last hint.
+    // One cell of slack for the separating space; `fit` may hand back one more
+    // cell than asked (the ellipsis), so the budget below takes another.
+    let room = area
+        .width
+        .saturating_sub(essentials_width(&keys) as u16 + 1)
+        .max(6);
+    // `fit`, not `fit_left`: the head of the context is the branch name, the
+    // tail is the config name — losing the branch is the worse trade.
+    let context = fit(&branch_context(app, area.width), room as usize);
+    let context_width = width(&context) + 1;
     let entries = fitting_keys(&keys, area.width.saturating_sub(context_width + 1) as usize);
-    draw_key_row(frame, app, area, &entries, context, context_width);
+    draw_key_row(
+        frame,
+        app,
+        area,
+        &entries,
+        format!(" {context}"),
+        context_width,
+    );
 
     let message_row = Rect {
         y: area.y + 1,
@@ -30,6 +47,18 @@ pub(crate) fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         ..area
     };
     draw_message_row(frame, app, message_row);
+}
+
+/// Cells the three essentials and the two globals of a tab need.
+fn essentials_width(keys: &[(&'static str, &'static str)]) -> usize {
+    let globals = keys.len().saturating_sub(2);
+    let head = 3.min(globals);
+    let chosen: Vec<(&'static str, &'static str)> = keys[..head]
+        .iter()
+        .copied()
+        .chain(keys[globals..].iter().copied())
+        .collect();
+    measure(&chosen)
 }
 
 /// How many cells a row of entries needs, projected onto one line.
@@ -46,27 +75,36 @@ fn measure(entries: &[(&str, &str)]) -> usize {
 
 /// The keys that fit into `budget`, most useful first.
 ///
-/// The first four entries of a tab are its essentials, the last two are the
-/// global ones (`1-3`, `?`) and never dropped — a tab you cannot leave is worse
-/// than a tab without hints. What sits between them is optional and is inserted
-/// after `Tab`, as far as the line allows.
+/// Three entries of a tab are its essentials, the last two are the global ones
+/// (`?`, `Alt+1-3`) and are never dropped: a tab you cannot leave is worse than
+/// a tab without hints. Everything between them is optional and is inserted in
+/// table order, as far as the line allows.
+///
+/// Three, not four: on an 80 column terminal with a long branch name, four
+/// essentials plus a context did not fit, and the context wrote over the last
+/// hint. If even three are too wide, the front is dropped — the globals stay.
 fn fitting_keys(
     keys: &[(&'static str, &'static str)],
     budget: usize,
 ) -> Vec<(&'static str, &'static str)> {
     let globals = keys.len().saturating_sub(2);
-    let essentials: Vec<(&'static str, &'static str)> = keys[..4.min(globals)]
+    let head = 3.min(globals);
+    let mut essentials: Vec<(&'static str, &'static str)> = keys[..head]
         .iter()
         .copied()
         .chain(keys[globals..].iter().copied())
         .collect();
-    let optional = &keys[4.min(globals)..globals];
+    let optional = &keys[head..globals];
+
+    while essentials.len() > 2 && measure(&essentials) > budget {
+        essentials.remove(0);
+    }
 
     let mut entries = essentials.clone();
     for take in 1..=optional.len() {
         let mut candidate = essentials.clone();
         for (index, extra) in optional.iter().take(take).enumerate() {
-            candidate.insert(1 + index, *extra);
+            candidate.insert(head.min(candidate.len() - 2) + index, *extra);
         }
         if measure(&candidate) <= budget {
             entries = candidate;
@@ -198,20 +236,13 @@ mod tests {
 
     #[test]
     fn the_globals_survive_any_budget() {
-        // 75 cells is the cost of the four essentials plus both globals; with no
-        // room at all they still stand, because a tab you cannot leave is worse
-        // than a tab without hints.
+        // With no room at all the essentials go, the two globals stay: a tab you
+        // cannot leave and a help you cannot find are worse than a tab without
+        // hints.
         let narrow = fitting_keys(K, 0);
         assert_eq!(
             narrow,
-            vec![
-                ("Tab", "next"),
-                ("Space", "type"),
-                ("Ctrl+U", "clear"),
-                ("Ctrl+D", "message"),
-                ("?", "help"),
-                ("1-3", "tabs"),
-            ],
+            vec![("?", "help"), ("1-3", "tabs")],
             "the globals are never dropped"
         );
     }
@@ -221,10 +252,11 @@ mod tests {
         let wide = fitting_keys(K, 200);
         assert_eq!(wide.len(), K.len(), "{wide:?}");
         assert_eq!(
-            wide[1],
-            ("Ctrl+O", "fold"),
-            "the optional hint goes right after the first essential"
+            wide[3],
+            ("Ctrl+D", "message"),
+            "the optional hints follow the three essentials, in table order"
         );
+        assert_eq!(wide[4], ("Ctrl+O", "fold"));
         assert_eq!(measure(&wide), 89, "the projection must not drift");
     }
 
@@ -232,6 +264,7 @@ mod tests {
     fn the_budget_decides_which_hint_is_dropped() {
         assert_eq!(fitting_keys(K, 88).len(), K.len() - 1, "one cell short");
         assert_eq!(fitting_keys(K, 89).len(), K.len());
-        assert_eq!(fitting_keys(K, 75).len(), 6, "exactly the essentials");
+        // 71 cells: three essentials plus both globals.
+        assert_eq!(fitting_keys(K, 71).len(), 5, "exactly the essentials");
     }
 }

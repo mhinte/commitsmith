@@ -99,20 +99,19 @@ def run_session(script, commit=False):
 
 def main():
     # --commit: the same path a user takes when the message goes straight to git.
-    # The scope is typed, cleared with Ctrl+U and typed again, so the clear key
-    # is exercised on the way to the commit. (Ctrl+K is gone: VS Code's terminal
-    # clears itself with it.)
+    # The scope is typed, cleared with Ctrl+D and typed again, so the clear key
+    # is exercised on the way to the commit.
     screen, head, config, repo = run_session(
         [
             "Marc Hinte",
             "\r",
             "\t",
             "wrongscope",
-            "\x15",          # Ctrl+U clears the scope
+            "\x04",          # Ctrl+D deletes the field content
             "api",
             "\t",
             "add greeting file",
-            "\x04",          # Ctrl+D writes the message
+            "\x03",          # Ctrl+C creates the message
         ],
         commit=True,
     )

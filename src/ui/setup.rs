@@ -103,8 +103,8 @@ impl Setup {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Enter => self.submit(),
+            // Esc is the only way out: `Ctrl+C` creates now, everywhere.
             KeyCode::Esc => self.done = Some(Outcome::Skipped),
-            KeyCode::Char('c') if ctrl => self.done = Some(Outcome::Skipped),
             KeyCode::Char('s') if ctrl => self.submit(),
             KeyCode::Backspace => self.backspace(),
             KeyCode::Delete => {

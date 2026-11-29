@@ -495,6 +495,16 @@ impl App {
         use crate::application::keys::Action;
         if let Some(action) = Action::from_key(key) {
             self.run_action(action);
+            return;
+        }
+        // A letter of tab 2 or 3: the palette presses the key it advertises, so
+        // a command has one implementation, not two.
+        if let Some(press) = crate::application::keys::press_for(key) {
+            match self.tab {
+                tabs::Tab::Branches => self.branch_key(press),
+                tabs::Tab::History => self.history_key(press),
+                tabs::Tab::Commit => {}
+            }
         }
     }
 
@@ -602,6 +612,32 @@ impl App {
 
     /// Digits switch tabs, but not while a text field is taking characters:
     /// `1` belongs in a subject like "1st try" more than it belongs to the tab bar.
+    /// Move to `tab` and do what coming into view costs.
+    ///
+    /// One place, because three keys lead here (the digits, `Ctrl+PageUp/Dn` and
+    /// `Alt+1-3`), and each of them used to carry its own copy of the reloads.
+    pub(crate) fn switch_tab(&mut self, tab: tabs::Tab) {
+        self.tab = tab;
+        match tab {
+            tabs::Tab::History => {
+                // The plan is about the current HEAD, so it is read when the tab
+                // is opened, not once at startup.
+                self.refresh_plan();
+            }
+            tabs::Tab::Branches => {
+                // Files change outside the program; the list is read again
+                // whenever it comes into view.
+                self.reload_staging();
+                // `refresh_sync` costs two more `git` calls; the arrows are read
+                // when a branch action needs them, not for a tab that is merely
+                // being looked at. Every tab opens on its main pane, never on
+                // whatever was focused the last time it was looked at.
+                self.branches.panel = Panel::Branches;
+            }
+            tabs::Tab::Commit => {}
+        }
+    }
+
     fn tab_key(&mut self, key: KeyEvent) -> bool {
         if self.show_help || self.picker.is_some() {
             return false;
@@ -614,32 +650,16 @@ impl App {
         match key.code {
             KeyCode::Char(digit @ '1'..='3') if !ctrl && !typing => {
                 if let Some(tab) = tabs::Tab::from_digit(digit) {
-                    self.tab = tab;
-                    if tab == tabs::Tab::History {
-                        // The plan is about the current HEAD, so it is read when
-                        // the tab is opened, not once at startup.
-                        self.refresh_plan();
-                    }
-                    if tab == tabs::Tab::Branches {
-                        // Files change outside the program; the list is read again
-                        // whenever it comes into view.
-                        self.reload_staging();
-                        // `refresh_sync` costs two more `git` calls; the arrows
-                        // are read when a branch action needs them, not for a
-                        // tab that is merely being looked at.
-                        // Every tab opens on its main pane, never on whatever was
-                        // focused the last time it was looked at.
-                        self.branches.panel = Panel::Branches;
-                    }
+                    self.switch_tab(tab);
                     return true;
                 }
             }
             KeyCode::PageUp if ctrl => {
-                self.tab = self.tab.previous();
+                self.switch_tab(self.tab.previous());
                 return true;
             }
             KeyCode::PageDown if ctrl => {
-                self.tab = self.tab.next();
+                self.switch_tab(self.tab.next());
                 return true;
             }
             _ => {}
@@ -738,6 +758,17 @@ impl App {
         if self.status_is_note {
             self.status.clear();
             self.status_is_note = false;
+        }
+        // Alt+1/2/3 switches the tab wherever the keyboard is — including
+        // inside a field, which a bare digit cannot do: there the digit is
+        // text. Marc, 29.11.2026.
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            if let KeyCode::Char(digit @ '1'..='3') = key.code {
+                if let Some(tab) = tabs::Tab::from_digit(digit) {
+                    self.switch_tab(tab);
+                    return;
+                }
+            }
         }
         // Replacing a published commit asks once: y/Enter go ahead, every other
         // key is "no" and drops the question (the same rule as the destructive

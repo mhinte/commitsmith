@@ -200,51 +200,74 @@ pub const BINDINGS: &[Binding] = &[
         "move the caret inside the field",
     ),
     note(
-        "Space",
-        "type",
-        Commit,
-        true,
-        "open the type list while the type field is active, otherwise type a space",
-    ),
-    note(
         "Enter",
         "ok",
         Commit,
         false,
         "open the list for the active field",
     ),
+    // Marc, 29.11.2026: create, delete, suggest — and Esc quits.
     key(
-        "Ctrl+U",
-        "clear",
+        "Ctrl+C",
+        "create",
         Commit,
         true,
-        "clear this field, the type stays",
+        "write the message and exit",
     ),
-    key("Ctrl+D", "message", Commit, true, "write the message"),
     note(
         "Ctrl+Enter",
-        "message",
+        "create",
         Commit,
         false,
         "write the message too, where the terminal sends it",
     ),
     key(
+        "Ctrl+D",
+        "delete",
+        Commit,
+        true,
+        "clear this field, the type stays",
+    ),
+    // Help only: the footer has room for the two keys a commit needs, and a
+    // fourth command would push the tab hint off an 80 column terminal.
+    key(
+        "Ctrl+R",
+        "suggest",
+        Commit,
+        false,
+        "suggestions for this field",
+    ),
+    // Help only: the palette is a power key, and its label costs 18 cells the
+    // footer does not have on an 80 column terminal.
+    key(
         "Ctrl+P",
         "commands",
         Commit,
-        true,
+        false,
         "commands: everything without a key of its own",
     ),
     key("Ctrl+N", "new", Commit, false, "start a new, empty commit"),
     key("Ctrl+O", "fold", Commit, true, "fold or unfold the form"),
     note("S", "setup", Commit, false, "setup"),
+    note(
+        "Esc",
+        "quit",
+        Commit,
+        // Help only: a footer that names the quit key has no room for the
+        // keys a commit needs.
+        false,
+        "quit · Esc closes a dialog first",
+    ),
     note("?", "help", Commit, true, "help"),
-    note("1-3", "tabs", Commit, true, "tabs"),
+    // No label: "tabs" cost four cells the footer does not have at 80 columns,
+    // and the key says what it does.
+    note("Alt+1-3", "", Commit, true, "switch tab, also while typing"),
     // Branches
-    note("↑ ↓", "move", Branches, true, "move"),
     note("Enter", "checkout", Branches, true, "checkout"),
-    note("d", "delete", Branches, true, "delete"),
-    note("m", "merge", Branches, true, "merge"),
+    note("Ctrl+D", "delete", Branches, true, "delete"),
+    // `Ctrl+M` would be the obvious key for merge, but it is Enter: a terminal
+    // sends CR for both, so the two cannot be told apart. `M` it is.
+    note("M", "merge", Branches, true, "merge"),
     note("Tab", "pane", Branches, true, "switch pane"),
     note("Space", "stage", Branches, true, "stage the file"),
     note("n", "new branch", Branches, true, "new branch"),
@@ -253,10 +276,18 @@ pub const BINDINGS: &[Binding] = &[
     note("x", "discard", Branches, false, "discard the change"),
     note("z", "stash", Branches, false, "stash"),
     key("Ctrl+P", "commands", Branches, true, "commands"),
+    note(
+        "Esc",
+        "quit",
+        Branches,
+        // Help only: a footer that names the quit key has no room for the
+        // keys a commit needs.
+        false,
+        "quit · Esc closes a dialog first",
+    ),
     note("?", "help", Branches, true, "help"),
-    note("1-3", "tabs", Branches, true, "tabs"),
+    note("Alt+1-3", "", Branches, true, "switch tab"),
     // History
-    note("↑ ↓", "move", History, true, "move"),
     note("/", "filter", History, true, "filter"),
     note("e", "export notes", History, true, "export the notes"),
     note("b", "window", History, true, "switch the window"),
@@ -269,8 +300,17 @@ pub const BINDINGS: &[Binding] = &[
         "edit the message of a local commit",
     ),
     key("Ctrl+P", "commands", History, true, "commands"),
+    note(
+        "Esc",
+        "quit",
+        History,
+        // Help only: a footer that names the quit key has no room for the
+        // keys a commit needs.
+        false,
+        "quit · Esc closes a dialog first",
+    ),
     note("?", "help", History, true, "help"),
-    note("1-3", "tabs", History, true, "tabs"),
+    note("Alt+1-3", "", History, true, "switch tab"),
 ];
 
 /// The footer row for a tab: the keys that fit, most important first.
@@ -363,18 +403,67 @@ pub fn from_event(key: KeyEvent) -> Option<Action> {
         return None;
     }
     match key.code {
-        KeyCode::Char('c') => Some(Action::Quit),
+        // Marc, 29.11.2026: `Ctrl+C` creates the commit, `Esc` quits. Before
+        // this, `Ctrl+C` quit — the one key every other program uses for
+        // "interrupt" was the one we asked people to press on purpose.
+        KeyCode::Char('c') => Some(Action::Finish),
+        // `Ctrl+D` deletes the field; `Ctrl+U` (readline's kill-line) is gone
+        // with it — two keys for one job was the redundancy Marc complained
+        // about.
+        KeyCode::Char('d') => Some(Action::ClearField),
+        KeyCode::Char('r') => Some(Action::Suggest),
         KeyCode::Char('p') => Some(Action::Palette),
-        KeyCode::Char('u') => Some(Action::ClearField),
-        // Ctrl+D is a plain control character, so every terminal sends it;
-        // Ctrl+Enter is an extra for the terminals that report it.
-        KeyCode::Char('d') | KeyCode::Enter => Some(Action::Finish),
         KeyCode::Char('n') => Some(Action::NewCommit),
         KeyCode::Char('t') => Some(Action::TypePicker),
         KeyCode::Char('a') => Some(Action::Amend),
         KeyCode::Char('o') => Some(Action::ToggleCompact),
+        // For the terminals that report it: `Ctrl+Enter` is the same request.
+        KeyCode::Enter => Some(Action::Finish),
         _ => None,
     }
+}
+
+/// A key press that a palette entry stands for.
+///
+/// The palette offers the letters of tabs 2 and 3, where a letter *is* the
+/// action. Rather than a second copy of every handler, the entry carries the key
+/// and the palette presses it: one implementation, reached two ways.
+pub fn press_for(value: &str) -> Option<KeyEvent> {
+    let (value, modifiers) = match value.strip_prefix("Ctrl+") {
+        Some(rest) => (rest, KeyModifiers::CONTROL),
+        None => (value, KeyModifiers::NONE),
+    };
+    let code = match value {
+        "Space" => KeyCode::Char(' '),
+        "Tab" => KeyCode::Tab,
+        "Enter" => KeyCode::Enter,
+        "Backspace" => KeyCode::Backspace,
+        other => {
+            let mut chars = other.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            KeyCode::Char(c)
+        }
+    };
+    Some(KeyEvent::new(code, modifiers))
+}
+
+/// Command keys that only exist as a letter, for the palette of a tab.
+///
+/// Anything with a modifier, a navigation key or a multi-key note stays out: the
+/// palette must not become a list of "↑ ↓".
+pub fn letter_commands(tab: Tab) -> Vec<(String, String)> {
+    BINDINGS
+        .iter()
+        .filter(|binding| binding.tab == tab)
+        // What `press_for` can turn back into a key. `?` and `Ctrl+P` stay out:
+        // help and the palette are already in the palette as actions.
+        .filter(|binding| press_for(binding.keys).is_some())
+        .filter(|binding| !matches!(binding.keys, "?" | "Ctrl+P"))
+        .map(|binding| (binding.help.to_string(), binding.keys.to_string()))
+        .collect()
 }
 
 /// The palette entries for a tab: label and the value that identifies the action.
@@ -382,11 +471,15 @@ pub fn from_event(key: KeyEvent) -> Option<Action> {
 /// Only what applies here: a palette that offers "write the message" on the
 /// branch list is a menu of things that do nothing.
 pub fn palette_entries(tab: Tab) -> Vec<(String, String)> {
-    Action::PALETTE
+    let mut entries: Vec<(String, String)> = Action::PALETTE
         .iter()
         .filter(|action| action.available(tab))
         .map(|action| (action.label().to_string(), action.key().to_string()))
-        .collect()
+        .collect();
+    if tab != Tab::Commit {
+        entries.extend(letter_commands(tab));
+    }
+    entries
 }
 
 #[cfg(test)]
@@ -463,13 +556,16 @@ mod tests {
         };
 
         let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
-        assert_eq!(from_event(ctrl(KeyCode::Char('c'))), Some(Action::Quit));
+        // Marc, 29.11.2026: Ctrl+C creates, Esc quits — Ctrl+C is not quit.
+        assert_eq!(from_event(ctrl(KeyCode::Char('c'))), Some(Action::Finish));
         assert_eq!(from_event(ctrl(KeyCode::Char('p'))), Some(Action::Palette));
         assert_eq!(
-            from_event(ctrl(KeyCode::Char('u'))),
+            from_event(ctrl(KeyCode::Char('d'))),
             Some(Action::ClearField)
         );
-        assert_eq!(from_event(ctrl(KeyCode::Char('d'))), Some(Action::Finish));
+        assert_eq!(from_event(ctrl(KeyCode::Char('r'))), Some(Action::Suggest));
+        // Ctrl+U is gone: one key for one job.
+        assert_eq!(from_event(ctrl(KeyCode::Char('u'))), None);
         assert_eq!(
             from_event(ctrl(KeyCode::Char('n'))),
             Some(Action::NewCommit)
