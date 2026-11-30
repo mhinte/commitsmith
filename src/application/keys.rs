@@ -393,7 +393,7 @@ pub fn help(tab: Tab) -> Vec<(&'static str, &'static str)> {
 
 /// The entries that fit into `budget` cells.
 ///
-/// A tab's first `essentials` keys and the two globals at the end (`?`, `1-3`)
+/// A tab's first `essentials` keys and the two globals at the end (`?`, `Alt+1-3`)
 /// come first — a help you cannot find and a tab you cannot leave are worse than
 /// a missing hint — and the hints in between fill whatever is left. The result
 /// keeps the table's order, because that is the order the eye reads.

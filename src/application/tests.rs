@@ -12,7 +12,7 @@ fn app_on_the_branch_tab(git: RecordingGit) -> App {
     let mut app = App::default();
     app.set_in_repository(true);
     app.set_git(Box::new(git));
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
     app
 }
 
@@ -202,7 +202,7 @@ fn the_actions_go_through_the_repository_port() {
     let mut app = App::default();
     app.set_in_repository(true);
     app.set_git(Box::new(git));
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
 
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
@@ -226,7 +226,7 @@ fn wizard_app(git: RecordingGit) -> App {
     app.config.branch_template = "{type}/{author}/{ticket}/{slug}".to_string();
     app.set_in_repository(true);
     app.set_git(Box::new(git));
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
     app
 }
 
@@ -528,7 +528,7 @@ fn f_queues_the_fetch_and_the_tick_runs_it() {
     let mut app = App::default();
     app.set_in_repository(true);
     app.set_git(Box::new(git));
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
 
     press(&mut app, KeyCode::Char('f'));
     assert_eq!(app.busy.as_deref(), Some("fetching …"), "the popup is up");
@@ -585,7 +585,7 @@ fn a_remote_branch_is_checked_out_by_its_short_name() {
     let mut app = App::default();
     app.set_in_repository(true);
     app.set_git(Box::new(git));
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
 
     // The remote rows sort after the locals.
     while app.selected_branch().is_none_or(|branch| !branch.is_remote) {
@@ -637,7 +637,7 @@ fn tab_three_scrolls_the_release_text_like_the_diff_pane() {
 
     // On top of the release pane the text is longer than the pane — otherwise
     // there would be nothing to scroll.
-    press(&mut app, KeyCode::Char('3'));
+    press_with(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
     press(&mut app, KeyCode::Tab);
     assert!(app.release.release_focus, "Tab gives the pane the keyboard");
     let before = app.release.release_scroll;
@@ -1605,14 +1605,21 @@ fn ctrl_enter_finishes_after_clearing_the_error() {
 }
 
 #[test]
-fn digits_switch_tabs_when_no_field_is_typing() {
-    let mut app = App::default();
-    press(&mut app, KeyCode::Char('2'));
-    assert_eq!(app.tab, tabs::Tab::Branches);
-    press(&mut app, KeyCode::Char('3'));
-    assert_eq!(app.tab, tabs::Tab::History);
-    press(&mut app, KeyCode::Char('1'));
-    assert_eq!(app.tab, tabs::Tab::Commit);
+fn the_plain_digits_do_not_switch_tabs() {
+    // Marc, 30.11.2026 (E13-15): a digit belongs to the text — the tab changes
+    // with `Alt+1-3` alone, on every tab and from every field.
+    for start in tabs::Tab::ALL {
+        for digit in ['1', '2', '3'] {
+            let mut app = app_with_history();
+            app.tab = start;
+            press(&mut app, KeyCode::Char(digit));
+            assert_eq!(app.tab, start, "plain {digit} moved off {start:?}");
+        }
+    }
+
+    let mut app = app_with_history();
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
+    assert_eq!(app.tab, tabs::Tab::Branches, "Alt+2 still switches");
 }
 
 #[test]
@@ -1631,11 +1638,11 @@ fn the_tab_keeps_what_was_typed_in_it() {
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
     type_text(&mut app, "add composer");
-    // While a field is focused the digits are text, so the page keys are the
-    // way out; the round trip must not lose the subject.
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::CONTROL));
+    // A digit stays text in the field; the tab changes with Alt. The round trip
+    // must not lose the subject.
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
     assert_eq!(app.tab, tabs::Tab::Branches);
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::CONTROL));
+    press_with(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
     assert_eq!(app.tab, tabs::Tab::Commit);
     assert_eq!(app.form.commit.subject, "add composer");
 }
@@ -1651,14 +1658,13 @@ fn a_digit_typed_in_a_field_does_not_leak_into_the_tab_bar() {
 }
 
 #[test]
-fn ctrl_page_keys_cycle_tabs() {
+fn ctrl_page_keys_do_not_switch_tabs() {
+    // E13-15: one way to switch — `Alt+1-3`. The page keys belong to the lists.
     let mut app = App::default();
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::CONTROL));
-    assert_eq!(app.tab, tabs::Tab::Branches);
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::CONTROL));
     assert_eq!(app.tab, tabs::Tab::Commit);
     app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::CONTROL));
-    assert_eq!(app.tab, tabs::Tab::History, "wraps around");
+    assert_eq!(app.tab, tabs::Tab::Commit);
 }
 
 #[test]
@@ -1916,7 +1922,7 @@ fn typing_in_the_footer_survives_a_branch_change() {
     app.set_git(Box::new(git));
     app.form.commit.footer = "Closes OTHER-9".to_string();
 
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.form.commit.footer, "Closes OTHER-9", "typing wins");
@@ -1931,7 +1937,7 @@ fn the_footer_follows_a_branch_the_wizard_created() {
     let mut app = app_on_branch(config, "main");
     assert_eq!(app.form.commit.footer, "Co-authored-by: hima");
 
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Tab);
     type_text(&mut app, "42");
@@ -1971,7 +1977,7 @@ fn a_typed_type_is_never_overwritten_by_a_branch() {
     let chosen = app.form.commit.kind.clone();
     assert_ne!(chosen, "chore");
 
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     assert_eq!(
@@ -2011,7 +2017,7 @@ fn a_branch_from_the_wizard_sets_the_type_too() {
     let mut app = app_on_branch(config, "main");
     assert_eq!(app.form.commit.kind, "feat");
 
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
     press(&mut app, KeyCode::Char('n'));
     press(&mut app, KeyCode::Right); // feat -> fix
     press(&mut app, KeyCode::Tab);
@@ -2055,7 +2061,7 @@ fn switching_to_the_branches_tab_costs_no_branch_read() {
     log.borrow_mut().clear();
     app.tab = tabs::Tab::Commit;
     app.branches.panel = Panel::Files;
-    press(&mut app, KeyCode::Char('2'));
+    press_with(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
     assert_eq!(app.tab, tabs::Tab::Branches, "2 goes to the branches");
     let calls = log.borrow().clone();
     assert!(

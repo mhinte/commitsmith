@@ -247,7 +247,7 @@ fn branch_app() -> App {
         remote
     });
     app.set_git(Box::new(git));
-    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
     app
 }
 
@@ -290,7 +290,7 @@ fn the_branch_tab_says_so_outside_a_repository() {
     use ratatui::backend::TestBackend;
 
     let mut app = App::with_config(crate::config::Config::conventional(), Vec::new());
-    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| draw(frame, &app)).unwrap();
     let screen = rows(&terminal).join("\n");

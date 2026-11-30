@@ -595,12 +595,11 @@ impl App {
         self.config_store = Some(store);
     }
 
-    /// Digits switch tabs, but not while a text field is taking characters:
-    /// `1` belongs in a subject like "1st try" more than it belongs to the tab bar.
     /// Move to `tab` and do what coming into view costs.
     ///
-    /// One place, because three keys lead here (the digits, `Ctrl+PageUp/Dn` and
-    /// `Alt+1-3`), and each of them used to carry its own copy of the reloads.
+    /// One place, because the callers used to each carry their own copy of the
+    /// reloads. Today `Alt+1-3` is the only key that leads here (E13-15): the
+    /// plain digits are text everywhere, and the `Ctrl+PageUp/Dn` detour is gone.
     pub(crate) fn switch_tab(&mut self, tab: tabs::Tab) {
         // A real tab change hands the keyboard back to tab 3's commit list
         // (E13-14): an Esc on the new tab must quit there instead of quietly
@@ -638,35 +637,6 @@ impl App {
             }
             tabs::Tab::Commit => {}
         }
-    }
-
-    fn tab_key(&mut self, key: KeyEvent) -> bool {
-        if self.show_help || self.picker.is_some() {
-            return false;
-        }
-        // Digits are text while a field is being typed into — in the composer
-        // and in the branch wizard, where a ticket number starts with one.
-        let typing =
-            (self.tab == tabs::Tab::Commit && self.is_editing()) || self.branches.wizard.open;
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Char(digit @ '1'..='3') if !ctrl && !typing => {
-                if let Some(tab) = tabs::Tab::from_digit(digit) {
-                    self.switch_tab(tab);
-                    return true;
-                }
-            }
-            KeyCode::PageUp if ctrl => {
-                self.switch_tab(self.tab.previous());
-                return true;
-            }
-            KeyCode::PageDown if ctrl => {
-                self.switch_tab(self.tab.next());
-                return true;
-            }
-            _ => {}
-        }
-        false
     }
 
     /// Ctrl+S. Errors keep the composer open: committing `feat:` because the
@@ -784,9 +754,6 @@ impl App {
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.tab_key(key) {
-            return;
-        }
         if self.help_key(key) {
             return;
         }
