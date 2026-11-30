@@ -125,7 +125,9 @@ impl App {
         // on tab 2, pointed at the text instead of a diff.
         if self.release.release_focus {
             match key.code {
-                KeyCode::Char('v') | KeyCode::Esc | KeyCode::Tab => self.focus_release(false),
+                // Tab works the panes on every tab (Marc, 29.11.2026): on tab 3
+                // it hands the keyboard back to the list. `v` used to do this.
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc => self.focus_release(false),
                 KeyCode::Down => self.scroll_release(1, page()),
                 KeyCode::Up => self.scroll_release(-1, page()),
                 KeyCode::PageDown => self.scroll_release(page() as isize, page()),
@@ -165,10 +167,10 @@ impl App {
             // `E` rewrites the message of a commit that is not published yet.
             KeyCode::Char('E') => self.start_reword(),
             // The release text scrolls, the list keeps the arrows: the hand can
-            // do both without switching (E13-7).
-            // `v` gives the keyboard to the release pane — the same shape as
-            // the diff pane on tab 2 (E13-7, Marc: no vim keys).
-            KeyCode::Char('v') => self.focus_release(true),
+            // do both without switching (E13-7). Tab moves between list and
+            // text — the gesture that switches panes on tab 2 (Marc, 29.11.2026:
+            // no `v` here).
+            KeyCode::Tab | KeyCode::BackTab => self.focus_release(true),
             KeyCode::PageDown => self.scroll_release(page() as isize, page()),
             KeyCode::PageUp => self.scroll_release(-(page() as isize), page()),
             _ => {}

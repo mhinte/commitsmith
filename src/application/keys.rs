@@ -351,11 +351,11 @@ pub const BINDINGS: &[Binding] = &[
         "edit the message of a local commit",
     ),
     note(
-        "v",
-        "scroll",
+        "Tab",
+        "pane",
         History,
         true,
-        "give the keyboard to the release text; arrows scroll, Esc hands it back",
+        "switch between the commit list and the release text",
     ),
     key("Ctrl+P", "commands", History, true, "commands"),
     note(
@@ -802,5 +802,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_release_pane_is_reached_with_tab_not_v() {
+        let keys: Vec<&str> = rows(Tab::History, Panel::Branches)
+            .into_iter()
+            .map(|(keys, _)| keys)
+            .collect();
+        assert!(keys.contains(&"Tab"), "{keys:?}");
+        assert!(!keys.contains(&"v"), "{keys:?}");
     }
 }

@@ -25,6 +25,43 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
     draw_release(frame, app, release_area);
 }
 
+/// Border of the list: lit while the list has the keyboard.
+pub(crate) fn list_panel_style(app: &App) -> Style {
+    if app.release.release_focus {
+        theme::idle_panel()
+    } else {
+        theme::focused_panel()
+    }
+}
+
+/// Title of the list: lit with the border, idle while the release text has the
+/// keyboard.
+pub(crate) fn list_title_style(app: &App) -> Style {
+    if app.release.release_focus {
+        theme::idle_title()
+    } else {
+        theme::focused_panel()
+    }
+}
+
+/// Border of the release pane: the mirror of `list_panel_style`.
+pub(crate) fn release_panel_style(app: &App) -> Style {
+    if app.release.release_focus {
+        theme::focused_panel()
+    } else {
+        theme::idle_panel()
+    }
+}
+
+/// Title of the release pane: lit while the text has the keyboard.
+pub(crate) fn release_title_style(app: &App) -> Style {
+    if app.release.release_focus {
+        theme::focused_panel()
+    } else {
+        theme::idle_title()
+    }
+}
+
 fn draw_list(frame: &mut Frame, app: &App, area: Rect, matches: usize) {
     // While a message is being rewritten the line replaces the list: it is the
     // only thing the keys act on.
@@ -35,10 +72,10 @@ fn draw_list(frame: &mut Frame, app: &App, area: Rect, matches: usize) {
 
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(theme::focused_panel())
+        .border_style(list_panel_style(app))
         .title(Line::from(Span::styled(
             list_title(app, matches),
-            theme::focused_panel(),
+            list_title_style(app),
         )));
 
     let height = area.height.saturating_sub(2) as usize;
@@ -318,8 +355,8 @@ fn draw_release(frame: &mut Frame, app: &App, area: Rect) {
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(theme::idle_panel())
-        .title(Line::from(Span::styled(title, theme::idle_title())));
+        .border_style(release_panel_style(app))
+        .title(Line::from(Span::styled(title, release_title_style(app))));
 
     let height = area.height.saturating_sub(2) as usize;
     let mut lines: Vec<Line> = Vec::new();

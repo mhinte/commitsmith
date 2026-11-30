@@ -603,9 +603,9 @@ fn a_remote_branch_is_checked_out_by_its_short_name() {
 
 #[test]
 fn tab_three_scrolls_the_release_text_like_the_diff_pane() {
-    // E13-7, corrected: the same interaction as the diff pane on tab 2 — `v`
-    // hands the keyboard to the pane, the arrows scroll, Esc hands it back.
-    // `j`/`k` are gone, Marc found them unpractical.
+    // E13-7/E13-13: the same interaction as the panes on tabs 1 and 2 — Tab
+    // hands the keyboard to the release text, the arrows scroll, Tab or Esc
+    // hands it back. `v` and `j`/`k` are gone (Marc, 29.11.2026).
     let git = RecordingGit::new(&["main"], "main");
     *git.commits.borrow_mut() = (1..=20)
         .map(|n| {
@@ -638,8 +638,8 @@ fn tab_three_scrolls_the_release_text_like_the_diff_pane() {
     // On top of the release pane the text is longer than the pane — otherwise
     // there would be nothing to scroll.
     press(&mut app, KeyCode::Char('3'));
-    press(&mut app, KeyCode::Char('v'));
-    assert!(app.release.release_focus, "v gives the pane the keyboard");
+    press(&mut app, KeyCode::Tab);
+    assert!(app.release.release_focus, "Tab gives the pane the keyboard");
     let before = app.release.release_scroll;
     press(&mut app, KeyCode::Down);
     assert!(
@@ -2293,5 +2293,55 @@ fn the_reword_result_fits_in_the_footer() {
         app.status.chars().count() <= 40,
         "the footer fits 80 columns: {}",
         app.status
+    );
+}
+
+#[test]
+fn tab_switches_between_the_commit_list_and_the_release_text() {
+    let mut app = app_with_history();
+    app.tab = tabs::Tab::History;
+
+    press(&mut app, KeyCode::Tab);
+    assert!(app.release.release_focus, "Tab enters the release pane");
+
+    press(&mut app, KeyCode::Tab);
+    assert!(!app.release.release_focus, "Tab hands the keyboard back");
+
+    // `v` opened the pane until 0.36.0; the tab order is the only way in now.
+    press(&mut app, KeyCode::Char('v'));
+    assert!(
+        !app.release.release_focus,
+        "v must not steal the focus on tab 3"
+    );
+}
+
+#[test]
+fn arrows_leave_the_selection_alone_while_the_text_has_the_keyboard() {
+    let mut app = app_with_history();
+    app.tab = tabs::Tab::History;
+
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.release.log.selected, 0, "the list keeps its row");
+
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.release.log.selected, 1, "the list has the arrows again");
+}
+
+#[test]
+fn the_filter_line_keeps_the_keys_while_it_is_open() {
+    let mut app = app_with_history();
+    app.tab = tabs::Tab::History;
+
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Tab);
+    assert!(
+        app.release.log.input.is_some(),
+        "the filter is still typing"
+    );
+    assert!(
+        !app.release.release_focus,
+        "Tab must not switch panes mid-word"
     );
 }
