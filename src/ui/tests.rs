@@ -1460,3 +1460,31 @@ fn the_miniature_view_puts_an_error_next_to_its_field() {
         "the field's own error is shown beside it: {screen}"
     );
 }
+
+#[test]
+fn the_focused_pane_is_the_lit_one_on_the_history_tab() {
+    let mut app = App::with_config(crate::config::Config::conventional(), Vec::new());
+    app.tab = crate::application::tabs::Tab::History;
+    app.set_history(vec![past("feat", "ui", "add the button")]);
+
+    // The list starts with the keyboard.
+    assert_eq!(
+        crate::ui::history::list_panel_style(&app),
+        crate::ui::theme::focused_panel()
+    );
+    assert_eq!(
+        crate::ui::history::release_panel_style(&app),
+        crate::ui::theme::idle_panel()
+    );
+
+    // Tab hands it to the release text: the styles swap.
+    app.release.release_focus = true;
+    assert_eq!(
+        crate::ui::history::release_panel_style(&app),
+        crate::ui::theme::focused_panel()
+    );
+    assert_eq!(
+        crate::ui::history::list_panel_style(&app),
+        crate::ui::theme::idle_panel()
+    );
+}
