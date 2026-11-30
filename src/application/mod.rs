@@ -602,6 +602,13 @@ impl App {
     /// One place, because three keys lead here (the digits, `Ctrl+PageUp/Dn` and
     /// `Alt+1-3`), and each of them used to carry its own copy of the reloads.
     pub(crate) fn switch_tab(&mut self, tab: tabs::Tab) {
+        // A real tab change hands the keyboard back to tab 3's commit list
+        // (E13-14): an Esc on the new tab must quit there instead of quietly
+        // relieving a pane the user cannot see. `Alt+3` while already on tab 3
+        // is not a change and keeps the focus.
+        if self.tab != tab {
+            self.release.release_focus = false;
+        }
         self.tab = tab;
         match tab {
             tabs::Tab::History => {

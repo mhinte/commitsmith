@@ -2345,3 +2345,53 @@ fn the_filter_line_keeps_the_keys_while_it_is_open() {
         "Tab must not switch panes mid-word"
     );
 }
+
+#[test]
+fn leaving_the_history_tab_releases_the_panes_keyboard() {
+    let mut app = app_with_history();
+    app.tab = tabs::Tab::History;
+    app.release.release_focus = true;
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
+    assert_eq!(app.tab, tabs::Tab::Branches);
+    assert!(
+        !app.release.release_focus,
+        "leaving tab 3 hands the keyboard back"
+    );
+
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        app.should_quit,
+        "Esc on the new tab quits instead of relieving an invisible pane"
+    );
+}
+
+#[test]
+fn returning_to_the_history_tab_starts_on_the_list() {
+    let mut app = app_with_history();
+    app.tab = tabs::Tab::History;
+    app.release.release_focus = true;
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT));
+    app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT));
+    assert!(
+        !app.release.release_focus,
+        "back on tab 3 the list has the keys"
+    );
+
+    press(&mut app, KeyCode::Tab);
+    assert!(app.release.release_focus, "and Tab still reaches the pane");
+}
+
+#[test]
+fn the_same_tab_shortcut_keeps_the_release_focus() {
+    let mut app = app_with_history();
+    app.tab = tabs::Tab::History;
+    app.release.release_focus = true;
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT));
+    assert!(
+        app.release.release_focus,
+        "Alt+3 on tab 3 is not a tab change"
+    );
+}
