@@ -29,10 +29,6 @@ impl Tab {
         }
     }
 
-    pub fn index(self) -> usize {
-        Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
-    }
-
     /// Short name for the tab bar.
     pub fn label(self) -> &'static str {
         match self {
@@ -45,15 +41,6 @@ impl Tab {
     /// The tab a digit selects, if any.
     pub fn from_digit(digit: char) -> Option<Self> {
         Self::ALL.into_iter().find(|tab| tab.number() == digit)
-    }
-
-    /// Next tab to the right, wrapping at the end.
-    pub fn next(self) -> Self {
-        Self::ALL[(self.index() + 1) % Self::ALL.len()]
-    }
-
-    pub fn previous(self) -> Self {
-        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 
     /// Keys that work on this tab, straight from the one table.
@@ -92,15 +79,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn digits_and_arrows_agree_with_the_order() {
+    fn digits_agree_with_the_order() {
         assert_eq!(Tab::ALL.map(super::Tab::number), ['1', '2', '3']);
-        for (index, tab) in Tab::ALL.into_iter().enumerate() {
-            assert_eq!(tab.index(), index);
+        for tab in Tab::ALL {
             assert_eq!(Tab::from_digit(tab.number()), Some(tab));
-            assert_eq!(tab.next().previous(), tab);
         }
-        assert_eq!(Tab::History.next(), Tab::Commit);
-        assert_eq!(Tab::Commit.previous(), Tab::History);
         assert_eq!(Tab::from_digit('9'), None);
     }
 
