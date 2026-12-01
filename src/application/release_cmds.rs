@@ -15,7 +15,7 @@ impl App {
             return;
         };
         let tags = git.tags().unwrap_or_default();
-        let last = commitsmith::domain::release::ReleasePlan::latest_tag(&tags);
+        let last = crate::domain::release::ReleasePlan::latest_tag(&tags);
         let limit = self.config.history_depth.min(2000);
         let (commits, base) = match self.release.basis {
             Basis::Tag => (
@@ -34,14 +34,14 @@ impl App {
                 None => (git.commits_since(None, limit).unwrap_or_default(), None),
             },
         };
-        let mut plan = commitsmith::domain::release::ReleasePlan::build(last.as_deref(), commits);
+        let mut plan = crate::domain::release::ReleasePlan::build(last.as_deref(), commits);
         plan.basis = self.release.basis.label_for(base.as_deref());
         self.release.plan = Some(plan);
     }
 
     /// How a past commit's message would be judged today: the same rules the
     /// composer and `commitsmith check` use.
-    pub(crate) fn log_mark(&self, commit: &PastCommit) -> Severity {
+    pub fn log_mark(&self, commit: &PastCommit) -> Severity {
         // A merge commit has no conventional message to check, and marking it
         // red would say the history is broken when it is only a merge.
         if commit.merge {
@@ -55,7 +55,7 @@ impl App {
 
     /// The concrete findings for a past commit, so the detail pane can say which
     /// rule broke instead of only that something did.
-    pub(crate) fn log_issues(&self, commit: &PastCommit) -> Vec<Issue> {
+    pub fn log_issues(&self, commit: &PastCommit) -> Vec<Issue> {
         if commit.merge {
             return Vec::new();
         }
@@ -151,7 +151,7 @@ impl App {
                     .release
                     .plan
                     .as_ref()
-                    .map(commitsmith::domain::ReleasePlan::headline)
+                    .map(crate::domain::ReleasePlan::headline)
                     .unwrap_or_default();
                 // A note: it is informative and must not sit in the footer until
                 // an unrelated action happens to overwrite it.
@@ -223,7 +223,7 @@ impl App {
         }
         // The same rules as a new commit: rewriting history to a header the
         // hook would refuse helps nobody.
-        let rules = validate::rules_from_config(&self.config);
+        let rules = rules_from_config(&self.config);
         let issues = validate::lint_with(&reword.text, &rules);
         if let Some(issue) = issues
             .iter()
@@ -296,9 +296,9 @@ impl App {
             self.base_branch(),
         );
         let path = root.join(name);
-        let text = commitsmith::domain::release::render_section(
+        let text = crate::domain::release::render_section(
             &plan,
-            Some(commitsmith::infrastructure::clock::today()).as_deref(),
+            Some(crate::infrastructure::clock::today()).as_deref(),
         );
         match std::fs::write(&path, text) {
             Ok(()) => self.status = format!("wrote {}", path.display()),
@@ -306,7 +306,7 @@ impl App {
         }
     }
 
-    pub(crate) fn set_changelog_root(&mut self, root: std::path::PathBuf) {
+    pub fn set_changelog_root(&mut self, root: std::path::PathBuf) {
         self.release.changelog_root = Some(root);
     }
     /// The branch the plan is measured against, for the file name.
@@ -332,7 +332,7 @@ fn note_name(basis: Basis, last_tag: Option<&str>, base: Option<String>) -> Stri
             None => "no-tag".to_string(),
         },
     };
-    let slug = commitsmith::domain::slug::BranchSlug::from_text(&window)
+    let slug = crate::domain::slug::BranchSlug::from_text(&window)
         .map(|slug| slug.as_str().to_uppercase())
         .unwrap_or_else(|_| "ALL".to_string());
     format!("RELEASE-NOTES-{slug}.md")
@@ -355,7 +355,7 @@ impl App {
     pub(crate) fn scroll_release(&mut self, delta: isize, height: usize) {
         let total = match &self.release.plan {
             Some(plan) => {
-                2 + commitsmith::domain::release::render_section(plan, None)
+                2 + crate::domain::release::render_section(plan, None)
                     .lines()
                     .count()
             }

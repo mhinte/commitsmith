@@ -10,6 +10,8 @@
 //! That split is the point: a method that answers `bool` can be tested with a
 //! `Form` and nothing else.
 
+use crate::domain::commit::Commit;
+
 use super::*;
 
 #[derive(Debug, Default, Clone)]
@@ -309,11 +311,11 @@ impl Form {
 
 impl App {
     /// What the branch says about a message here: type and ticket.
-    pub fn branch_context(&self) -> commitsmith::domain::prefill::Context {
+    pub fn branch_context(&self) -> crate::domain::prefill::Context {
         self.repo
             .branch_name
             .as_deref()
-            .map(commitsmith::domain::prefill::context)
+            .map(crate::domain::prefill::context)
             .unwrap_or_default()
     }
 
@@ -336,7 +338,7 @@ impl App {
             .then(|| self.co_author_name())
             .flatten();
         let branch = self.repo.branch_name.as_deref().unwrap_or_default();
-        let lines = commitsmith::domain::prefill::footer_lines(
+        let lines = crate::domain::prefill::footer_lines(
             branch,
             &self.config.reference,
             co_author.as_deref(),

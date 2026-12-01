@@ -20,31 +20,27 @@ pub mod release_cmds;
 pub mod release_view;
 mod repo;
 pub mod staging;
+mod state;
 mod sync;
 pub mod tabs;
 #[cfg(test)]
-#[cfg(test)]
 pub mod test_support;
 
-use std::collections::HashMap;
-
-use crate::commit::Commit;
-
-use branches_view::BranchesView;
-use form::Form;
-use history_view::History;
-use release_view::Release;
-use repo::RepoState;
+pub use state::App;
 
 /// Reads a commit's file list when the history preview needs it.
-use crate::config::Config;
-use crate::git::{PastCommit, ScopeInfo};
-use crate::validate::{self, Issue, Rules, Severity};
-use branch_wizard::BranchWizard;
-use branches::BranchList;
-use commitsmith::domain::ports::{ConfigStore, GitRead, GitRepository};
-use log::LogState;
-use staging::Staging;
+use crate::domain::history::{PastCommit, ScopeInfo};
+use crate::domain::ports::{ConfigStore, GitRead, GitRepository};
+use crate::domain::validate::{self, Issue, Rules, Severity};
+use crate::infrastructure::config_toml::Config;
+
+fn rules_from_config(config: &Config) -> Rules {
+    Rules::new(
+        config.type_names(),
+        config.max_subject,
+        config.recommended_subject,
+    )
+}
 
 /// Order of the form fields, top to bottom.
 pub const FIELDS: [Field; 6] = [
@@ -178,44 +174,6 @@ impl Picker {
     }
 }
 
-fn plural(count: usize) -> &'static str {
-    commitsmith::domain::text::plural_suffix(count)
-}
-
-/// Git says what happened in its own words; the footer has room for one line that
-/// says what to do about it.
-fn explain_sync_error(
-    error: &commitsmith::domain::errors::GitError,
-    pull: bool,
-    branch: &str,
-) -> String {
-    let text = error.to_string();
-    let lower = text.to_lowercase();
-    if !pull
-        && (lower.contains("non-fast-forward")
-            || lower.contains("rejected")
-            || lower.contains("fetch first"))
-    {
-        return format!("push rejected · {branch} is behind its upstream · pull first");
-    }
-    if pull
-        && (lower.contains("not possible to fast-forward")
-            || lower.contains("diverg")
-            || lower.contains("would be overwritten")
-            || lower.contains("local changes"))
-    {
-        return format!(
-            "pull stopped · {branch} diverged or has local changes · commit, then pull --rebase"
-        );
-    }
-    if lower.contains("no such remote") || lower.contains("does not appear to be a git repository")
-    {
-        return "remote not reachable · check `git remote -v`".to_string();
-    }
-    let first = text.lines().next().unwrap_or("").trim();
-    format!("{} failed · {first}", if pull { "pull" } else { "push" })
-}
-
 /// A blocking call that waits for its own frame.
 ///
 /// The key sets it, the loop draws the popup, the next tick runs it. Without
@@ -234,98 +192,7 @@ pub enum Panel {
     Diff,
 }
 
-pub struct App {
-    pub config: Config,
-    /// The repository: branch, summary line, sync state.
-    pub repo: RepoState,
-    /// The commits the tool knows about.
-    pub history: History,
-    /// Tab 3: the log and the release toolbox.
-    pub release: Release,
-    /// Tab 2: branches, panes, wizard.
-    pub branches: BranchesView,
-    pub rules: Rules,
-    pub scopes: ScopeInfo,
-    /// The commit being written and where the cursor sits.
-    pub form: Form,
-    pub issues: Vec<Issue>,
-    pub picker: Option<Picker>,
-    pub status: String,
-    /// True when `status` is a passing note (a key was pressed, a plan was
-    /// rebuilt) rather than an answer the user has to act on. Notes clear on the
-    /// next keypress, problems stay until something replaces them — one rule for
-    /// all three tabs instead of each tab deciding for itself.
-    pub status_is_note: bool,
-    /// Set when the user asks to hand the message to git.
-    pub output: Option<String>,
-    /// True when the program was started with `--commit`, so the finish action really
-    /// commits. The footer says which of the two happens.
-    pub commit_mode: bool,
-    /// Set by `S`: the caller runs the setup dialog and starts over with the
-    /// new config, which is what makes the change take effect immediately.
-    pub setup_request: bool,
-    /// Which of the three surfaces is showing.
-    pub tab: tabs::Tab,
-    /// Where the toggle is written, once the caller supplied one.
-    config_store: Option<Box<dyn ConfigStore>>,
-    pub should_quit: bool,
-    pub show_help: bool,
-    /// A long call is running: the popup shows this line. Any module that
-    /// blocks may set it — `fetch` is the first, `push` and `pull` the obvious
-    /// next ones.
-    pub busy: Option<String>,
-    /// Short ids of the commits that are only local (`@{upstream}..HEAD`), read
-    /// when tab 3 opens. Empty means everything here is published.
-    pub local_commits: Vec<String>,
-    /// The queued call to run once the popup is on screen. `None` = nothing
-    /// waiting, which is the normal state.
-    pub(crate) pending: Option<Pending>,
-}
-
-impl Default for App {
-    fn default() -> Self {
-        Self::with_config(Config::conventional(), Vec::new())
-    }
-}
-
 impl App {
-    pub fn with_config(config: Config, warnings: Vec<String>) -> Self {
-        let rules = crate::validate::rules_from_config(&config);
-        let scopes = crate::git::empty_scope_info(&config.scopes);
-        let kind = config
-            .types()
-            .first()
-            .map(|t| t.name.clone())
-            .unwrap_or_default();
-        let mut app = Self {
-            form: Form::with_kind(kind),
-            config,
-            repo: RepoState::default(),
-            history: History::default(),
-            release: Release::default(),
-            branches: BranchesView::default(),
-            rules,
-            scopes,
-            config_store: None,
-            issues: Vec::new(),
-            picker: None,
-            status: warnings.join(" · "),
-            status_is_note: false,
-            output: None,
-            commit_mode: false,
-            setup_request: false,
-            tab: tabs::Tab::Commit,
-            should_quit: false,
-            show_help: false,
-            busy: None,
-            local_commits: Vec::new(),
-            pending: None,
-        };
-        app.revalidate();
-        app.seed_footer();
-        app
-    }
-
     /// Fill the footer with the suggestion while it is still untouched.
     ///
     /// "Untouched" means empty or exactly what an earlier suggestion wrote, so
@@ -371,7 +238,7 @@ impl App {
     /// Short state for the footer: `↑2 ↓1`, `in sync`, or `no upstream`.
     pub fn sync_label(&self) -> Option<String> {
         self.repo.git.as_ref()?;
-        commitsmith::domain::branch::sync_label(self.repo.sync)
+        crate::domain::branch::sync_label(self.repo.sync)
     }
 
     /// Record whether a repository was found. Called once at startup.

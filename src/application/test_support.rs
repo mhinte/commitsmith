@@ -11,10 +11,10 @@ use std::rc::Rc;
 use crate::application::App;
 use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
 
-use commitsmith::domain::errors::GitError;
-use commitsmith::domain::history::{PastCommit, ScopeInfo};
+use crate::domain::errors::GitError;
+use crate::domain::history::{PastCommit, ScopeInfo};
 
-use commitsmith::domain::ports::{
+use crate::domain::ports::{
     BranchInfo, ChangedFile, FileState, GitBranch, GitRead, GitRemote, GitWrite,
 };
 
@@ -154,9 +154,9 @@ impl GitRead for RecordingGit {
     ) -> Result<Vec<PastCommit>, GitError> {
         Ok(self.commits.borrow().iter().take(limit).cloned().collect())
     }
-    fn branch_overview(&self) -> Result<commitsmith::domain::ports::BranchOverview, GitError> {
+    fn branch_overview(&self) -> Result<crate::domain::ports::BranchOverview, GitError> {
         self.note_read("branch_overview".to_string());
-        Ok(commitsmith::domain::ports::BranchOverview {
+        Ok(crate::domain::ports::BranchOverview {
             branches: self.branches.borrow().clone(),
             sync: self.branch_sync()?,
         })
@@ -172,7 +172,7 @@ impl GitRead for RecordingGit {
         &self,
         base: &str,
         _limit: usize,
-    ) -> Result<Vec<commitsmith::domain::history::PastCommit>, GitError> {
+    ) -> Result<Vec<crate::domain::history::PastCommit>, GitError> {
         // A read, but not a counted one: the fake answers from memory and no
         // test measures this. Switch to `note_read` the moment one does.
         let _ = base;

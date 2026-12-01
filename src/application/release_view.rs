@@ -1,5 +1,6 @@
 //! Tab 3: the log's own state and the release toolbox beside it.
 
+use super::log::LogState;
 use super::*;
 
 /// Which commits the plan counts.
@@ -46,7 +47,7 @@ pub struct Release {
     /// Log state of tab 3.
     pub log: LogState,
     /// What the next release would be, from the last tag to `HEAD`.
-    pub plan: Option<commitsmith::domain::release::ReleasePlan>,
+    pub plan: Option<crate::domain::release::ReleasePlan>,
     /// Where `CHANGELOG.md` lives; `None` outside a repository.
     pub changelog_root: Option<std::path::PathBuf>,
     /// Which commits the plan counts.
@@ -74,7 +75,7 @@ impl App {
     /// `local_commits` answers with the ids of `@{upstream}..HEAD`; a commit is
     /// local when the list holds it. The comparison goes by prefix because the
     /// list may carry full ids while the log knows the short ones.
-    pub fn is_local_commit(&self, commit: &crate::git::PastCommit) -> bool {
+    pub fn is_local_commit(&self, commit: &PastCommit) -> bool {
         self.local_commits.iter().any(|id| {
             commit.id.starts_with(id.as_str()) || id.starts_with(commit.short_id.as_str())
         })

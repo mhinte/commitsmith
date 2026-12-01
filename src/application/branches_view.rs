@@ -1,6 +1,9 @@
 //! Tab 2 as a whole: the branch list, which pane has the keyboard, the wizard.
 
-use super::*;
+use super::Panel;
+use super::branch_wizard::BranchWizard;
+use super::branches::BranchList;
+use super::staging::Staging;
 
 #[derive(Default)]
 pub struct BranchesView {

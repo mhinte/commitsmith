@@ -5,8 +5,8 @@
 
 use std::cell::RefCell;
 
-use commitsmith::domain::errors::GitError;
-use commitsmith::domain::ports::{ChangedFile, GitRead, GitWrite};
+use crate::domain::errors::GitError;
+use crate::domain::ports::{ChangedFile, GitRead, GitWrite};
 
 use super::*;
 use crate::application::input::{Code as KeyCode, Key as KeyEvent};
@@ -68,7 +68,7 @@ impl Staging {
             let mut row = 0;
             for line in self.diff.lines() {
                 starts.push(row);
-                row += commitsmith::domain::scroll::line_rows(line, width);
+                row += crate::domain::scroll::line_rows(line, width);
             }
             starts.push(row);
             cache.starts = starts;
@@ -116,7 +116,7 @@ impl Staging {
     pub fn selected_is_staged(&self) -> bool {
         self.items
             .get(self.selected)
-            .map(commitsmith::domain::ports::ChangedFile::is_staged)
+            .map(crate::domain::ports::ChangedFile::is_staged)
             .unwrap_or(false)
     }
 
@@ -358,7 +358,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::application::test_support::RecordingGit;
-    use commitsmith::domain::ports::FileState;
+    use crate::domain::ports::FileState;
 
     fn files() -> RecordingGit {
         let repo = RecordingGit::new(&["main"], "main");
@@ -444,7 +444,7 @@ mod tests {
         assert!(
             staging
                 .selected_file()
-                .map(commitsmith::domain::ports::ChangedFile::is_staged)
+                .map(crate::domain::ports::ChangedFile::is_staged)
                 .unwrap_or(false)
         );
         staging.toggle(&repo).unwrap();

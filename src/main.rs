@@ -4,15 +4,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use commitsmith::application;
+#[cfg(test)]
+use commitsmith::domain;
 
 mod app;
-mod application;
 mod cli;
-mod commit;
 mod config;
 mod git;
 mod hooks;
 mod install;
+#[cfg(test)]
+#[path = "application/test_support.rs"]
+mod test_support;
 mod ui;
 mod validate;
 

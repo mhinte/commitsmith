@@ -5,6 +5,40 @@
 
 use super::*;
 
+fn plural(count: usize) -> &'static str {
+    crate::domain::text::plural_suffix(count)
+}
+
+/// Git says what happened in its own words; the footer has room for one line that
+/// says what to do about it.
+fn explain_sync_error(error: &crate::domain::errors::GitError, pull: bool, branch: &str) -> String {
+    let text = error.to_string();
+    let lower = text.to_lowercase();
+    if !pull
+        && (lower.contains("non-fast-forward")
+            || lower.contains("rejected")
+            || lower.contains("fetch first"))
+    {
+        return format!("push rejected · {branch} is behind its upstream · pull first");
+    }
+    if pull
+        && (lower.contains("not possible to fast-forward")
+            || lower.contains("diverg")
+            || lower.contains("would be overwritten")
+            || lower.contains("local changes"))
+    {
+        return format!(
+            "pull stopped · {branch} diverged or has local changes · commit, then pull --rebase"
+        );
+    }
+    if lower.contains("no such remote") || lower.contains("does not appear to be a git repository")
+    {
+        return "remote not reachable · check `git remote -v`".to_string();
+    }
+    let first = text.lines().next().unwrap_or("").trim();
+    format!("{} failed · {first}", if pull { "pull" } else { "push" })
+}
+
 impl App {
     /// Read `(ahead, behind)` once, for the footer and for the wording of the
     /// pull/push replies.
@@ -78,8 +112,13 @@ impl App {
         self.pending = Some(pending);
     }
 
+    /// Whether a queued call is waiting for the next event-loop tick.
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Run whatever was queued. Called by the loop on the tick after the key.
-    pub(crate) fn run_pending(&mut self) {
+    pub fn run_pending(&mut self) {
         match self.pending.take() {
             Some(Pending::Fetch) => self.run_fetch(),
             None => {}
@@ -117,7 +156,7 @@ impl App {
     }
 
     /// The branch name as the user knows it, for messages.
-    pub(crate) fn branch_label(&self) -> String {
+    pub fn branch_label(&self) -> String {
         match self
             .repo
             .branch_name

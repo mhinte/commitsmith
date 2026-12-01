@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use commitsmith::domain::history::PastCommit;
-use commitsmith::domain::log::{self, Filter};
+use crate::domain::history::PastCommit;
+use crate::domain::log::{self, Filter};
 
 /// What the log pane holds: the filter, the cursor and the open filter line.
 #[derive(Debug, Default, Clone)]

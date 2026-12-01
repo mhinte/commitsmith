@@ -6,12 +6,10 @@
 
 use std::fmt;
 
-use commitsmith::domain::branch::{
-    BranchError, BranchKind, BranchTemplate, ConventionalBranchName,
-};
-use commitsmith::domain::errors::GitError;
-use commitsmith::domain::ports::GitBranch;
-use commitsmith::domain::ticket::TicketId;
+use crate::domain::branch::{BranchError, BranchKind, BranchTemplate, ConventionalBranchName};
+use crate::domain::errors::GitError;
+use crate::domain::ports::GitBranch;
+use crate::domain::ticket::TicketId;
 
 /// Which input has the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +139,7 @@ impl BranchWizard {
                 Some((value, prefix)) => Some(TicketId::parse(value, prefix)?.to_string()),
                 None => None,
             };
-            let name = template.fill(&commitsmith::domain::branch::BranchParts {
+            let name = template.fill(&crate::domain::branch::BranchParts {
                 kind: self.kind.as_str(),
                 author,
                 slug: "<description>",

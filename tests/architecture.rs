@@ -6,6 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use commitsmith::application::{App, tabs::Tab};
+
 fn sources(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -126,9 +128,8 @@ fn the_domain_layer_stays_free_of_ui_git_and_io() {
 /// them. The border is `ui::input::translate` now — one place that knows
 /// `crossterm`, one type (`application::input::Key`) that crosses.
 ///
-/// This is an import boundary, not a crate boundary: the binary still links
-/// ratatui for the drawing. Splitting the core into its own crate would be the
-/// next step and is not needed for the rule to hold.
+/// The application is exported from the library; only the UI links ratatui for
+/// drawing. This test protects both the import boundary and the public entry point.
 #[test]
 fn the_application_layer_does_not_know_the_terminal() {
     let hits = forbidden_hits("src/application", &["ratatui", "crossterm"]);
@@ -147,6 +148,33 @@ fn the_application_layer_does_not_draw() {
             "DefaultTerminal",
         ],
     );
+    assert!(hits.is_empty(), "{hits:#?}");
+}
+
+#[test]
+fn application_is_available_from_the_library() {
+    assert_eq!(App::default().tab, Tab::Commit);
+}
+
+#[test]
+fn application_does_not_depend_on_legacy_root_modules() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/application");
+    let mut hits = Vec::new();
+    for path in sources(&root) {
+        let raw = fs::read_to_string(&path).unwrap_or_default();
+        let production = raw.split("#[cfg(test)]").next().unwrap_or_default();
+        let text = code_only(production);
+        for needle in [
+            "crate::commit::",
+            "crate::config::",
+            "crate::git::",
+            "crate::validate::",
+        ] {
+            if text.contains(needle) {
+                hits.push(format!("{} uses {needle}", path.display()));
+            }
+        }
+    }
     assert!(hits.is_empty(), "{hits:#?}");
 }
 

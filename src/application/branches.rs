@@ -3,8 +3,8 @@
 //! The list itself holds no git knowledge: it is filled through the port, and
 //! the actions live in [`crate::application::App`], which owns the repository.
 
-use commitsmith::domain::errors::GitError;
-use commitsmith::domain::ports::{BranchInfo, GitRead};
+use crate::domain::errors::GitError;
+use crate::domain::ports::{BranchInfo, GitRead};
 
 use super::*;
 use crate::application::input::{Code as KeyCode, Key as KeyEvent, Modifiers as KeyModifiers};
@@ -83,7 +83,7 @@ impl BranchList {
         let pair = self.sync.get(&branch.name).copied();
         Some(match pair {
             Some((0, 0)) | None => "✓".to_string(),
-            other => commitsmith::domain::branch::sync_label(other).unwrap_or_default(),
+            other => crate::domain::branch::sync_label(other).unwrap_or_default(),
         })
     }
 
@@ -249,7 +249,7 @@ impl App {
         }
     }
 
-    pub(crate) fn selected_branch(&mut self) -> Option<commitsmith::domain::ports::BranchInfo> {
+    pub(crate) fn selected_branch(&mut self) -> Option<crate::domain::ports::BranchInfo> {
         self.branches.list.current().cloned()
     }
 

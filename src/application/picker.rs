@@ -85,7 +85,7 @@ impl App {
             .history
             .commits
             .iter()
-            .map(commitsmith::domain::history::PastCommit::preview)
+            .map(crate::domain::history::PastCommit::preview)
             .collect();
         // Start on the newest conventional commit: a plain message has no
         // type or scope to reuse.
@@ -93,7 +93,7 @@ impl App {
             .history
             .commits
             .iter()
-            .position(commitsmith::domain::history::PastCommit::conventional)
+            .position(crate::domain::history::PastCommit::conventional)
             .unwrap_or(0);
         self.picker = Some(Picker {
             kind: PickerKind::History,
@@ -201,7 +201,7 @@ impl App {
             PickerKind::Scope => self.form.commit.scope = choice,
             PickerKind::Profile => {
                 self.config.profile = choice;
-                self.rules = crate::validate::rules_from_config(&self.config);
+                self.rules = rules_from_config(&self.config);
                 // The log's marks were judged against the old rules.
                 self.history.rebuild_marks(&self.rules);
                 if !self.config.type_names().contains(&self.form.commit.kind) {

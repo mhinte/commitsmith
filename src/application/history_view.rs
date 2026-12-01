@@ -3,6 +3,8 @@
 //! Third step out of `App`. The commit picker on tab 1 and the log on tab 3 read
 //! the same list, so it is one object, not a field of each pane.
 
+use std::collections::HashMap;
+
 use super::*;
 
 #[derive(Default)]
@@ -64,7 +66,7 @@ impl History {
     pub fn rebuild_marks(&mut self, rules: &Rules) {
         self.marks.clear();
         for commit in &self.commits {
-            let issues = crate::validate::lint_with(&lint_text(commit), rules);
+            let issues = crate::domain::validate::lint_with(&lint_text(commit), rules);
             self.marks
                 .insert(commit.id.clone(), LintMark::from_issues(issues));
         }

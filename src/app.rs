@@ -1,3 +1,3 @@
-//! Re-export of the application layer.
+//! Compatibility re-export of the library application API for the CLI and UI.
 
-pub use crate::application::*;
+pub use commitsmith::application::*;

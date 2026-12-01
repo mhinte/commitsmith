@@ -35,13 +35,12 @@ fn the_longest_field_still_shows_the_cursor() {
     assert!(display.ends_with("xxx"));
 }
 
-use crate::application::test_support::{press, press_mod};
+use crate::test_support::{press, press_mod};
 
 /// A log entry for the frames: the shared shape, with the date and file list
 /// this file's assertions were written against.
 fn past(kind: &str, scope: &str, summary: &str) -> commitsmith::domain::history::PastCommit {
-    let mut commit =
-        crate::application::test_support::past("abc1234", kind, Some(scope), summary, "");
+    let mut commit = crate::test_support::past("abc1234", kind, Some(scope), summary, "");
     commit.date = "2026-11-25".to_string();
     commit.files.clear();
     commit
@@ -236,7 +235,7 @@ fn errors_are_counted_only_in_the_checks_panel() {
 }
 
 fn branch_app() -> App {
-    use crate::application::test_support::RecordingGit;
+    use crate::test_support::RecordingGit;
 
     let mut app = App::with_config(crate::config::Config::conventional(), Vec::new());
     app.set_in_repository(true);
@@ -276,11 +275,11 @@ fn the_branch_tab_shows_a_confirmation_before_deleting() {
 
     let mut app = branch_app();
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| draw(frame, &app)).unwrap();
     let screen = rows(&terminal).join("\n");
-    assert!(screen.contains("press d again"), "{screen}");
+    assert!(screen.contains("press Ctrl+D again"), "{screen}");
     assert!(screen.contains("feature/x"), "{screen}");
 }
 
@@ -438,7 +437,7 @@ fn tab_two_lists_the_changed_files_beside_the_branches() {
 }
 
 fn staging_app_in_ui() -> (App, ()) {
-    use crate::application::test_support::RecordingGit;
+    use crate::test_support::RecordingGit;
     use commitsmith::domain::ports::{ChangedFile, FileState};
 
     let git = RecordingGit::new(&["main"], "main");
@@ -1294,9 +1293,10 @@ fn a_detached_head_says_where_it_is() {
     let mut app = App::with_config(crate::config::Config::conventional(), Vec::new());
     app.tab = crate::application::tabs::Tab::Branches;
     app.set_in_repository(true);
-    app.set_git(Box::new(
-        crate::application::test_support::RecordingGit::new(&["main"], "main"),
-    ));
+    app.set_git(Box::new(crate::test_support::RecordingGit::new(
+        &["main"],
+        "main",
+    )));
     app.repo.branch_name = None;
     app.set_history(vec![commitsmith::domain::history::PastCommit {
         id: "deadbee".into(),

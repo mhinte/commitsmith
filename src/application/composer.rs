@@ -5,7 +5,7 @@
 //! program — revalidating the message, seeding the footer from the branch, and
 //! writing the status line.
 
-use super::form::Cleared;
+use super::form::{Cleared, Form};
 use super::*;
 
 impl App {
@@ -54,7 +54,7 @@ impl App {
         };
         match git.head_message() {
             Ok(Some(text)) => {
-                let parsed = crate::commit::parse(&text);
+                let parsed = crate::domain::commit::parse(&text);
                 self.form.commit = parsed.commit;
                 self.form.amend = true;
                 self.form.confirm_amend = false;
@@ -217,12 +217,12 @@ impl App {
     }
 
     /// True while the active field takes typed characters.
-    pub(crate) fn is_editing(&self) -> bool {
+    pub fn is_editing(&self) -> bool {
         self.picker.is_none() && !self.show_help && self.active_field() != Field::Type
     }
 
     /// Insert typed or pasted text at the cursor.
-    pub(crate) fn handle_paste(&mut self, text: &str) {
+    pub fn handle_paste(&mut self, text: &str) {
         if self.form.paste(text) {
             if self.active_field() == Field::Footer {
                 self.reseed_empty_footer();

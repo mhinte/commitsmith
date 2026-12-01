@@ -20,13 +20,16 @@ fn staging_app() -> (App, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
     let git = RecordingGit::new(&["main"], "main");
     git.files
         .borrow_mut()
-        .push(commitsmith::domain::ports::ChangedFile::new(
+        .push(crate::domain::ports::ChangedFile::new(
             "a.txt",
             None,
-            Some(commitsmith::domain::ports::FileState::Modified),
+            Some(crate::domain::ports::FileState::Modified),
         ));
     let log = git.calls();
-    let mut app = App::with_config(crate::config::Config::conventional(), Vec::new());
+    let mut app = App::with_config(
+        crate::infrastructure::config_toml::Config::conventional(),
+        Vec::new(),
+    );
     app.set_in_repository(true);
     app.set_git(Box::new(git));
     (app, log)
@@ -93,7 +96,10 @@ fn deleting_a_branch_takes_a_second_press() {
     let mut app = app_on_the_branch_tab(RecordingGit::new(&["main", "feature"], "main"));
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char('d'));
-    assert!(app.branches.list.confirming.is_none(), "plain d is not advertised");
+    assert!(
+        app.branches.list.confirming.is_none(),
+        "plain d is not advertised"
+    );
     ctrl(&mut app, 'd');
     assert_eq!(
         app.branches.list.confirming.as_deref(),
@@ -235,7 +241,10 @@ fn the_actions_go_through_the_repository_port() {
 }
 
 fn wizard_app(git: RecordingGit) -> App {
-    let mut app = App::with_config(crate::config::Config::conventional(), Vec::new());
+    let mut app = App::with_config(
+        crate::infrastructure::config_toml::Config::conventional(),
+        Vec::new(),
+    );
     app.config.author = Some("hima".to_string());
     app.config.ticket_prefix = "TICKET".to_string();
     app.config.branch_template = "{type}/{author}/{ticket}/{slug}".to_string();
@@ -393,17 +402,17 @@ fn arrows_on_the_kind_field_cycle_it() {
     press(&mut app, KeyCode::Char('n'));
     assert_eq!(
         app.branches.wizard.kind,
-        commitsmith::domain::branch::BranchKind::Feat
+        crate::domain::branch::BranchKind::Feat
     );
     press(&mut app, KeyCode::Right);
     assert_eq!(
         app.branches.wizard.kind,
-        commitsmith::domain::branch::BranchKind::Fix
+        crate::domain::branch::BranchKind::Fix
     );
     press(&mut app, KeyCode::Left);
     assert_eq!(
         app.branches.wizard.kind,
-        commitsmith::domain::branch::BranchKind::Feat
+        crate::domain::branch::BranchKind::Feat
     );
     assert_eq!(
         app.branches.wizard.field,
@@ -537,7 +546,7 @@ fn ctrl_u_is_gone_and_ctrl_d_clears() {
 fn f_queues_the_fetch_and_the_tick_runs_it() {
     // E13-5: `git fetch` blocks, so the key only sets the flag — the frame with
     // the popup is drawn first, the call comes on the next tick.
-    use commitsmith::domain::ports::BranchInfo;
+    use crate::domain::ports::BranchInfo;
     let git = RecordingGit::new(&["main"], "main");
     let calls = git.calls();
     let mut app = App::default();
@@ -591,7 +600,7 @@ fn tab_three_marks_the_commits_that_are_only_local() {
 fn a_remote_branch_is_checked_out_by_its_short_name() {
     // E13-4: `git checkout feature` finds `origin/feature` and creates the
     // tracking branch; refusing remote rows only made the user type it by hand.
-    use commitsmith::domain::ports::BranchInfo;
+    use crate::domain::ports::BranchInfo;
     let git = RecordingGit::new(&["main"], "main");
     git.branches
         .borrow_mut()
@@ -1025,7 +1034,7 @@ fn the_plan_names_the_next_version() {
     let git = RecordingGit::new(&["main"], "main");
     git.commits
         .borrow_mut()
-        .push(commitsmith::domain::history::PastCommit {
+        .push(crate::domain::history::PastCommit {
             short_id: "abc1234".to_string(),
             id: "abc1234".to_string(),
             author: "Marc".to_string(),
@@ -1328,7 +1337,7 @@ fn a_commit_that_arrived_late_is_judged_on_demand() {
     assert!(app.history.mark(&late).is_none(), "not in the cache yet");
     // No panic, and the same answer the cache would hold.
     let issues = app.log_issues(&late);
-    let fresh = crate::validate::lint_with(
+    let fresh = crate::domain::validate::lint_with(
         &crate::application::history_view::lint_text(&late),
         &app.rules,
     );
@@ -2135,17 +2144,20 @@ fn the_palette_opens_the_suggestions_for_the_field() {
 }
 
 fn file_app(
-    index: Option<commitsmith::domain::ports::FileState>,
-    worktree: Option<commitsmith::domain::ports::FileState>,
+    index: Option<crate::domain::ports::FileState>,
+    worktree: Option<crate::domain::ports::FileState>,
 ) -> (App, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
     let git = RecordingGit::new(&["main"], "main");
     git.files
         .borrow_mut()
-        .push(commitsmith::domain::ports::ChangedFile::new(
+        .push(crate::domain::ports::ChangedFile::new(
             "a.txt", index, worktree,
         ));
     let log = git.calls();
-    let mut app = App::with_config(crate::config::Config::conventional(), Vec::new());
+    let mut app = App::with_config(
+        crate::infrastructure::config_toml::Config::conventional(),
+        Vec::new(),
+    );
     app.set_in_repository(true);
     app.set_git(Box::new(git));
     app.reload_staging();
@@ -2157,8 +2169,8 @@ fn file_app(
 #[test]
 fn r_takes_the_file_out_of_the_index_and_keeps_the_changes() {
     let (mut app, log) = file_app(
-        Some(commitsmith::domain::ports::FileState::Modified),
-        Some(commitsmith::domain::ports::FileState::Modified),
+        Some(crate::domain::ports::FileState::Modified),
+        Some(crate::domain::ports::FileState::Modified),
     );
     press(&mut app, KeyCode::Char('r'));
     assert!(
@@ -2171,7 +2183,7 @@ fn r_takes_the_file_out_of_the_index_and_keeps_the_changes() {
 
 #[test]
 fn x_asks_before_it_throws_changes_away() {
-    let (mut app, log) = file_app(None, Some(commitsmith::domain::ports::FileState::Modified));
+    let (mut app, log) = file_app(None, Some(crate::domain::ports::FileState::Modified));
     press(&mut app, KeyCode::Char('x'));
     assert!(app.branches.files.confirm.is_some(), "the question is open");
     assert!(
@@ -2189,7 +2201,7 @@ fn x_asks_before_it_throws_changes_away() {
 
 #[test]
 fn y_after_the_question_discards_the_changes() {
-    let (mut app, log) = file_app(None, Some(commitsmith::domain::ports::FileState::Modified));
+    let (mut app, log) = file_app(None, Some(crate::domain::ports::FileState::Modified));
     press(&mut app, KeyCode::Char('x'));
     press(&mut app, KeyCode::Char('y'));
     assert!(
@@ -2202,7 +2214,7 @@ fn y_after_the_question_discards_the_changes() {
 
 #[test]
 fn z_parks_the_changes_and_shift_z_asks_before_taking_them_back() {
-    let (mut app, log) = file_app(None, Some(commitsmith::domain::ports::FileState::Modified));
+    let (mut app, log) = file_app(None, Some(crate::domain::ports::FileState::Modified));
     press(&mut app, KeyCode::Char('z'));
     assert!(
         log.borrow().iter().any(|call| call.starts_with("stash")),

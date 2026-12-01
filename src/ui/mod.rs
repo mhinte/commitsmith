@@ -417,7 +417,7 @@ pub fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             }
             // The fetch was queued by the key, the popup is on screen now: run
             // it. The frame after this one shows the result.
-            if app.pending.is_some() {
+            if app.has_pending() {
                 app.run_pending();
             }
             app.should_quit
