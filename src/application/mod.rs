@@ -26,6 +26,7 @@ pub mod tabs;
 #[cfg(test)]
 pub mod test_support;
 
+pub use picker::{Picker, PickerKind};
 pub use state::App;
 
 /// Reads a commit's file list when the history preview needs it.
@@ -90,87 +91,6 @@ impl Field {
     /// Fields that accept line breaks.
     pub fn multiline(self) -> bool {
         matches!(self, Field::Body | Field::Breaking | Field::Footer)
-    }
-}
-
-/// A modal list layered over the form.
-pub struct Picker {
-    pub kind: PickerKind,
-    /// Items as shown, e.g. `feat  ✨  a new feature`.
-    pub items: Vec<String>,
-    /// Raw values behind the items, e.g. `feat`.
-    pub values: Vec<String>,
-    pub selected: usize,
-    pub filter: String,
-    /// Text shown next to the list while an entry is highlighted.
-    pub previews: Vec<String>,
-    /// What accepting an entry does. A suggestion fills the field it was opened
-    /// from; Ctrl+R replaces the whole form. Same list, two meanings — choosing
-    /// a subject used to wipe the scope that was already typed.
-    pub full_reuse: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PickerKind {
-    Type,
-    Scope,
-    Profile,
-    /// Recent commits, reuseable as a template.
-    History,
-    /// Every action that does not need its own key.
-    Palette,
-}
-
-impl Picker {
-    pub fn filtered(&self) -> Vec<usize> {
-        let needle = self.filter.to_lowercase();
-        self.items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| needle.is_empty() || item.to_lowercase().contains(&needle))
-            .map(|(idx, _)| idx)
-            .collect()
-    }
-
-    pub fn current(&self) -> Option<&String> {
-        let visible = self.filtered();
-        visible
-            .get(self.selected.min(visible.len().saturating_sub(1)))
-            .and_then(|idx| self.values.get(*idx))
-    }
-
-    /// Preview text of the highlighted entry, if the picker has any.
-    pub fn preview(&self) -> Option<&str> {
-        let visible = self.filtered();
-        let idx = *visible.get(self.selected.min(visible.len().saturating_sub(1)))?;
-        self.previews.get(idx).map(std::string::String::as_str)
-    }
-
-    /// `1`..`9` jump straight to that entry, `0` to the last one. Only while the
-    /// filter is empty, otherwise digits belong to the search term.
-    fn by_digit(&self, digit: char) -> Option<usize> {
-        if !self.filter.is_empty() || !digit.is_ascii_digit() {
-            return None;
-        }
-        let visible = self.filtered();
-        let index = match digit.to_digit(10)? {
-            0 => visible.len().checked_sub(1)?,
-            n => (n as usize).checked_sub(1)?,
-        };
-        visible.get(index).copied()
-    }
-
-    fn move_by(&mut self, delta: isize) {
-        let len = self.filtered().len();
-        if len == 0 {
-            return;
-        }
-        let next = if delta < 0 {
-            self.selected.saturating_sub(delta.unsigned_abs())
-        } else {
-            (self.selected + delta as usize).min(len - 1)
-        };
-        self.selected = next;
     }
 }
 
