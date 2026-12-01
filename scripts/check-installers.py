@@ -129,7 +129,9 @@ def main() -> int:
         make_assets(release_root)
 
         shell = shutil.which("sh")
-        if shell is None:
+        if os.name == "nt":
+            print("install.sh runtime checks: skipped (Windows uses install.ps1)")
+        elif shell is None:
             print("install.sh runtime checks: skipped (sh unavailable)")
         else:
             server, base = serve(work / "site")
