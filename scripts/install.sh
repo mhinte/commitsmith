@@ -15,8 +15,14 @@ alias_name=""
 self_tag=""
 tag=""
 status=0
+tmp_root=""
 # Release host, overridable so the installer can be tested offline.
 url_base="${COMMITSMITH_URL_BASE:-https://github.com/$repo/releases/download}"
+
+cleanup() {
+    [ -z "$tmp_root" ] || rm -rf "$tmp_root"
+}
+trap cleanup EXIT
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -59,23 +65,24 @@ download_and_verify() {
 
     step "downloading $file"
     curl -fsSL -o "$tmp/$file" "$base/$file" ||
-        { echo "no archive named $file in $version" >&2; status=1; return 1; }
+        { echo "no archive named $file in $version" >&2; status=1; rm -rf "$tmp"; return 1; }
 
-    if curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"; then
-        # Only the line for our file, then verify inside the temp dir.
-        ( cd "$tmp" && grep " $file\$" SHA256SUMS > check && sha256sum -c check >/dev/null ) ||
-            { echo "checksum mismatch for $file" >&2; status=1; return 1; }
-        step "checksum ok"
-    else
-        step "no SHA256SUMS in this release, skipping verification"
-    fi
+    curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" ||
+        { echo "missing SHA256SUMS for $version" >&2; status=1; rm -rf "$tmp"; return 1; }
+    # Select the exact asset name and require exactly one entry before checking it.
+    ( cd "$tmp" && awk -v file="$file" '$2 == file { print }' SHA256SUMS > check \
+        && [ "$(wc -l < check)" -eq 1 ] && sha256sum -c check >/dev/null ) ||
+        { echo "missing or invalid checksum for $file" >&2; status=1; rm -rf "$tmp"; return 1; }
+    step "checksum ok"
 
-    tar -xzf "$tmp/$file" -C "$tmp"
+    tar -xzf "$tmp/$file" -C "$tmp" ||
+        { echo "could not unpack $file" >&2; status=1; rm -rf "$tmp"; return 1; }
     # Wait for the extracted file to be a file: on a fresh extraction the binary
     # must not be cached as "missing".
     [ -x "$tmp/commitsmith-${version#v}-${target}/commitsmith" ] || {
         echo "the archive did not contain the binary" >&2
         status=1
+        rm -rf "$tmp"
         return 1
     }
     printf '%s\n' "$tmp/commitsmith-${version#v}-${target}/commitsmith"
@@ -84,8 +91,10 @@ download_and_verify() {
 # --self-test: prove that a release archive unpacks and runs, then stop.
 if [ -n "$self_tag" ]; then
     bin=$(download_and_verify "$self_tag") || exit 1
+    tmp_root=$(dirname "$(dirname "$bin")")
     "$bin" --version
-    rm -rf "$(dirname "$(dirname "$bin")")"
+    rm -rf "$tmp_root"
+    tmp_root=""
     exit 0
 fi
 
@@ -112,5 +121,6 @@ else
 fi
 "$bin" "$@"
 rm -rf "$tmp_root"
+tmp_root=""
 
 step "run: commitsmith --version in a new shell"

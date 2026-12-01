@@ -82,12 +82,15 @@ def serve(site: pathlib.Path) -> tuple[http.server.ThreadingHTTPServer, str]:
 
 def run_shell_installer(script: pathlib.Path, work: pathlib.Path, base: str) -> tuple[int, str]:
     """Run install.sh against the fake release host."""
+    shell = shutil.which("sh")
+    if shell is None:
+        raise RuntimeError("install.sh runtime checks require a POSIX sh interpreter")
     env = dict(os.environ)
     env["HOME"] = str(work / "home")
-    (work / "home").mkdir()
+    (work / "home").mkdir(exist_ok=True)
 
     result = subprocess.run(
-        ["sh", str(script), "--self-test", f"v{VERSION}", "--url-base", base],
+        [shell, str(script), "--self-test", f"v{VERSION}", "--url-base", base],
         env=env,
         capture_output=True,
         text=True,
@@ -106,6 +109,11 @@ def check_ps1(script: pathlib.Path) -> str:
     for needed in ("--install", "Expand-Archive", "--alias"):
         if needed not in text:
             problems.append(f"missing {needed}")
+    for needed in ("SHA256SUMS", "Get-FileHash", "$expectedHash", "$actualHash"):
+        if needed not in text:
+            problems.append(f"missing checksum verification: {needed}")
+    if text.find("Get-FileHash") > text.find("Expand-Archive"):
+        problems.append("the checksum must be verified before extracting the archive")
     # Balanced braces in the param block are a cheap syntax smoke test.
     if text.count("{") != text.count("}"):
         problems.append("unbalanced braces")
@@ -120,18 +128,50 @@ def main() -> int:
         release_root.mkdir(parents=True)
         make_assets(release_root)
 
-        server, base = serve(work / "site")
-        try:
-            code, output = run_shell_installer(ASSETS / "install.sh", work, base)
-        finally:
-            server.shutdown()
+        shell = shutil.which("sh")
+        if shell is None:
+            print("install.sh runtime checks: skipped (sh unavailable)")
+        else:
+            server, base = serve(work / "site")
+            try:
+                code, output = run_shell_installer(ASSETS / "install.sh", work, base)
+                print("install.sh valid checksum:", code)
+                print(output.strip())
+                if code != 0:
+                    failures.append("install.sh self-test failed")
+                if "checksum ok" not in output:
+                    failures.append("install.sh did not verify the checksum")
 
-        print("install.sh --self-test:", code)
-        print(output.strip())
-        if code != 0:
-            failures.append("install.sh self-test failed")
-        if "checksum ok" not in output:
-            failures.append("install.sh did not verify the checksum")
+                checksums = release_root / "SHA256SUMS"
+                valid_checksums = checksums.read_text(encoding="ascii")
+                checksums.write_text(
+                    "0" * 64 + "  commitsmith-9.9.9-x86_64-unknown-linux-musl.tar.gz\n",
+                    encoding="ascii",
+                )
+                code, output = run_shell_installer(ASSETS / "install.sh", work, base)
+                mismatch_rejected = code != 0 and "invalid checksum" in output
+                if not mismatch_rejected:
+                    failures.append("install.sh accepted a mismatched checksum")
+
+                checksums.unlink()
+                code, output = run_shell_installer(ASSETS / "install.sh", work, base)
+                missing_rejected = code != 0 and "missing SHA256SUMS" in output
+                if not missing_rejected:
+                    failures.append("install.sh accepted a missing checksum file")
+            finally:
+                server.shutdown()
+
+            checksums.write_text(valid_checksums, encoding="ascii")
+            print(
+                "install.sh mismatched checksum: rejected"
+                if mismatch_rejected
+                else "install.sh mismatched checksum: accepted"
+            )
+            print(
+                "install.sh missing checksum: rejected"
+                if missing_rejected
+                else "install.sh missing checksum: accepted"
+            )
 
         ps1 = check_ps1(ASSETS / "install.ps1")
         print("install.ps1 static checks:", ps1)

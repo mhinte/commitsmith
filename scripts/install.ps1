@@ -36,12 +36,27 @@ try {
 
         $asset = $release.assets | Where-Object { $_.name -like '*windows*' -and $_.name -like '*.zip' } | Select-Object -First 1
         if (-not $asset) { throw "release $($release.tag_name) has no Windows archive" }
+        $checksumAsset = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
+        if (-not $checksumAsset) { throw "release $($release.tag_name) has no SHA256SUMS file" }
 
         $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
         $zip = Join-Path $tempDir $asset.name
+        $checksums = Join-Path $tempDir 'SHA256SUMS'
         Write-Host "  downloading $($asset.name)" -ForegroundColor Cyan
         Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+        Invoke-WebRequest -Uri $checksumAsset.browser_download_url -OutFile $checksums -UseBasicParsing
+
+        $pattern = "^([0-9a-fA-F]{64})\s+\*?$([regex]::Escape($asset.name))$"
+        $checksumLines = @(Get-Content -Path $checksums | Where-Object { $_ -match $pattern })
+        if ($checksumLines.Count -ne 1) {
+            throw "missing or invalid checksum for $($asset.name)"
+        }
+        $expectedHash = [regex]::Match($checksumLines[0], $pattern).Groups[1].Value
+        $actualHash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash
+        if ($actualHash -ne $expectedHash) { throw "checksum mismatch for $($asset.name)" }
+        Write-Host '  checksum ok' -ForegroundColor Green
+
         Expand-Archive -Path $zip -DestinationPath $tempDir -Force
 
         $found = Get-ChildItem -Path $tempDir -Recurse -Filter 'commitsmith.exe' | Select-Object -First 1
