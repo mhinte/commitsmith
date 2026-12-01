@@ -75,10 +75,6 @@ impl App {
             self.show_help = true;
             return;
         }
-        if matches!(key.code, KeyCode::Char('c' | 'q')) && ctrl {
-            self.should_quit = true;
-            return;
-        }
         // Rewording a local commit: the line takes typing until Enter or Esc.
         if self.release.reword.is_some() {
             match key.code {

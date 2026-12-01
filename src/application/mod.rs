@@ -258,7 +258,7 @@ pub struct App {
     pub status_is_note: bool,
     /// Set when the user asks to hand the message to git.
     pub output: Option<String>,
-    /// True when the program was started with `--commit`, so Ctrl+S really
+    /// True when the program was started with `--commit`, so the finish action really
     /// commits. The footer says which of the two happens.
     pub commit_mode: bool,
     /// Set by `S`: the caller runs the setup dialog and starts over with the
@@ -449,7 +449,7 @@ impl App {
         }
     }
 
-    /// Tell the UI whether Ctrl+S commits or only prints.
+    /// Tell the UI whether finishing commits or only prints.
     pub fn set_commit_mode(&mut self, commit: bool) {
         self.commit_mode = commit;
     }

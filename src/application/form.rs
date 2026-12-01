@@ -25,7 +25,7 @@ pub struct Form {
     /// What `seed_footer` last wrote, so a later suggestion may replace its own
     /// text but never what the user typed.
     pub(crate) footer_seed: Option<String>,
-    /// Ctrl+A loaded the message of `HEAD`: Ctrl+D replaces that commit instead
+    /// Ctrl+A loaded the message of `HEAD`: Ctrl+C replaces that commit instead
     /// of creating a new one.
     pub amend: bool,
     /// Set when the commit being replaced is already on the remote, so the next
@@ -264,7 +264,7 @@ impl Form {
         true
     }
 
-    /// Ctrl+U: empty the field under the cursor. The type is a choice from the
+    /// Ctrl+D: empty the field under the cursor. The type is a choice from the
     /// picker, not text, so it stays.
     pub(crate) fn clear(&mut self) -> Cleared {
         let field = self.active_field();

@@ -16,7 +16,7 @@ pub struct BranchList {
     pub selected: usize,
     /// `name -> (ahead, behind)` for branches that have an upstream.
     pub sync: std::collections::HashMap<String, (usize, usize)>,
-    /// Set by the first `d`: the second press deletes this branch.
+    /// Set by the first `Ctrl+D`: the second press deletes this branch.
     pub confirming: Option<String>,
 }
 
@@ -158,7 +158,6 @@ impl App {
             return;
         }
         match key.code {
-            KeyCode::Char('c' | 'q') if ctrl => self.should_quit = true,
             KeyCode::Char('?') => self.show_help = true,
             // Only the arrows move through the list: `j`/`k` and `g`/`G` were a
             // second vocabulary nobody asked for.
@@ -181,8 +180,8 @@ impl App {
                 self.branches.list.jump_to_end();
             }
             KeyCode::Enter => self.checkout_selected(),
+            KeyCode::Char('d') if ctrl => self.delete_selected(),
             KeyCode::Char('m') => self.merge_selected(),
-            KeyCode::Char('d') => self.delete_selected(),
             KeyCode::Char('r') => self.reload_branches(),
             KeyCode::Char('f') => self.fetch_remote(),
             KeyCode::Char('n') => self.branches.wizard.start(),
@@ -320,7 +319,7 @@ impl App {
         }
         if self.branches.list.confirming.as_deref() != Some(branch.name.as_str()) {
             self.branches.list.confirming = Some(branch.name.clone());
-            self.status = format!("press d again to delete {}", branch.name);
+            self.status = format!("press Ctrl+D again to delete {}", branch.name);
             return;
         }
         let Some(git) = self.repo.git.as_deref() else {

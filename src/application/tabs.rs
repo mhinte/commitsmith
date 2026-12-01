@@ -55,12 +55,7 @@ impl Tab {
 
     /// Keys that work on every tab.
     pub fn global_help() -> Vec<(&'static str, &'static str)> {
-        vec![
-            ("Alt+1-3", "switch tab"),
-            ("Ctrl+PgUp/PgDn", "previous or next tab"),
-            ("?", "close this help"),
-            ("Ctrl+C", "quit without output"),
-        ]
+        crate::application::keys::global_help()
     }
 }
 
@@ -127,12 +122,18 @@ mod tests {
     #[test]
     fn the_global_help_names_the_tab_keys_and_quitting() {
         let globals = Tab::global_help();
-        for expected in ["Alt+1-3", "?", "Ctrl+C"] {
+        for expected in ["Alt+1-3", "Esc"] {
             assert!(
                 globals.iter().any(|(key, _)| *key == expected),
                 "{expected} missing: {globals:?}"
             );
         }
+        assert!(
+            globals
+                .iter()
+                .all(|(key, _)| !matches!(*key, "Ctrl+PgUp/PgDn" | "Ctrl+C" | "Ctrl+Q")),
+            "global help advertises unhandled or inconsistent keys: {globals:?}"
+        );
     }
 
     #[test]

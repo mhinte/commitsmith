@@ -14,9 +14,8 @@
 //! Marc's decision (27.11.2026): no keymap profiles — one set that works
 //! everywhere. The four keys above are gone. What replaced them:
 //!
-//! - `Ctrl+Enter` writes the message (it already existed and collides nowhere),
-//! - `Ctrl+U` clears the field (readline's kill-line, passed by every terminal),
-//! - `Ctrl+P` opens the palette, which reaches every action that lost its key.
+//! - `Ctrl+C` writes the message, `Ctrl+D` clears the active field,
+//! - `Ctrl+R` offers suggestions, and `Ctrl+P` opens the command palette.
 
 use crate::application::tabs::Tab;
 
@@ -391,6 +390,16 @@ pub fn help(tab: Tab) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
+/// Bindings shared by every tab, taken from the same table as the tab help.
+pub fn global_help() -> Vec<(&'static str, &'static str)> {
+    BINDINGS
+        .iter()
+        .filter(|binding| binding.tab == Tab::Commit)
+        .filter(|binding| matches!(binding.keys, "Alt+1-3" | "Esc"))
+        .map(|binding| (binding.keys, binding.help))
+        .collect()
+}
+
 /// The entries that fit into `budget` cells.
 ///
 /// A tab's first `essentials` keys and the two globals at the end (`?`, `Alt+1-3`)
@@ -448,7 +457,7 @@ pub fn measure(entries: &[(&str, &str)]) -> usize {
         .sum()
 }
 
-/// Command keys, resolved once./// Command keys, resolved once.
+/// Command keys, resolved once.
 ///
 /// These are the combinations that mean the same thing wherever the keyboard is
 /// (quit, the palette) or the same thing on the composer (write, clear, fold).

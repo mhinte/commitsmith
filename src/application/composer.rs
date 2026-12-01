@@ -13,7 +13,7 @@ impl App {
     ///
     /// `seed_footer` only writes while the footer is empty or still holds an
     /// earlier suggestion, so typed text is never overwritten — this only brings
-    /// the suggestion back after Ctrl+U or after deleting the last character.
+    /// the suggestion back after Ctrl+D or after deleting the last character.
     fn reseed_empty_footer(&mut self) {
         if self.form.commit.footer.trim().is_empty() {
             self.form.footer_seed = None;
@@ -42,7 +42,7 @@ impl App {
         self.note("new commit · everything cleared");
     }
 
-    /// Ctrl+A: load the message of `HEAD`, so Ctrl+D can replace it.
+    /// Ctrl+A: load the message of `HEAD`, so Ctrl+C can replace it.
     ///
     /// The raw message goes through the same parser the check uses, so type,
     /// scope, subject, body and footers come back unchanged — including a
@@ -68,7 +68,7 @@ impl App {
                         .unwrap_or(0),
                 );
                 self.revalidate();
-                self.note("amend: HEAD message loaded · Ctrl+D replaces that commit");
+                self.note("amend: HEAD message loaded · Ctrl+C replaces that commit");
             }
             Ok(None) => self.problem("no commit to amend yet"),
             Err(error) => self.problem(error.to_string()),
@@ -186,7 +186,7 @@ impl App {
         }
     }
 
-    /// Ctrl+U: empty the field under the cursor, and say what happened.
+    /// Ctrl+D: empty the field under the cursor, and say what happened.
     pub(crate) fn clear_field(&mut self) {
         match self.form.clear() {
             Cleared::TypeStays => {

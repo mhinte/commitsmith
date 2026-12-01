@@ -93,18 +93,33 @@ fn deleting_a_branch_takes_a_second_press() {
     let mut app = app_on_the_branch_tab(RecordingGit::new(&["main", "feature"], "main"));
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char('d'));
+    assert!(app.branches.list.confirming.is_none(), "plain d is not advertised");
+    ctrl(&mut app, 'd');
     assert_eq!(
         app.branches.list.confirming.as_deref(),
         Some("feature"),
         "the first press only asks"
     );
-    assert!(app.status.contains("press d again"), "{}", app.status);
+    assert!(app.status.contains("press Ctrl+D again"), "{}", app.status);
     assert_eq!(app.branches.list.len(), 2, "nothing deleted yet");
 
-    press(&mut app, KeyCode::Char('d'));
+    ctrl(&mut app, 'd');
     assert_eq!(app.branches.list.len(), 1, "the second press deletes");
     assert_eq!(app.status, "deleted feature");
     assert!(app.branches.list.confirming.is_none());
+}
+
+#[test]
+fn ctrl_c_and_ctrl_q_do_not_quit_outside_the_composer() {
+    let mut app = app_on_the_branch_tab(RecordingGit::new(&["main"], "main"));
+    ctrl(&mut app, 'c');
+    ctrl(&mut app, 'q');
+    assert!(!app.should_quit);
+
+    app.tab = tabs::Tab::History;
+    ctrl(&mut app, 'c');
+    ctrl(&mut app, 'q');
+    assert!(!app.should_quit);
 }
 
 #[test]
@@ -163,7 +178,7 @@ fn esc_closes_the_diff_before_it_leaves_the_pane() {
 fn esc_cancels_the_deletion_instead_of_quitting() {
     let mut app = app_on_the_branch_tab(RecordingGit::new(&["main", "feature"], "main"));
     press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Char('d'));
+    ctrl(&mut app, 'd');
     press(&mut app, KeyCode::Esc);
     assert!(!app.should_quit, "Esc only cancels the pending deletion");
     assert!(app.branches.list.confirming.is_none());
@@ -177,7 +192,7 @@ fn esc_cancels_the_deletion_instead_of_quitting() {
 fn the_checked_out_branch_cannot_be_deleted() {
     let git = RecordingGit::new(&["main", "feature"], "main");
     let mut app = app_on_the_branch_tab(git);
-    press(&mut app, KeyCode::Char('d'));
+    ctrl(&mut app, 'd');
     assert!(app.status.contains("is checked out"), "{}", app.status);
     assert_eq!(app.branches.list.len(), 2);
 }
