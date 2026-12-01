@@ -378,8 +378,8 @@ impl GitWrite for GitBackend {
             .and_then(|()| std::fs::write(&msg, format!("{}\n", message.trim_end())))
             .map_err(|error| GitError::io("reword templates".to_string(), error))?;
 
-        let sequence_editor = format!("cp {}", todo.display());
-        let message_editor = format!("cp {}", msg.display());
+        let sequence_editor = format!("cp {}", shell_argument(&todo));
+        let message_editor = format!("cp {}", shell_argument(&msg));
         let output = process::run(
             Some(&self.workdir),
             // Uncommitted work is normal while fixing a typo; without --autostash git
@@ -530,6 +530,13 @@ fn shell_command(binary: &str) -> String {
     } else {
         format!("!{path}")
     }
+}
+
+/// Quote a path for the shell Git uses to run editor commands. Forward slashes
+/// keep Windows paths from being consumed as escape sequences by that shell.
+fn shell_argument(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    format!("'{}'", path.replace('\'', "'\\''"))
 }
 
 /// The `[main abc1234] subject` line, reduced to the id.
@@ -820,7 +827,9 @@ mod tests {
             "footers survive: {message}"
         );
         assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "dirty but precious\n",
             "the work in progress survived the rebase"
         );
@@ -1106,6 +1115,14 @@ mod tests {
         assert_eq!(
             shell_command("/usr/local/bin/commitsmith"),
             "!/usr/local/bin/commitsmith"
+        );
+    }
+
+    #[test]
+    fn editor_template_paths_are_shell_quoted() {
+        assert_eq!(
+            shell_argument(Path::new(r"C:\Program Files\it's\todo")),
+            "'C:/Program Files/it'\\''s/todo'"
         );
     }
 
