@@ -4,7 +4,9 @@
 //! fail. The binary knows its own path, so it can do the job itself and it works
 //! the same on Windows, macOS and Linux.
 
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(not(windows))]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// What the operation did, for the message the CLI prints.

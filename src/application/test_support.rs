@@ -336,6 +336,7 @@ pub fn press_mod(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
 }
 
 /// Type a string, one key at a time — the same path a user takes.
+#[allow(dead_code)] // Used by application tests, not the binary's UI test target.
 pub fn type_text(app: &mut App, text: &str) {
     for c in text.chars() {
         press(app, KeyCode::Char(c));
