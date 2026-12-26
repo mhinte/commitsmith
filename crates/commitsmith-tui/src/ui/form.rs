@@ -119,7 +119,7 @@ pub(crate) fn draw_form(
                     Span::styled(if index == 0 { marker } else { "  " }, theme::accent()),
                 ];
                 if index == 0 && app.value(field).is_empty() {
-                    spans.push(Span::styled(format!("  {}", field.hint()), theme::muted()));
+                    spans.push(Span::styled(field.hint(), theme::muted()));
                 } else {
                     spans.push(Span::styled(text.clone(), value_style));
                 }
@@ -247,8 +247,9 @@ fn single_field_text(
         active && app.overlay().is_none(),
         room,
     );
+    // Hints start right behind the marker, like the value and like `reuse`.
     let hint = if value.is_empty() {
-        format!("  {}", field.hint())
+        field.hint().to_string()
     } else {
         String::new()
     };

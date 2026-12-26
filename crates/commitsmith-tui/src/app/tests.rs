@@ -65,7 +65,7 @@ fn tab_walks_every_stop_and_wraps() {
         Focus::Field(Field::Breaking),
         Focus::Reuse,
         Focus::Checks,
-        Focus::Sidebar,
+        Focus::Field(Field::Type),
     ];
     for stop in expected {
         press(&mut app, Code::Tab);
@@ -77,7 +77,7 @@ fn tab_walks_every_stop_and_wraps() {
 fn shift_tab_walks_the_stops_backwards() {
     let mut app = app();
     press(&mut app, Code::BackTab);
-    assert_eq!(app.focus(), Focus::Checks, "the sidebar is the first stop");
+    assert_eq!(app.focus(), Focus::Checks, "the last stop comes first");
     press(&mut app, Code::BackTab);
     assert_eq!(app.focus(), Focus::Reuse);
     press(&mut app, Code::BackTab);
@@ -97,9 +97,13 @@ fn enter_on_history_opens_the_log_and_tab_walks_the_stops() {
     press(&mut app, Code::Tab);
     assert_eq!(app.focus(), Focus::Release);
     press(&mut app, Code::Tab);
-    assert_eq!(app.focus(), Focus::Sidebar);
-    press(&mut app, Code::Tab);
-    assert_eq!(app.focus(), Focus::Log);
+    assert_eq!(app.focus(), Focus::Log, "tab stays inside the section");
+    press(&mut app, Code::BackTab);
+    assert_eq!(app.focus(), Focus::Release);
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Log, "esc steps back inside the section");
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Sidebar, "a second esc is the way out");
 }
 
 #[test]
@@ -186,6 +190,28 @@ fn a_branch_without_a_ticket_leaves_the_footer_empty() {
     let app = app_in_branch("main");
     assert_eq!(app.value(Field::Footer), "");
     assert_eq!(app.value(Field::Type), "feat");
+}
+
+#[test]
+fn the_footer_is_either_the_co_author_or_the_ticket() {
+    let mut config = Config::conventional();
+    config.user = Some("Marc Hinte".to_string());
+    config.prefix = Some("himar".to_string());
+    let repo = || {
+        Some(RepoInfo {
+            root: PathBuf::from("/tmp/example"),
+            branch: "feature/ABC-12".to_string(),
+        })
+    };
+    let with_co_author = App::new(config.clone(), repo(), false);
+    assert_eq!(
+        with_co_author.value(Field::Footer),
+        "Co-authored-by: himar",
+        "no ticket line next to the co-author"
+    );
+    config.co_author = false;
+    let without_co_author = App::new(config, repo(), false);
+    assert_eq!(without_co_author.value(Field::Footer), "Refs ABC-12");
 }
 
 #[test]
@@ -282,7 +308,13 @@ fn arrows_move_between_fields_outside_multiline() {
     press(&mut app, Code::Up);
     assert_eq!(app.focus(), Focus::Field(Field::Type));
     press(&mut app, Code::Up);
-    assert_eq!(app.focus(), Focus::Sidebar, "up from the first field");
+    assert_eq!(
+        app.focus(),
+        Focus::Field(Field::Type),
+        "up in the first field does not walk into the sidebar"
+    );
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Sidebar);
 }
 
 #[test]
@@ -493,20 +525,30 @@ fn enter_on_reuse_lists_the_history_and_fills_the_form() {
 }
 
 #[test]
-fn reusing_a_plain_commit_empties_type_and_keeps_subject() {
+fn reusing_a_plain_commit_keeps_the_first_type_and_the_subject() {
     let mut app = app_with_history(vec![past(None, None, "wip")]);
     walk_to(&mut app, Focus::Reuse);
     press(&mut app, Code::Enter);
     press(&mut app, Code::Enter);
-    assert_eq!(app.value(Field::Type), "");
+    assert_eq!(app.value(Field::Type), "feat", "the first type takes over");
     assert_eq!(app.value(Field::Scope), "");
     assert_eq!(app.value(Field::Subject), "wip");
     assert!(
-        app.issues().iter().any(|issue| issue.field == "type"
+        !app.issues().iter().any(|issue| issue.field == "type"
             && issue.severity == crate::domain::validate::Severity::Error),
-        "the checks ask for a type: {:?}",
+        "no type error any more: {:?}",
         app.issues()
     );
+}
+
+#[test]
+fn reusing_a_commit_with_a_foreign_type_falls_back_to_the_first() {
+    let mut app = app_with_history(vec![past(Some("wip"), None, "scratch")]);
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.value(Field::Type), "feat");
+    assert_eq!(app.value(Field::Subject), "scratch");
 }
 
 #[test]
@@ -525,11 +567,24 @@ fn reuse_reseeds_the_footer_and_clears_breaking() {
 }
 
 #[test]
-fn an_empty_history_opens_no_overlay() {
+fn an_empty_history_says_so_instead_of_freezing() {
     let mut app = app();
     walk_to(&mut app, Focus::Reuse);
     press(&mut app, Code::Enter);
     assert!(app.overlay().is_none());
+    assert_eq!(app.focus(), Focus::Reuse);
+    assert_eq!(
+        app.message(),
+        Some("no git repository to reuse commits from"),
+        "the key answers instead of doing nothing"
+    );
+    // And the row is no dead end: arrows move on.
+    press(&mut app, Code::Up);
+    assert_eq!(app.focus(), Focus::Field(Field::Breaking));
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    assert_eq!(app.focus(), Focus::Checks);
+    press(&mut app, Code::Up);
     assert_eq!(app.focus(), Focus::Reuse);
 }
 
@@ -722,21 +777,27 @@ fn app_in_branches(branches: Vec<BranchInfo>, files: Vec<ChangedFile>) -> App {
 }
 
 #[test]
-fn the_branch_section_has_three_stops_and_a_fourth_with_a_diff() {
+fn the_branch_section_keeps_tab_inside_and_esc_leads_out() {
     let mut app = app_in_branches(vec![local("main", true)], vec![]);
     press(&mut app, Code::Tab);
     assert_eq!(app.focus(), Focus::Files);
     press(&mut app, Code::Tab);
-    assert_eq!(app.focus(), Focus::Sidebar);
+    assert_eq!(
+        app.focus(),
+        Focus::Branches,
+        "the wrap stays in the section"
+    );
     app.set_diff("a.txt", false, "l1\nl2");
     assert_eq!(app.focus(), Focus::Diff);
     press(&mut app, Code::Tab);
-    assert_eq!(app.focus(), Focus::Sidebar);
+    assert_eq!(app.focus(), Focus::Branches);
     press(&mut app, Code::BackTab);
     assert_eq!(app.focus(), Focus::Diff);
     app.close_diff();
     assert_eq!(app.focus(), Focus::Files);
     press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Branches);
+    press(&mut app, Code::Esc);
     assert_eq!(app.focus(), Focus::Sidebar);
 }
 
@@ -926,7 +987,7 @@ fn enter_on_a_remote_branch_checks_out_its_short_name() {
 }
 
 #[test]
-fn space_stages_only_when_there_is_worktree_change() {
+fn space_stages_what_is_unstaged_and_unstages_what_is_staged() {
     let mut app = app_in_branches(
         vec![local("main", true)],
         vec![
@@ -942,7 +1003,53 @@ fn space_stages_only_when_there_is_worktree_change() {
     );
     press(&mut app, Code::Down);
     press(&mut app, Code::Char(' '));
-    assert!(drain(&mut app).is_empty(), "nothing left to stage");
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::Unstage(vec!["staged.txt".to_string()])],
+        "a staged file goes back out of the index"
+    );
+}
+
+#[test]
+fn moving_the_files_selection_reloads_an_open_diff_without_stealing_focus() {
+    let mut app = app_in_branches(
+        vec![local("main", true)],
+        vec![
+            dirty("a.txt", None, Some(FileState::Modified)),
+            dirty("b.txt", None, Some(FileState::Modified)),
+        ],
+    );
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::LoadDiff {
+            path: "a.txt".to_string(),
+            staged: false
+        }]
+    );
+    app.set_diff("a.txt", false, "+a");
+    assert_eq!(app.focus(), Focus::Diff);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Branches);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Files);
+    press(&mut app, Code::Down);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::LoadDiff {
+            path: "b.txt".to_string(),
+            staged: false
+        }],
+        "the diff follows the selection"
+    );
+    app.set_diff("b.txt", false, "+b");
+    assert_eq!(
+        app.focus(),
+        Focus::Files,
+        "reloading a diff keeps the keyboard in the list"
+    );
+    assert_eq!(app.diff().unwrap().path, "b.txt");
 }
 
 #[test]
@@ -1067,6 +1174,39 @@ fn n_opens_the_new_branch_field() {
     let field = app.new_branch().expect("the field is open");
     assert_eq!(field.text, "");
     assert_eq!(field.cursor, 0);
+    assert_eq!(field.prefix(), "feat", "the first conventional type");
+}
+
+#[test]
+fn tab_cycles_the_branch_type_and_enter_slugs_the_description() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.new_branch().unwrap().prefix(), "hotfix");
+    for c in "Fix the Parser Crash".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::CreateBranch(
+            "hotfix/fix-the-parser-crash".to_string()
+        )]
+    );
+}
+
+#[test]
+fn an_empty_description_creates_no_branch_and_says_so() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    press(&mut app, Code::Enter);
+    assert!(drain(&mut app).is_empty(), "nothing to create");
+    assert!(app.new_branch().is_some(), "the popup stays open");
+    assert_eq!(
+        app.message(),
+        Some("write a description for the branch name")
+    );
 }
 
 #[test]

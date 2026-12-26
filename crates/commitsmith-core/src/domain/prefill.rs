@@ -83,21 +83,19 @@ pub fn prefix(branch: &str) -> Option<String> {
     context.kind.map(|kind| format!("{kind}: "))
 }
 
-/// The footer lines a branch implies: the reference and, if asked, the co-author.
+/// The footer lines a branch implies: the co-author when one is asked for,
+/// otherwise the ticket reference — one of the two, never both.
 ///
 /// Shared with the composer, which used to build this string itself.
 pub fn footer_lines(branch: &str, reference_keyword: &str, co_author: Option<&str>) -> Vec<String> {
-    let mut lines = Vec::new();
-    if let Some(ticket) = context(branch).ticket {
-        // The keyword is configured as the bare word (`Refs`); the line keeps the
-        // spelling the composer always produced, because `validate` and the
-        // example footers in the docs expect it.
-        lines.push(format!("{reference_keyword} {ticket}"));
-    }
+    // `co_author` in the config is the choice between the two kinds of footer.
     if let Some(name) = co_author.filter(|name| !name.trim().is_empty()) {
-        lines.push(format!("Co-authored-by: {name}"));
+        return vec![format!("Co-authored-by: {name}")];
     }
-    lines
+    match context(branch).ticket {
+        Some(ticket) => vec![format!("{reference_keyword} {ticket}")],
+        None => Vec::new(),
+    }
 }
 
 /// True when the message file holds nothing of the writer's own: blank lines and
@@ -172,20 +170,23 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_takes_the_ticket_and_the_co_author() {
+    fn the_footer_takes_the_co_author_or_the_ticket() {
+        // `co_author` chooses between the two kinds of footer; never both.
         assert_eq!(
             footer_lines("feat/mmu/TICKET-12/x", "Refs", None),
             vec!["Refs TICKET-12".to_string()]
         );
         assert_eq!(
             footer_lines("feat/mmu/TICKET-12/x", "Closes", Some("Marc H.")),
-            vec![
-                "Closes TICKET-12".to_string(),
-                "Co-authored-by: Marc H.".to_string()
-            ]
+            vec!["Co-authored-by: Marc H.".to_string()]
+        );
+        assert_eq!(
+            footer_lines("feat/mmu/TICKET-12/x", "Closes", Some("Marc H.")).len(),
+            1,
+            "the ticket does not join the co-author line"
         );
         assert!(footer_lines("main", "Refs", None).is_empty());
-        // An empty co-author name is not a line.
+        // An empty co-author name is not a line; the ticket comes back.
         assert_eq!(
             footer_lines("feat/mmu/TICKET-1/x", "Refs", Some("  ")),
             vec!["Refs TICKET-1".to_string()]

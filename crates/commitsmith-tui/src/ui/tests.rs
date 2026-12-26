@@ -129,10 +129,22 @@ fn the_sidebar_sits_on_the_left() {
 
 #[test]
 fn a_tiny_terminal_shows_the_size_message() {
-    let tiny = render(&mut app(), 50, 15);
-    assert!(text(&tiny).contains(TOO_SMALL));
+    // Too small in height alone: the message fits on one line at 36 wide.
+    let short = render(&mut app(), MIN_WIDTH, MIN_HEIGHT - 2);
+    assert!(text(&short).contains(TOO_SMALL));
+    // Very narrow: the message wraps instead of being cut off.
+    let tiny = text(&render(&mut app(), 20, 8));
+    assert!(tiny.contains("terminal too small"), "{tiny}");
     let exact = render(&mut app(), MIN_WIDTH, MIN_HEIGHT);
     assert!(!text(&exact).contains(TOO_SMALL));
+    // 50x15 is no longer "tiny": the sidebar goes, the form stays.
+    let small = text(&render(&mut app(), 50, 15));
+    assert!(!small.contains(TOO_SMALL), "{small}");
+    assert!(small.contains("[ feat ]"), "{small}");
+    assert!(
+        !small.contains("branches"),
+        "the sidebar steps aside: {small}"
+    );
 }
 
 #[test]
@@ -445,11 +457,17 @@ fn the_footer_names_the_keys_of_the_focused_element() {
 
 #[test]
 fn a_picker_over_a_tiny_terminal_does_not_panic() {
-    let mut app = app();
-    open_type_picker(&mut app);
-    let terminal = render(&mut app, 40, 10);
+    let mut tiny_app = app();
+    open_type_picker(&mut tiny_app);
+    let terminal = render(&mut tiny_app, MIN_WIDTH, MIN_HEIGHT - 2);
     let frame = text(&terminal);
-    assert!(frame.contains(TOO_SMALL));
+    assert!(frame.contains(TOO_SMALL), "{frame}");
+    // 40x10 is usable now: the list is drawn instead of a refusal.
+    let mut small = app();
+    open_type_picker(&mut small);
+    let drawn = text(&render(&mut small, 40, 10));
+    assert!(!drawn.contains(TOO_SMALL), "{drawn}");
+    assert!(drawn.contains("feat"), "{drawn}");
 }
 
 /// A commit that fills the form: three body rows, a two-line footer and a
@@ -499,10 +517,13 @@ fn the_focused_row_stays_visible_at_the_smallest_terminal() {
         frame.contains("reuse"),
         "the focused row is drawn:\n{frame}"
     );
-    assert!(frame.contains("pick an earlier commit"), "{frame}");
     assert!(
-        frame.contains("Enter: write"),
-        "the prompt is on screen:\n{frame}"
+        frame.contains("pick an earlier commit"),
+        "the focused row is still there:\n{frame}"
+    );
+    assert!(
+        !frame.contains(TOO_SMALL),
+        "36x10 is the supported minimum:\n{frame}"
     );
 }
 
@@ -620,7 +641,7 @@ fn a_message_appears_in_the_footer() {
 fn a_tiny_terminal_keeps_only_the_size_message() {
     let mut app = branches_app();
     app.set_diff("a.txt", false, "@@ -1 +1 @@\n+new\n");
-    let terminal = render(&mut app, MIN_WIDTH - 10, MIN_HEIGHT - 10);
+    let terminal = render(&mut app, MIN_WIDTH, MIN_HEIGHT - 2);
     let frame = text(&terminal);
     assert!(frame.contains(TOO_SMALL), "{frame}");
     assert!(!frame.contains("diff"), "{frame}");
@@ -651,11 +672,19 @@ fn the_new_branch_box_shows_the_typed_name() {
     let terminal = render(&mut app, 100, 30);
     let frame = text(&terminal);
     assert!(frame.contains("new branch"), "{frame}");
-    assert!(frame.contains("feat/x"), "{frame}");
+    assert!(
+        frame.contains("feat/x"),
+        "the name line carries the type: {frame}"
+    );
+    assert!(
+        frame.contains("[ feat ]"),
+        "the type is on its own line: {frame}"
+    );
     let position = terminal.backend().cursor_position();
+    // Box is 60 wide, so its left edge is at 20; ` name  feat/` is 12 columns.
     assert_eq!(
         position.x,
-        50 - 24 + 1 + 6,
+        20 + 1 + 12 + 6,
         "the cursor sits after the typed name"
     );
     assert!(terminal.backend().cursor_visible());
@@ -687,8 +716,12 @@ fn the_new_branch_box_keeps_a_long_name_inside() {
     }
     let terminal = render(&mut app, 100, 30);
     let position = terminal.backend().cursor_position();
-    let left = (100 - 48) / 2;
-    assert_eq!(position.x, left + 1 + 45, "the cursor stays inside the box");
+    let left = (100 - 60) / 2;
+    assert_eq!(
+        position.x,
+        left + 1 + 12 + 45,
+        "the cursor stays inside the box"
+    );
     assert!(terminal.backend().cursor_visible());
     assert!(
         text(&terminal).contains("xxxxx"),
@@ -814,7 +847,7 @@ fn the_ui_writes_the_pane_heights_into_the_viewport() {
     assert_eq!(view.files, 27);
     assert_eq!(view.log, 0);
     // Below the minimum nothing is drawn, so the heights are cleared.
-    let _ = render(&mut fresh, 40, 10);
+    let _ = render(&mut fresh, 20, 8);
     assert_eq!(
         fresh.viewport(),
         crate::application::window::Viewport::default(),
@@ -847,4 +880,83 @@ fn an_empty_history_says_so() {
     for wanted in ["no commits yet", "nothing selected", "no plan yet"] {
         assert!(frame.contains(wanted), "missing {wanted:?}:\n{frame}");
     }
+}
+
+#[test]
+fn the_footer_carries_the_version() {
+    let footer = footer_row(&render(&mut app_in_repo(), 80, 24));
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    assert!(footer.contains(&version), "footer was {footer:?}");
+    assert!(footer.contains("main"), "footer was {footer:?}");
+}
+
+#[test]
+fn the_hints_line_up_with_the_values_and_with_reuse() {
+    let terminal = render(&mut app(), 80, 24);
+    let hint = find(&terminal, "Enter: pick").expect("the scope hint is drawn");
+    let reuse = find(&terminal, "pick an earlier commit").expect("reuse is drawn");
+    assert_eq!(
+        hint.0, reuse.0,
+        "the hint starts at the same column as the reuse text"
+    );
+}
+
+#[test]
+fn staged_files_are_tinted_green_and_plain_ones_stay_grey() {
+    let mut app = app();
+    app.set_files(vec![
+        ChangedFile::new("staged.txt", Some(FileState::Added), None),
+        ChangedFile::new("plain.txt", None, Some(FileState::Modified)),
+    ]);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Tab);
+    // The selection has the focus style; move it so both rows are unselected.
+    press(&mut app, Code::Down);
+    let terminal = render(&mut app, 100, 30);
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(&terminal, "staged.txt").expect("the staged row is drawn");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::ok().fg.unwrap(),
+        "a staged file is green"
+    );
+    press(&mut app, Code::Up);
+    let terminal = render(&mut app, 100, 30);
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(&terminal, "plain.txt").expect("the plain row is drawn");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::hint().fg.unwrap(),
+        "a plain file stays grey"
+    );
+}
+
+#[test]
+fn a_scrollable_pane_shows_a_scrollbar() {
+    let mut app = app();
+    let files: Vec<ChangedFile> = (1..=25)
+        .map(|index| ChangedFile::new(format!("f{index:02}.txt"), None, Some(FileState::Modified)))
+        .collect();
+    app.set_files(files);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Tab);
+    let frame = text(&render(&mut app, 60, 20));
+    assert!(
+        frame.contains('█'),
+        "the thumb marks the scrollable list:\n{frame}"
+    );
+}
+
+#[test]
+fn a_short_terminal_keeps_the_log_and_drops_the_side_panes() {
+    let commits = vec![log_entry(1, "feat", "add a thing")];
+    let mut app = history_app(commits);
+    let frame = text(&render(&mut app, 60, 10));
+    assert!(frame.contains("log · 1"), "{frame}");
+    assert!(!frame.contains("details"), "no room for details:\n{frame}");
+    assert!(!frame.contains(TOO_SMALL), "{frame}");
+    assert_eq!(app.viewport().details, 0);
+    assert_eq!(app.viewport().release, 0);
 }
