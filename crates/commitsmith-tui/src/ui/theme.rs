@@ -19,6 +19,26 @@ pub const fn ok() -> Style {
     Style::new().fg(Color::Green)
 }
 
+/// The branch the repository is on: green and bold, also without the focus.
+pub fn head() -> Style {
+    Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
+}
+
+/// A remote-tracking branch: blue, so it cannot be taken for a local one.
+pub const fn remote() -> Style {
+    Style::new().fg(Color::Blue)
+}
+
+/// Sidebar entries that are not the current section: cyan, easy to scan.
+pub const fn nav() -> Style {
+    Style::new().fg(Color::Cyan)
+}
+
+/// A key name in the footer.
+pub const fn key() -> Style {
+    Style::new().fg(Color::Cyan)
+}
+
 /// Something needs a look: a warning, a long subject, an unstaged file.
 pub const fn warn() -> Style {
     Style::new().fg(Color::Yellow)

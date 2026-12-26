@@ -50,7 +50,9 @@ impl Field {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Type => "Enter: pick",
-            Self::Scope => "Enter: pick",
+            // No "Enter: pick" here: the picker only exists when the config
+            // names scopes; the footer says so then.
+            Self::Scope => "optional, the part it touches",
             Self::Subject => "imperative, no period",
             Self::Body => "why and what, optional",
             Self::Footer => "Refs ABC-12, optional",

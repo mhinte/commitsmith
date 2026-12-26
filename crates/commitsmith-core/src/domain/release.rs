@@ -220,12 +220,16 @@ pub fn bump_for(commits: &[PastCommit]) -> Bump {
     bump
 }
 
-/// The markdown section for a plan: `## 0.16.0 — 2026-11-26`, then one block per
+/// The markdown section for a plan: `## 0.16.0 - 2026-11-26`, then one block per
 /// type. A line that would appear twice (same type, scope and subject) is listed
 /// once: squashed and cherry-picked commits repeat each other.
+///
+/// The separator is a plain hyphen and not an em dash: the file is written as
+/// UTF-8 without a BOM, and Windows PowerShell 5 reads that as ANSI — the dash
+/// came out as `â€”` when a note was opened there.
 pub fn render_section(plan: &ReleasePlan, date: Option<&str>) -> String {
     let heading = match date {
-        Some(date) => format!("## {} — {date}\n", plan.next),
+        Some(date) => format!("## {} - {date}\n", plan.next),
         None => format!("## {}\n", plan.next),
     };
     let mut out = heading;
@@ -513,7 +517,7 @@ mod tests {
         let plan = ReleasePlan::build(Some("v0.15.0"), vec![commit("fix", None, "a", "")]);
         let text = render_section(&plan, Some("2026-11-26"));
         // A fix on v0.15.0 is a patch; the date rides in the heading.
-        assert!(text.starts_with("## 0.15.1 — 2026-11-26"), "{text}");
+        assert!(text.starts_with("## 0.15.1 - 2026-11-26"), "{text}");
     }
 
     #[test]
