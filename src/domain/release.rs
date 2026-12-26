@@ -89,10 +89,10 @@ pub const GROUPS: [&str; 6] = ["feat", "fix", "perf", "refactor", "docs", "chore
 
 /// Does this commit break something?
 ///
-/// The `!` marker is gone once a message is parsed into kind and scope, so the
-/// footer is what remains — and that is where `BREAKING CHANGE:` belongs anyway.
+/// A `!` in the header and a `BREAKING CHANGE:` footer both count; the footer
+/// is stripped from `body` for display, so the commit carries its own flag.
 pub fn is_breaking(commit: &PastCommit) -> bool {
-    commit.body.to_lowercase().contains("breaking change")
+    commit.breaking || commit.body.to_lowercase().contains("breaking change")
 }
 
 /// The ticket a commit mentions, if any: the first `WORD-123` in subject or body.
@@ -135,7 +135,7 @@ impl ReleasePlan {
         // Merge commits carry no change of their own: what they bring is in the
         // list already, so counting them would only add noise to the notes.
         let commits: Vec<PastCommit> = commits.into_iter().filter(|commit| !commit.merge).collect();
-        let current = last_tag.and_then(SemVer::parse).unwrap_or(SemVer::START);
+        let current = last_tag.and_then(version_of_tag).unwrap_or(SemVer::START);
         let bump = bump_for(&commits);
         // Nothing was ever released: the first version is 0.1.0, whatever the
         // commits are. Bumping on top of a version nobody saw would be fiction.
@@ -172,7 +172,7 @@ impl ReleasePlan {
     /// The highest version among `tags`; non-version tags are ignored.
     pub fn latest_tag(tags: &[String]) -> Option<String> {
         tags.iter()
-            .filter_map(|tag| SemVer::parse(tag).map(|version| (version, tag.clone())))
+            .filter_map(|tag| version_of_tag(tag).map(|version| (version, tag.clone())))
             .max_by_key(|(version, _)| *version)
             .map(|(_, tag)| tag)
     }
@@ -320,9 +320,98 @@ pub fn prepend(existing: &str, version: &SemVer, section: &str) -> String {
     }
 }
 
+/// The version a tag names: `1.2.3`, `v1.2.3`, or a tool-prefixed
+/// `tool-a-v1.2.3` — the part after the last `-` or `/` counts. Anything else
+/// (`nightly`, `v1.2.3-rc1`) names no version and does not count as a release
+/// tag.
+pub fn version_of_tag(tag: &str) -> Option<SemVer> {
+    if let Some(version) = SemVer::parse(tag) {
+        return Some(version);
+    }
+    // A tool prefix ends right before its version: `tool-a-v1.2.3` or
+    // `tool-a/1.2.3`. Cutting at any dash would read `v1.2.3-4.5.6` as 4.5.6.
+    let after_slash = tag.rsplit('/').next().unwrap_or(tag);
+    let version = after_slash
+        .rsplit_once("-v")
+        .map_or(after_slash, |(_, version)| version);
+    SemVer::parse(version)
+}
+
+/// The file name of an exported release note, derived from the window it
+/// covers, e.g. `branch-main` → `RELEASE-NOTES-BRANCH-MAIN.md`,
+/// `last-20-commits` → `RELEASE-NOTES-LAST-20-COMMITS.md`,
+/// `tag-v1.2.0` → `RELEASE-NOTES-TAG-V1-2-0.md`.
+///
+/// The name says which window produced the file: a note named only after a
+/// version cannot be told apart from another window's.
+pub fn note_name(window: &str) -> String {
+    let slug = crate::domain::slug::BranchSlug::from_text(window)
+        .map(|slug| slug.as_str().to_uppercase())
+        .unwrap_or_else(|_| "ALL".to_string());
+    format!("RELEASE-NOTES-{slug}.md")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flagged_breaking_commit_bumps_the_major_version() {
+        let mut past = commit("feat", None, "drop old api", "");
+        past.breaking = true;
+        assert!(is_breaking(&past));
+        assert_eq!(past.header(), "feat!: drop old api");
+        let plan = ReleasePlan::build(Some("v1.0.0"), vec![past]);
+        assert_eq!(plan.next.to_string(), "2.0.0");
+        let section = render_section(&plan, None);
+        assert!(section.contains("## 2.0.0"), "{section}");
+        assert!(section.contains("### Breaking changes"), "{section}");
+    }
+
+    #[test]
+    fn a_version_tag_may_carry_a_tool_prefix() {
+        assert_eq!(
+            version_of_tag("v1.2.3").map(|v| v.to_string()),
+            Some("1.2.3".to_string())
+        );
+        assert_eq!(
+            version_of_tag("1.2.3").map(|v| v.to_string()),
+            Some("1.2.3".to_string())
+        );
+        assert_eq!(
+            version_of_tag("tool-a-v2.0.0").map(|v| v.to_string()),
+            Some("2.0.0".to_string())
+        );
+        assert_eq!(version_of_tag("nightly"), None);
+        assert_eq!(version_of_tag("v1.2.3-rc1"), None);
+        let tags: Vec<String> = ["nightly", "tool-a-v1.2.0", "tool-b-v2.0.0"]
+            .iter()
+            .map(|tag| tag.to_string())
+            .collect();
+        assert_eq!(
+            ReleasePlan::latest_tag(&tags).as_deref(),
+            Some("tool-b-v2.0.0")
+        );
+        let plan = ReleasePlan::build(Some("tool-b-v1.4.0"), vec![commit("feat", None, "x", "")]);
+        assert_eq!(plan.current.to_string(), "1.4.0");
+        assert_eq!(plan.next.to_string(), "1.5.0");
+    }
+
+    #[test]
+    fn the_note_name_names_the_window() {
+        assert_eq!(note_name("branch-main"), "RELEASE-NOTES-BRANCH-MAIN.md");
+        assert_eq!(
+            note_name("last-20-commits"),
+            "RELEASE-NOTES-LAST-20-COMMITS.md"
+        );
+        assert_eq!(note_name("tag-v1.2.0"), "RELEASE-NOTES-TAG-V1-2-0.md");
+        assert_eq!(
+            note_name("no-tag"),
+            "RELEASE-NOTES-NO-TAG.md",
+            "a repository without tags says so instead of pretending"
+        );
+        assert_eq!(note_name("branch-this"), "RELEASE-NOTES-BRANCH-THIS.md");
+    }
 
     fn commit(kind: &str, scope: Option<&str>, summary: &str, body: &str) -> PastCommit {
         PastCommit {
@@ -334,6 +423,7 @@ mod tests {
             body: body.to_string(),
             kind: Some(kind.to_string()),
             scope: scope.map(std::string::ToString::to_string),
+            breaking: false,
             files: Vec::new(),
             merge: false,
         }

@@ -68,6 +68,9 @@ pub struct PastCommit {
     /// Commit type, when the message parses as Conventional Commit.
     pub kind: Option<String>,
     pub scope: Option<String>,
+    /// True when the message says so: a `!` in the header or a
+    /// `BREAKING CHANGE:` footer (which `body` no longer carries).
+    pub breaking: bool,
     /// Files changed, as `M src/app.rs` style lines.
     pub files: Vec<String>,
     /// True for a commit with more than one parent: `git merge`, or the commit
@@ -79,9 +82,10 @@ pub struct PastCommit {
 impl PastCommit {
     /// Conventional, scope, breaking marker and summary, or the raw first line.
     pub fn header(&self) -> String {
+        let bang = if self.breaking { "!" } else { "" };
         match (&self.kind, &self.scope) {
-            (Some(kind), Some(scope)) => format!("{kind}({scope}): {}", self.summary),
-            (Some(kind), None) => format!("{kind}: {}", self.summary),
+            (Some(kind), Some(scope)) => format!("{kind}({scope}){bang}: {}", self.summary),
+            (Some(kind), None) => format!("{kind}{bang}: {}", self.summary),
             _ => self.summary.clone(),
         }
     }

@@ -98,21 +98,104 @@ pub fn recent_commits(root: &Path, limit: usize) -> Vec<PastCommit> {
     if limit == 0 {
         return Vec::new();
     }
-    let count = limit.to_string();
-    let text = process::git(
-        root,
-        &[
-            "log",
-            "--no-color",
-            "--no-show-signature",
-            "--date=short",
-            "-n",
-            count.as_str(),
-            "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%P%x1f%b%x1e",
-        ],
-    )
-    .unwrap_or_default();
+    log(root, &[], Some(limit))
+}
+
+/// One `git log` call; `range` holds the revision arguments (empty = `HEAD`),
+/// `limit` the `-n` cap (`None` reads the whole window).
+fn log(root: &Path, range: &[&str], limit: Option<usize>) -> Vec<PastCommit> {
+    let count = limit.map(|limit| limit.to_string());
+    let mut args: Vec<&str> = vec!["log", "--no-color", "--no-show-signature", "--date=short"];
+    if let Some(count) = &count {
+        args.push("-n");
+        args.push(count.as_str());
+    }
+    args.push("--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%P%x1f%b%x1e");
+    args.extend_from_slice(range);
+    let text = process::git(root, &args).unwrap_or_default();
     parse_log(&text)
+}
+
+/// Every tag, sorted by name — the semver order is `ReleasePlan::latest_tag`'s
+/// job, not git's.
+pub fn tags(root: &Path) -> Vec<String> {
+    let text = process::git(root, &["tag", "--list"]).unwrap_or_default();
+    let mut tags: Vec<String> = text
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|tag| !tag.is_empty())
+        .collect();
+    tags.sort();
+    tags
+}
+
+/// Version tags that are ancestors of `HEAD`, optionally limited to one tag
+/// family: only what follows `prefix` has to parse as `v?MAJOR.MINOR.PATCH`,
+/// so `tool-a-v1.2.0` counts with `prefix = "tool-a-"` and `v1.2.0` with an
+/// empty prefix. Tags on other branches and non-version tags (like `nightly`)
+/// never count.
+pub fn version_tags(root: &Path, prefix: &str) -> Vec<String> {
+    let text = process::git(root, &["tag", "--merged", "HEAD", "--list"]).unwrap_or_default();
+    text.lines()
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .filter_map(|tag| tag.strip_prefix(prefix))
+        .filter(|rest| crate::domain::release::version_of_tag(rest).is_some())
+        .map(|rest| format!("{prefix}{rest}"))
+        .collect()
+}
+
+/// Commits from `HEAD` back to (not including) `since`, when `since` names a
+/// commit; an unknown tag or none reads the whole window instead of nothing.
+pub fn commits_since(root: &Path, since: Option<&str>, limit: Option<usize>) -> Vec<PastCommit> {
+    let resolved = since.is_some_and(|tag| {
+        process::succeeds(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{tag}^{{commit}}"),
+            ],
+        )
+    });
+    match since {
+        Some(tag) if resolved => {
+            let range = format!("{tag}..HEAD");
+            log(root, &[range.as_str()], limit)
+        }
+        _ => log(root, &[], limit),
+    }
+}
+
+/// Only this branch's own work: everything after the merge base with `base`,
+/// handed to the walk as a hidden tip so a deep base still fits the window.
+pub fn commits_not_on(root: &Path, base: &str, limit: Option<usize>) -> Vec<PastCommit> {
+    let Ok(merge_base) = process::git(root, &["merge-base", base, "HEAD"]) else {
+        return Vec::new();
+    };
+    let sha = merge_base.trim();
+    if sha.is_empty() {
+        return Vec::new();
+    }
+    let hidden = format!("^{sha}");
+    log(root, &["HEAD", hidden.as_str()], limit)
+}
+
+/// True when `base` names a ref whose merge base with `HEAD` is an ancestor
+/// behind `HEAD` — the condition for `Branch` to have work of its own. A base
+/// that is `HEAD` (also a remote-qualified one like `origin/main` while on
+/// `main`) or that does not exist yields false, so a wrong config cannot turn
+/// the window into an empty one.
+pub fn branch_window_exists(root: &Path, base: &str) -> bool {
+    let (Ok(merge_base), Ok(head)) = (
+        process::git(root, &["merge-base", base, "HEAD"]),
+        process::git(root, &["rev-parse", "HEAD"]),
+    ) else {
+        return false;
+    };
+    let merge_base = merge_base.trim();
+    !merge_base.is_empty() && merge_base != head.trim()
 }
 
 /// Splits what `git log` printed into the commits the reuse list shows.
@@ -130,7 +213,19 @@ pub fn parse_log(text: &str) -> Vec<PastCommit> {
         let (id, short, author, date, raw, parents, body) = (
             fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6],
         );
-        let parsed = commit::parse(raw);
+        // The whole message goes to the parser: the leading line alone cannot
+        // tell a `BREAKING CHANGE:` footer, and the footer is stripped from the
+        // body right after.
+        let full = if body.trim().is_empty() {
+            raw.to_string()
+        } else {
+            format!("{raw}\n\n{body}")
+        };
+        let parsed = commit::parse(&full);
+        let bang = raw
+            .split_once(':')
+            .is_some_and(|(prefix, _)| prefix.contains('!'));
+        let breaking = bang || parsed.commit.is_breaking();
         let (kind, scope, summary) = if parsed.header_ok && !parsed.commit.kind.is_empty() {
             let scope = parsed.commit.scope.trim().to_string();
             (
@@ -150,6 +245,7 @@ pub fn parse_log(text: &str) -> Vec<PastCommit> {
             body: clean_body(body),
             kind,
             scope,
+            breaking,
             files: Vec::new(),
             merge: parents.split_whitespace().count() > 1,
         });
@@ -178,7 +274,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        branches, changes, checkout, create_branch, diff_for, open, recent_commits, stage, unstage,
+        branch_window_exists, branches, changes, checkout, commits_not_on, commits_since,
+        create_branch, diff_for, open, recent_commits, stage, tags, unstage, version_tags,
     };
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::git;
@@ -303,6 +400,132 @@ mod tests {
                 .all(|c| c.short_id.len() == 7 && c.id.starts_with(&c.short_id))
         );
         assert!(recent_commits(&dir, 2).len() == 2, "the limit is honoured");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tags_lists_them_sorted() {
+        let dir = repository("tags");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["tag", "v0.2.0"]).unwrap();
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        assert_eq!(tags(&dir), ["v0.1.0", "v0.2.0"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn version_tags_only_count_what_merged_into_head() {
+        let dir = repository("version-tags");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        git(&dir, &["tag", "nightly"]).unwrap();
+        git(&dir, &["tag", "tool-a-v2.0.0"]).unwrap();
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_named(&dir, "b.txt", "feat: side", "");
+        git(&dir, &["tag", "v0.2.0"]).unwrap();
+        git(&dir, &["tag", "tool-b-v3.0.0"]).unwrap();
+        // On the side branch all four count…
+        let mut on_side = version_tags(&dir, "");
+        on_side.sort();
+        assert_eq!(
+            on_side,
+            ["tool-a-v2.0.0", "tool-b-v3.0.0", "v0.1.0", "v0.2.0"],
+            "nightly names no version"
+        );
+        // …the prefix picks one family…
+        assert_eq!(version_tags(&dir, "tool-a-"), ["tool-a-v2.0.0"]);
+        // …and main does not see the side branch's tags.
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        let mut on_main = version_tags(&dir, "");
+        on_main.sort();
+        assert_eq!(on_main, ["tool-a-v2.0.0", "v0.1.0"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commits_since_a_tag_stops_before_it() {
+        let dir = repository("since");
+        commit_named(&dir, "a.txt", "feat: one", "");
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        commit_named(&dir, "b.txt", "feat: two", "");
+        let commits = commits_since(&dir, Some("v0.1.0"), Some(10));
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].summary, "two");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commits_since_an_unknown_tag_reads_the_window() {
+        let dir = repository("since-unknown");
+        commit_named(&dir, "a.txt", "feat: one", "");
+        commit_named(&dir, "b.txt", "feat: two", "");
+        assert_eq!(commits_since(&dir, Some("v9.9.9"), Some(10)).len(), 2);
+        assert_eq!(commits_since(&dir, None, Some(1)).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commits_not_on_a_branch_lists_only_its_own_work() {
+        let dir = repository("not-on");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_named(&dir, "b.txt", "feat: side one", "");
+        commit_named(&dir, "c.txt", "feat: side two", "");
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_named(&dir, "d.txt", "feat: main one", "");
+        git(&dir, &["checkout", "-q", "side"]).unwrap();
+        let commits = commits_not_on(&dir, "main", Some(10));
+        let summaries: Vec<&str> = commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(summaries, ["side two", "side one"]);
+        assert!(commits_not_on(&dir, "nope", Some(10)).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_log_keeps_the_breaking_flag_from_bang_and_footer() {
+        let dir = repository("breaking");
+        commit_named(
+            &dir,
+            "a.txt",
+            "feat!: drop old api",
+            "BREAKING CHANGE: the api is gone",
+        );
+        commit_named(&dir, "b.txt", "feat!: bang only", "");
+        commit_named(&dir, "c.txt", "feat: plain", "");
+        let commits = recent_commits(&dir, 10);
+        let footer = commits
+            .iter()
+            .find(|c| c.summary == "drop old api")
+            .unwrap();
+        assert!(footer.breaking, "{footer:?}");
+        assert_eq!(footer.kind.as_deref(), Some("feat"));
+        assert!(
+            !footer.body.to_lowercase().contains("breaking change"),
+            "the footer stays out of the displayed body: {:?}",
+            footer.body
+        );
+        assert_eq!(footer.header(), "feat!: drop old api");
+        let bang = commits.iter().find(|c| c.summary == "bang only").unwrap();
+        assert!(bang.breaking, "a bare `!` marks it too");
+        let plain = commits.iter().find(|c| c.summary == "plain").unwrap();
+        assert!(!plain.breaking);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn branch_window_exists_needs_a_base_behind_head() {
+        let dir = repository("branch-window");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+        assert!(!branch_window_exists(&dir, "main"), "HEAD is the base");
+        assert!(
+            !branch_window_exists(&dir, "origin/main"),
+            "the same commit under a remote name is no window either"
+        );
+        assert!(!branch_window_exists(&dir, "nope"));
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_named(&dir, "b.txt", "feat: side", "");
+        assert!(branch_window_exists(&dir, "main"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

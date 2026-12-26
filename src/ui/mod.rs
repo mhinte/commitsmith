@@ -22,6 +22,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
+use crate::application::window;
 use crate::application::workspace::DiffPane;
 use crate::application::{App, Effect, Field, Focus, Section};
 use crate::domain::text;
@@ -41,10 +42,14 @@ const MARKER: &str = "▸ ";
 /// What the skeleton shows inside a panel that has no content yet.
 const EMPTY: &str = "nothing here yet";
 
-/// Draws the whole frame.
-pub fn draw(frame: &mut Frame, app: &App) {
+/// Draws the whole frame. `app` is mutable because the ui writes the pane
+/// heights into it — the scroll keys need to know how big the window is.
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        // Nothing is drawn, so no pane has a height: clear what the last frame
+        // left, or the keys would clamp against a window that is not there.
+        *app.viewport_mut() = window::Viewport::default();
         frame.render_widget(Paragraph::new(Line::from(TOO_SMALL)).centered(), area);
         return;
     }
@@ -59,7 +64,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             None
         }
         Section::History => {
-            draw_content(frame, app, content);
+            draw_history(frame, app, content);
             None
         }
     };
@@ -75,51 +80,62 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
 /// The branches section: the branch list on the left; the files, and the diff
 /// underneath them once one is open, on the right.
-fn draw_branches(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(38), Constraint::Min(0)]).areas(area);
+    let (files_area, diff_area) = match app.diff() {
+        Some(_) => {
+            let [up, down] =
+                Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+                    .areas(right);
+            (up, Some(down))
+        }
+        None => (right, None),
+    };
+    {
+        let viewport = app.viewport_mut();
+        viewport.branches = left.height.saturating_sub(2) as usize;
+        viewport.files = files_area.height.saturating_sub(2) as usize;
+        viewport.diff = diff_area.map_or(0, |area| area.height.saturating_sub(2) as usize);
+    }
+    let rows = app.branch_rows();
+    let selected = app.branches().selected;
+    let offset = window::follow(app.branches().offset, selected, app.viewport().branches);
     draw_list(
         frame,
         left,
         "branches",
-        &app.branch_rows(),
-        app.branches().selected,
+        &rows,
+        offset,
+        selected,
         app.focus() == Focus::Branches,
     );
     let files_title = format!("files · {} staged", app.staging().staged_count());
-    match app.diff() {
-        Some(diff) => {
-            let [up, down] =
-                Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .areas(right);
-            draw_list(
-                frame,
-                up,
-                &files_title,
-                &app.file_rows(),
-                app.staging().selected,
-                app.focus() == Focus::Files,
-            );
-            draw_diff(frame, app, down, diff);
-        }
-        None => draw_list(
-            frame,
-            right,
-            &files_title,
-            &app.file_rows(),
-            app.staging().selected,
-            app.focus() == Focus::Files,
-        ),
+    let rows = app.file_rows();
+    let selected = app.staging().selected;
+    let offset = window::follow(app.staging().offset, selected, app.viewport().files);
+    draw_list(
+        frame,
+        files_area,
+        &files_title,
+        &rows,
+        offset,
+        selected,
+        app.focus() == Focus::Files,
+    );
+    if let (Some(diff_area), Some(diff)) = (diff_area, app.diff()) {
+        draw_diff(frame, app, diff_area, diff);
     }
 }
 
-/// One list panel; the window follows the selection so the marked row stays in
-/// view, and the marked row is only lit when its panel has the keyboard.
+/// One list panel: the rows of `window::window(total, offset, visible)`; the
+/// marked row is only lit when its panel has the keyboard.
 fn draw_list(
     frame: &mut Frame,
     area: Rect,
     title: &str,
     rows: &[String],
+    offset: usize,
     selected: usize,
     focused: bool,
 ) {
@@ -132,14 +148,14 @@ fn draw_list(
         return;
     }
     let visible = area.height.saturating_sub(2) as usize;
-    let offset = selected.saturating_sub(visible.saturating_sub(1));
-    let lines: Vec<Line> = rows
+    let shown = window::window(rows.len(), offset, visible);
+    let text_width = area.width.saturating_sub(4) as usize;
+    let lines: Vec<Line> = rows[shown.clone()]
         .iter()
-        .skip(offset)
-        .take(visible)
         .enumerate()
         .map(|(index, row)| {
-            if offset + index == selected {
+            let row = text::fit(row, text_width);
+            if shown.start + index == selected {
                 let style = if focused {
                     theme::focused_row()
                 } else {
@@ -170,11 +186,9 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect, diff: &DiffPane) {
         return;
     }
     let visible = area.height.saturating_sub(2) as usize;
-    let lines: Vec<Line> = diff
-        .lines
+    let shown = window::window(diff.lines.len(), diff.offset, visible);
+    let lines: Vec<Line> = diff.lines[shown]
         .iter()
-        .skip(diff.offset)
-        .take(visible)
         .map(|line| {
             let style = if line.starts_with('+') {
                 theme::ok()
@@ -189,6 +203,125 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect, diff: &DiffPane) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The history section: the log on the left; the selected commit's details and
+/// the release text on the right.
+fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(44), Constraint::Min(0)]).areas(area);
+    let [top, bottom] =
+        Layout::vertical([Constraint::Percentage(42), Constraint::Min(0)]).areas(right);
+    {
+        let viewport = app.viewport_mut();
+        viewport.log = left.height.saturating_sub(2) as usize;
+        viewport.details = top.height.saturating_sub(2) as usize;
+        viewport.release = bottom.height.saturating_sub(2) as usize;
+    }
+    let title = format!("log · {}", app.history().len());
+    let rows = app.log_rows();
+    let selected = app.history_view().selected;
+    if rows.is_empty() {
+        let block = panel(&title, app.focus() == Focus::Log);
+        frame.render_widget(
+            Paragraph::new(Line::styled("no commits yet", theme::muted())).block(block),
+            left,
+        );
+    } else {
+        let offset = window::follow(app.history_view().log_offset, selected, app.viewport().log);
+        draw_list(
+            frame,
+            left,
+            &title,
+            rows,
+            offset,
+            selected,
+            app.focus() == Focus::Log,
+        );
+    }
+    draw_details(frame, app, top);
+    draw_release(frame, app, bottom);
+}
+
+/// The selected commit: header, body, author and what the rules say about it.
+fn draw_details(frame: &mut Frame, app: &App, area: Rect) {
+    let lines = app.detail_lines();
+    let focused = app.focus() == Focus::Details;
+    if lines.is_empty() {
+        let block = panel("details", focused);
+        frame.render_widget(
+            Paragraph::new(Line::styled("nothing selected", theme::muted())).block(block),
+            area,
+        );
+        return;
+    }
+    let selected_commit = app.history_view().selected_commit(app.history());
+    let findings = match selected_commit {
+        Some(commit) if !commit.merge => Some(
+            app.log_issues(commit)
+                .into_iter()
+                .filter(|issue| issue.severity != Severity::Info)
+                .count(),
+        ),
+        _ => None,
+    };
+    let selected_merge = selected_commit.is_some_and(|commit| commit.merge);
+    let title = match (findings, selected_merge) {
+        (_, true) => "details · merge".to_string(),
+        (Some(count), false) if count > 0 => {
+            format!("details · {}", text::plural(count, "issue"))
+        }
+        _ => "details".to_string(),
+    };
+    let block = panel(&title, focused);
+    let visible = area.height.saturating_sub(2) as usize;
+    let shown = window::window(lines.len(), app.history_view().details, visible);
+    let rendered: Vec<Line> = lines[shown]
+        .iter()
+        .map(|line| {
+            let style = if line.starts_with('✗') {
+                theme::bad()
+            } else if line.starts_with('▲') {
+                theme::warn()
+            } else if line.starts_with('✓') {
+                theme::ok()
+            } else {
+                theme::hint()
+            };
+            Line::from(Span::styled(line.clone(), style))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(rendered).block(block), area);
+}
+
+/// The release text: the headline first, then the section the plan would write.
+fn draw_release(frame: &mut Frame, app: &App, area: Rect) {
+    let block = panel("release", app.focus() == Focus::Release);
+    let lines = app.release_lines();
+    if lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::styled("no plan yet", theme::muted())).block(block),
+            area,
+        );
+        return;
+    }
+    let visible = area.height.saturating_sub(2) as usize;
+    let shown = window::window(lines.len(), app.history_view().scroll, visible);
+    let rendered: Vec<Line> = lines[shown.clone()]
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let style = if shown.start + index == 0 {
+                theme::accent()
+            } else if line.starts_with('#') {
+                theme::bright()
+            } else {
+                theme::hint()
+            };
+            Line::from(Span::styled(line.clone(), style))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(rendered).block(block), area);
 }
 
 /// The new-branch line, centred; returns where the cursor sits in the typed
@@ -224,11 +357,13 @@ fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
 }
 
 /// The modal list, centred over whatever the section shows; the window follows
-/// the selection so the marked row stays visible.
-fn draw_overlay(frame: &mut Frame, app: &App) {
+/// the selection like every other list.
+fn draw_overlay(frame: &mut Frame, app: &mut App) {
     let Some(overlay) = app.overlay() else {
         return;
     };
+    let title = overlay.title();
+    let selected = overlay.selected();
     let rows = app.overlay_rows();
     let area = frame.area();
     let width = area.width.saturating_sub(8).min(56);
@@ -243,18 +378,17 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme::focused_panel())
-        .title(format!(" {} ", overlay.title()))
+        .title(format!(" {title} "))
         .title_style(theme::focused_label());
     let visible = height.saturating_sub(2) as usize;
-    let selected = overlay.selected();
-    let offset = selected.saturating_sub(visible.saturating_sub(1));
-    let lines: Vec<Line> = rows
+    app.viewport_mut().overlay = visible;
+    let offset = window::follow(app.overlay_offset(), selected, visible);
+    let shown = window::window(rows.len(), offset, visible);
+    let lines: Vec<Line> = rows[shown.clone()]
         .iter()
-        .skip(offset)
-        .take(visible)
         .enumerate()
         .map(|(index, row)| {
-            if offset + index == selected {
+            if shown.start + index == selected {
                 Line::from(Span::styled(format!("▸ {row}"), theme::focused_row()))
             } else {
                 Line::from(Span::styled(format!("  {row}"), theme::hint()))
@@ -323,17 +457,6 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
         }
     }
     frame.render_widget(Paragraph::new(lines).block(block), area);
-}
-
-/// The selected section's panel; the skeleton has nothing to put inside yet.
-fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
-    let block = panel(app.section().label(), app.focus() != Focus::Sidebar);
-    frame.render_widget(
-        Paragraph::new(Line::styled(EMPTY, theme::muted()))
-            .centered()
-            .block(block),
-        area,
-    );
 }
 
 /// The composer: the form on top, the preview and the checks underneath.

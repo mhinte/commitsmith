@@ -85,15 +85,21 @@ fn shift_tab_walks_the_stops_backwards() {
 }
 
 #[test]
-fn the_history_section_keeps_the_sidebar_as_its_only_stop() {
+fn enter_on_history_opens_the_log_and_tab_walks_the_stops() {
     let mut app = app();
     press(&mut app, Code::Down);
     press(&mut app, Code::Down);
     assert_eq!(app.section(), Section::History);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Log);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Details);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Release);
     press(&mut app, Code::Tab);
     assert_eq!(app.focus(), Focus::Sidebar);
-    press(&mut app, Code::Enter);
-    assert_eq!(app.focus(), Focus::Sidebar);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Log);
 }
 
 #[test]
@@ -1009,6 +1015,7 @@ fn v_opens_the_diff_for_the_selected_file() {
 fn the_diff_scrolls_and_clamps() {
     let mut app = app_in_branches(vec![local("main", true)], vec![moved()]);
     app.set_diff("a.txt", false, "l1\nl2\nl3");
+    app.viewport_mut().diff = 1;
     assert_eq!(app.diff().unwrap().offset, 0);
     press(&mut app, Code::Down);
     press(&mut app, Code::Down);
@@ -1122,4 +1129,460 @@ fn esc_closes_the_field_and_keeps_the_focus() {
     assert!(app.new_branch().is_none());
     assert_eq!(app.focus(), Focus::Branches);
     assert!(!app.should_quit());
+}
+
+// --- slice 4: history, release -------------------------------------------------------
+
+use crate::application::history::Basis;
+use crate::domain::history::PastCommit;
+use crate::domain::release::ReleasePlan;
+use crate::domain::validate::Severity;
+
+fn log_entry(
+    n: u32,
+    summary: &str,
+    kind: Option<&str>,
+    merge: bool,
+) -> crate::domain::history::PastCommit {
+    let id = format!("{n:07x}deadbeef");
+    crate::domain::history::PastCommit {
+        short_id: id[..7].to_string(),
+        id,
+        author: "Marc".to_string(),
+        date: "2026-12-26".to_string(),
+        summary: summary.to_string(),
+        body: String::new(),
+        kind: kind.map(str::to_string),
+        scope: None,
+        breaking: false,
+        files: Vec::new(),
+        merge,
+    }
+}
+
+fn app_in_history(commits: Vec<PastCommit>) -> App {
+    let mut app = app();
+    app.set_history(commits);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    drain(&mut app);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Log);
+    app
+}
+
+#[test]
+fn the_history_section_asks_for_a_plan_for_its_basis() {
+    let mut plain = app();
+    press(&mut plain, Code::Down);
+    press(&mut plain, Code::Down);
+    let effects = drain(&mut plain);
+    assert_eq!(
+        effects.last(),
+        Some(&Effect::Plan {
+            basis: Basis::Auto,
+            base: None,
+            tag_prefix: String::new(),
+            note: false
+        })
+    );
+    let mut with_main = app();
+    with_main.set_branches(BranchOverview {
+        branches: vec![local("main", true)],
+        sync: vec![],
+    });
+    press(&mut with_main, Code::Down);
+    press(&mut with_main, Code::Down);
+    let effects = drain(&mut with_main);
+    assert_eq!(
+        effects.last(),
+        Some(&Effect::Plan {
+            basis: Basis::Auto,
+            base: Some("main".to_string()),
+            tag_prefix: String::new(),
+            note: false
+        })
+    );
+}
+
+#[test]
+fn log_rows_mark_and_name_each_commit() {
+    let app = app_in_history(vec![
+        log_entry(1, "add a thing", Some("feat"), false),
+        log_entry(2, "x", Some("wip"), false),
+        log_entry(3, "Merge branch 'side'", None, true),
+    ]);
+    let rows = app.log_rows();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].starts_with("✓ 0000001 feat"), "{rows:?}");
+    let kind: String = rows[0].chars().skip(10).take(9).collect();
+    assert_eq!(kind, "feat     ", "the kind column is padded");
+    assert!(
+        rows[1].contains("wip") && rows[1].ends_with(" x"),
+        "{rows:?}"
+    );
+    assert!(rows[2].contains(" merge "), "{rows:?}");
+}
+
+#[test]
+fn log_rows_are_built_once_and_reused() {
+    let app = app_in_history(vec![
+        log_entry(1, "add a thing", Some("feat"), false),
+        log_entry(2, "repair it", Some("fix"), false),
+    ]);
+    assert!(
+        std::ptr::eq(app.log_rows(), app.log_rows()),
+        "the rows are a cached slice, not rebuilt per call"
+    );
+    assert_eq!(app.log_rows().len(), app.history().len());
+}
+
+#[test]
+fn e_is_inert_outside_the_log() {
+    let mut app = app_in_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Details);
+    press(&mut app, Code::Char('e'));
+    assert!(drain(&mut app).is_empty(), "e does nothing in details");
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Release);
+    press(&mut app, Code::Char('e'));
+    assert!(drain(&mut app).is_empty(), "e does nothing in release");
+    press(&mut app, Code::Esc);
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    press(&mut app, Code::Char('e'));
+    assert!(drain(&mut app).is_empty(), "e does nothing in the sidebar");
+}
+
+#[test]
+fn a_merge_commit_is_never_red() {
+    let app = app_in_history(vec![log_entry(1, "Merge branch 'side'", None, true)]);
+    let commit = &app.history()[0];
+    assert_eq!(app.log_mark(commit), Severity::Info);
+    assert!(app.log_issues(commit).is_empty());
+    assert!(app.log_rows()[0].starts_with('✓'));
+    // A plain non-conventional commit, by contrast, is marked.
+    let app = app_in_history(vec![log_entry(2, "add the thing.", None, false)]);
+    assert_ne!(app.log_mark(&app.history()[0]), Severity::Info);
+}
+
+#[test]
+fn detail_lines_show_header_body_author_and_findings() {
+    let mut commit = log_entry(1, "add a thing", Some("feat"), false);
+    commit.body = "walk once instead of twice".to_string();
+    let app = app_in_history(vec![commit]);
+    let lines = app.detail_lines();
+    assert_eq!(lines[0], "feat: add a thing");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "walk once instead of twice"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line == "Marc · 2026-12-26"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.starts_with("✓ would pass")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_bad_commit_names_the_finding_in_the_details() {
+    let long = "x".repeat(80);
+    let commit = log_entry(1, &long, Some("feat"), false);
+    let app = app_in_history(vec![commit]);
+    let lines = app.detail_lines();
+    assert!(lines.iter().any(|line| line.starts_with('✗')), "{lines:?}");
+}
+
+#[test]
+fn release_lines_start_with_the_headline() {
+    let mut app = app_in_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    let plan = ReleasePlan::build(None, vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    let headline = plan.headline();
+    app.set_plan(plan, None, true);
+    assert_eq!(app.message(), Some(headline.as_str()));
+    let lines = app.release_lines();
+    assert_eq!(lines[0], headline);
+    assert!(
+        lines.iter().any(|line| line == "- add a thing"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn b_cycles_the_basis_and_asks_for_a_new_plan() {
+    let mut app = app_in_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    press(&mut app, Code::Char('b'));
+    assert_eq!(app.history_view().basis, Basis::Tag);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::Plan {
+            basis: Basis::Tag,
+            base: None,
+            tag_prefix: String::new(),
+            note: true
+        }]
+    );
+    press(&mut app, Code::Char('b'));
+    assert_eq!(app.history_view().basis, Basis::Branch);
+    press(&mut app, Code::Char('b'));
+    assert_eq!(app.history_view().basis, Basis::Recent(20));
+    press(&mut app, Code::Char('b'));
+    assert_eq!(app.history_view().basis, Basis::Recent(50));
+    press(&mut app, Code::Char('b'));
+    assert_eq!(app.history_view().basis, Basis::Tag);
+}
+
+#[test]
+fn e_exports_the_named_window() {
+    let mut app = app();
+    app.set_branches(BranchOverview {
+        branches: vec![local("main", true)],
+        sync: vec![],
+    });
+    app.set_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    app.set_plan(
+        ReleasePlan::build(
+            Some("v0.1.0"),
+            vec![log_entry(1, "add a thing", Some("feat"), false)],
+        ),
+        Some(Basis::Branch),
+        false,
+    );
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    drain(&mut app);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Char('e'));
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::Export {
+            name: "RELEASE-NOTES-BRANCH-MAIN.md".to_string()
+        }]
+    );
+}
+
+#[test]
+fn e_without_a_plan_leaves_a_message() {
+    let mut app = app_in_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    press(&mut app, Code::Char('e'));
+    assert!(drain(&mut app).is_empty());
+    assert_eq!(app.message(), Some("nothing to export yet"));
+}
+
+#[test]
+fn the_release_pane_scrolls_and_clamps() {
+    let commits: Vec<PastCommit> = (1..=4)
+        .map(|n| log_entry(n, &format!("change {n}"), Some("feat"), false))
+        .collect();
+    let mut app = app_in_history(commits.clone());
+    app.set_plan(ReleasePlan::build(None, commits), None, false);
+    app.viewport_mut().release = 5;
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Release);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    assert_eq!(app.history_view().scroll, 2);
+    press(&mut app, Code::PageDown);
+    let max = app.release_lines().len() - 5;
+    assert_eq!(
+        app.history_view().scroll,
+        max,
+        "clamped so the last page is full"
+    );
+    for _ in 0..20 {
+        press(&mut app, Code::Up);
+    }
+    assert_eq!(app.history_view().scroll, 0);
+}
+
+#[test]
+fn esc_walks_release_log_sidebar_quit() {
+    let mut app = app_in_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Details);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Release);
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Log);
+    assert!(!app.should_quit());
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    press(&mut app, Code::Esc);
+    assert!(app.should_quit());
+}
+
+#[test]
+fn home_and_end_jump_in_the_log() {
+    let mut app = app_in_history(vec![
+        log_entry(1, "one", Some("feat"), false),
+        log_entry(2, "two", Some("feat"), false),
+        log_entry(3, "three", Some("feat"), false),
+    ]);
+    press(&mut app, Code::End);
+    assert_eq!(app.history_view().selected, 2);
+    press(&mut app, Code::Home);
+    assert_eq!(app.history_view().selected, 0);
+    press(&mut app, Code::Up);
+    assert_eq!(app.history_view().selected, 0, "clamped at the top");
+    press(&mut app, Code::PageDown);
+    assert_eq!(app.history_view().selected, 2, "clamped at the bottom");
+}
+
+#[test]
+fn a_new_plan_resets_the_scroll() {
+    let commits: Vec<PastCommit> = (1..=4)
+        .map(|n| log_entry(n, &format!("change {n}"), Some("feat"), false))
+        .collect();
+    let mut app = app_in_history(commits.clone());
+    app.set_plan(ReleasePlan::build(None, commits.clone()), None, false);
+    app.viewport_mut().release = 4;
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Release);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    assert_eq!(app.history_view().scroll, 2);
+    app.set_plan(ReleasePlan::build(None, commits), None, true);
+    assert_eq!(app.history_view().scroll, 0);
+}
+
+#[test]
+fn the_footer_names_the_history_keys() {
+    let mut app = app_in_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    let hints = app.key_hints();
+    assert!(hints.contains(&("b", "basis")));
+    assert!(hints.contains(&("e", "export")));
+    press(&mut app, Code::Tab);
+    assert!(app.key_hints().contains(&("↑↓", "scroll")));
+}
+
+// --- the one scroll contract ---------------------------------------------------------
+
+fn many_files(count: u32) -> Vec<ChangedFile> {
+    (1..=count)
+        .map(|n| dirty(&format!("f{n}.txt"), None, Some(FileState::Modified)))
+        .collect()
+}
+
+#[test]
+fn a_list_window_moves_only_when_the_selection_leaves_it() {
+    let mut app = app_in_branches(vec![local("main", true)], many_files(10));
+    app.viewport_mut().files = 3;
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Files);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    assert_eq!(app.staging().offset, 0, "still inside the window");
+    press(&mut app, Code::Down);
+    assert_eq!(
+        app.staging().offset,
+        1,
+        "one past the bottom scrolls one line"
+    );
+    press(&mut app, Code::Up);
+    assert_eq!(app.staging().offset, 1, "back inside: the view stays");
+    press(&mut app, Code::Up);
+    press(&mut app, Code::Up);
+    assert_eq!(
+        app.staging().offset,
+        0,
+        "above the top it scrolls to the selection"
+    );
+}
+
+#[test]
+fn home_and_end_work_in_the_files_list() {
+    let mut app = app_in_branches(vec![local("main", true)], many_files(10));
+    app.viewport_mut().files = 3;
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::End);
+    assert_eq!(app.staging().selected, 9);
+    assert_eq!(app.staging().offset, 7, "the last page is full");
+    press(&mut app, Code::Home);
+    assert_eq!(app.staging().selected, 0);
+    assert_eq!(app.staging().offset, 0);
+    press(&mut app, Code::PageDown);
+    assert_eq!(app.staging().selected, 9, "ten lines, clamped at the end");
+}
+
+#[test]
+fn the_details_pane_scrolls_like_the_release_pane() {
+    let mut commit = log_entry(1, "add a thing", Some("feat"), false);
+    commit.body = (1..=20)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut app = app_in_history(vec![commit]);
+    app.viewport_mut().details = 4;
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Details);
+    press(&mut app, Code::End);
+    let total = app.detail_lines().len();
+    assert_eq!(app.history_view().details, total - 4);
+    press(&mut app, Code::Down);
+    assert_eq!(app.history_view().details, total - 4, "no blank tail");
+    press(&mut app, Code::Home);
+    assert_eq!(app.history_view().details, 0);
+}
+
+#[test]
+fn a_new_selection_puts_the_details_back_to_the_top() {
+    let mut first = log_entry(1, "add a thing", Some("feat"), false);
+    first.body = (1..=20)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut app = app_in_history(vec![first, log_entry(2, "next", Some("feat"), false)]);
+    app.viewport_mut().details = 4;
+    press(&mut app, Code::End);
+    assert_eq!(app.history_view().selected, 1);
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::End);
+    assert_eq!(app.history_view().details, app.detail_lines().len() - 4);
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Log);
+    press(&mut app, Code::Home);
+    assert_eq!(app.history_view().selected, 0);
+    assert_eq!(app.history_view().details, 0);
+}
+
+#[test]
+fn the_details_pane_says_when_the_body_is_cut() {
+    let mut commit = log_entry(1, "add a thing", Some("feat"), false);
+    commit.body = (1..=20)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let app = app_in_history(vec![commit]);
+    let lines = app.detail_lines();
+    assert!(
+        lines.iter().any(|line| line == "… 8 more lines"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn e_refuses_an_empty_plan() {
+    let mut app = app_in_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    app.set_plan(ReleasePlan::build(Some("v0.1.0"), vec![]), None, false);
+    press(&mut app, Code::Char('e'));
+    assert!(drain(&mut app).is_empty());
+    assert_eq!(
+        app.message(),
+        Some("nothing to export · nothing new in this window")
+    );
+    assert!(
+        app.release_lines()
+            .iter()
+            .any(|line| line == "nothing new in this window"),
+        "{:?}",
+        app.release_lines()
+    );
 }

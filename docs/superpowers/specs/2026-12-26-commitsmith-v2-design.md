@@ -193,9 +193,10 @@ grün), dann Ports/Application, dann UI/CLI — TDD und DDD wie in V1.
    Staging-Liste (`status --porcelain=v1 -z`, inkl. Rename-Origin), Diff-Pane (`v`),
    stagen/unstagen (`space`/`r`).
 4. **Historie:** Log-Liste mit Typ-Marken, Detail-Pane, Release-Text mit Basis-Umschalter
-   (`b`: Branch → Tag → letzte 20 → letzte 50) und Versionsvorschlag; `e` exportiert die
-   Sektion als `RELEASE-NOTES-<window>.md` (wie V1) — ohne Export käme der Text nicht aus
-   dem Programm.
+   (`b`: Tag → Branch → letzte 20 → letzte 50; Default automatisch: das letzte erreichbare
+   Versions-Tag, sonst der eigene Branch, sonst die letzten 20) und Versionsvorschlag;
+   `e` exportiert die Sektion als `RELEASE-NOTES-<window>.md` (wie V1) — ohne Export käme
+   der Text nicht aus dem Programm.
 5. **CLI-Kern:** `commitsmith` (Composer), `--commit`, `check --file/--message/stdin
    [--fix]`. `prepare`, `branch-hint` und die Hook-Skripte kommen mit der
    Hook-Installation später; V1-Hooks sind nicht im Einsatz, Rückwärtskompatibilität wird
@@ -252,6 +253,20 @@ Antworten stehen oben im Text, hier die Kurzform:
 - **Sidebar-Labels:** kurz und prägnant, für den Anfang die V1-Namen.
 - **Abschluss im Composer (bestätigt 26.12.):** `Enter` im Prüf-Pane committet nur mit
   `--commit`/`-c`; ohne Flag geht die Nachricht auf stdout, der Prüf-Pane sagt
-  `Enter: write` statt `Enter: commit`. Vor der Validierung läuft `domain::repair` über
-  die gerenderte Nachricht (Punkt am Ende, Typ/Scope klein, Abstände), die Korrekturen
+  `Enter: write` statt `Enter: commit`. Vor der Validierung läuft `domain::repair` über die
+  gerenderte Nachricht (Punkt am Ende, Typ/Scope klein, Abstände), die Korrekturen
   stehen als `fixed: …` im Prüf-Pane.
+- **Scrollen (26.12.):** eine Regel für alle Panes: `↑↓` eine Zeile, `PgUp`/`PgDn` zehn,
+  `Home`/`End` an die Enden; das Fenster klemmt auf `0..=Zeilen − Panenhöhe` (kein leeres
+  Überscrollen). Text-Panes (diff, details, release) scrollen ihren Offset, Listen bewegen
+  die Auswahl und ziehen das Fenster nur nach, wenn sie hinausliefe.
+- **Release-Basis (26.12.):** `Tag` und `Branch` sind beide Optionen, weil nicht überall
+  mit Tags gearbeitet wird und Repos mehrere Werkzeuge enthalten. `Tag` zählt ab dem
+  letzten Versionstag, der Vorfahr von `HEAD` ist; ein Präfix (`release_tag_prefix`,
+  z. B. `tool-a-`) wählt eine Tag-Familie. `Branch` misst gegen `release_base_branch`
+  (Default `main`/`master`/…) und nur, wenn die Basis wirklich hinter `HEAD` steht
+  (Merge-Base ≠ HEAD, auch bei `origin/main` auf `main`); sonst bleibt es bei der
+  nächsten Stufe. Tag- und Branch-Fenster lesen ihren ganzen Bereich — `history_depth`
+  kürzt nur die `Recent`-Fenster. `!`/`BREAKING CHANGE:` stehen als Flag am Commit,
+  damit Major-Bump und Breaking-Section stimmen. Ohne Tag und ohne Branch: letzte 20.
+  Ein leerer Plan wird nie exportiert.
