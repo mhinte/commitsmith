@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use commitsmith_core::application::Effect;
-use commitsmith_core::application::history::Basis;
-use commitsmith_core::domain::release::{self, ReleasePlan};
+use commitsmith_core::application::history::{Basis, build_plan};
+use commitsmith_core::domain::release;
 use commitsmith_core::infrastructure::clock;
 use commitsmith_tui::app::{App, Outcome};
 
@@ -70,56 +70,6 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
     if let Some(info) = commitsmith_core::infrastructure::git::open(root) {
         app.set_branch(info.branch);
     }
-}
-
-/// Reads the commits the chosen window counts and builds the plan from them.
-///
-/// `Auto` resolves to the first window that has an answer in this repository:
-/// the last version tag on this line (`Tag`), else this branch's own work
-/// against a base branch that really is behind `HEAD` (`Branch`), else the last
-/// 20 commits. The other choices are taken as they are. `Tag` and `Branch` read
-/// their whole window — a release note must not silently drop commits because
-/// `history_depth` is small; only the `Recent` windows are capped.
-fn build_plan(
-    root: &Path,
-    basis: Basis,
-    base: Option<&str>,
-    tag_prefix: &str,
-) -> (ReleasePlan, Option<Basis>) {
-    let tags = commitsmith_core::infrastructure::git::version_tags(root, tag_prefix);
-    let last = ReleasePlan::latest_tag(&tags);
-    let has_branch_window = base.is_some_and(|base| {
-        commitsmith_core::infrastructure::git::branch_window_exists(root, base)
-    });
-    let (resolved, explicit) = match basis {
-        Basis::Auto => {
-            let resolved = if last.is_some() {
-                Basis::Tag
-            } else if has_branch_window {
-                Basis::Branch
-            } else {
-                Basis::Recent(20)
-            };
-            (resolved, Some(resolved))
-        }
-        other => (other, None),
-    };
-    let commits = match resolved {
-        Basis::Tag => {
-            commitsmith_core::infrastructure::git::commits_since(root, last.as_deref(), None)
-        }
-        Basis::Recent(count) => {
-            commitsmith_core::infrastructure::git::commits_since(root, None, Some(count))
-        }
-        Basis::Branch => match base {
-            Some(base) => commitsmith_core::infrastructure::git::commits_not_on(root, base, None),
-            None => commitsmith_core::infrastructure::git::commits_since(root, None, None),
-        },
-        Basis::Auto => commitsmith_core::infrastructure::git::commits_since(root, None, None),
-    };
-    let mut plan = ReleasePlan::build(last.as_deref(), commits);
-    plan.basis = resolved.label_for(base);
-    (plan, explicit)
 }
 
 /// Runs what the composer handed over; `None` means nothing to do.

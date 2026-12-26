@@ -1,8 +1,11 @@
 //! The history section: what the plan counts, and how a past commit is judged.
 
+use std::path::Path;
+
 use crate::domain::history::PastCommit;
 use crate::domain::release::ReleasePlan;
 use crate::domain::validate::{Issue, Rules, Severity};
+use crate::infrastructure::git;
 
 /// Which commits the plan counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -92,6 +95,53 @@ impl HistoryView {
         self.log_offset = super::window::follow(self.log_offset, self.selected, height)
             .min(super::window::max_offset(total, height));
     }
+}
+
+/// Reads the commits the chosen window counts and builds the plan from them.
+///
+/// `Auto` resolves to the first window that has an answer in this repository:
+/// the last version tag on this line (`Tag`), else this branch's own work
+/// against a base branch that really is behind `HEAD` (`Branch`), else the last
+/// 20 commits. The other choices are taken as they are. `Tag` and `Branch` read
+/// their whole window — a release note must not silently drop commits because
+/// `history_depth` is small; only the `Recent` windows are capped.
+///
+/// The second value is the resolved basis when `Auto` picked one, so a caller
+/// can show what the plan counts.
+pub fn build_plan(
+    root: &Path,
+    basis: Basis,
+    base: Option<&str>,
+    tag_prefix: &str,
+) -> (ReleasePlan, Option<Basis>) {
+    let tags = git::version_tags(root, tag_prefix);
+    let last = ReleasePlan::latest_tag(&tags);
+    let has_branch_window = base.is_some_and(|base| git::branch_window_exists(root, base));
+    let (resolved, explicit) = match basis {
+        Basis::Auto => {
+            let resolved = if last.is_some() {
+                Basis::Tag
+            } else if has_branch_window {
+                Basis::Branch
+            } else {
+                Basis::Recent(20)
+            };
+            (resolved, Some(resolved))
+        }
+        other => (other, None),
+    };
+    let commits = match resolved {
+        Basis::Tag => git::commits_since(root, last.as_deref(), None),
+        Basis::Recent(count) => git::commits_since(root, None, Some(count)),
+        Basis::Branch => match base {
+            Some(base) => git::commits_not_on(root, base, None),
+            None => git::commits_since(root, None, None),
+        },
+        Basis::Auto => git::commits_since(root, None, None),
+    };
+    let mut plan = ReleasePlan::build(last.as_deref(), commits);
+    plan.basis = resolved.label_for(base);
+    (plan, explicit)
 }
 
 /// The message a past commit would be checked as: header, then the body.
