@@ -1,0 +1,502 @@
+//! The JSON contract of the server.
+//!
+//! Domain types stay serde-free; these DTOs are the wire format: snake_case,
+//! stable field names, only ever grown by adding fields.
+
+use commitsmith_core::application::Field;
+use commitsmith_core::application::history::LogMark;
+use commitsmith_core::domain::commit::Commit;
+use commitsmith_core::domain::history::PastCommit;
+use commitsmith_core::domain::repair::Fix;
+use commitsmith_core::domain::validate::{Issue, Severity};
+use serde::{Deserialize, Serialize};
+
+/// What every error answer carries: `{"error": "..."}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub error: String,
+}
+
+impl ErrorBody {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            error: message.into(),
+        }
+    }
+}
+
+/// The three severities the linter knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeverityDto {
+    Error,
+    Warning,
+    Info,
+}
+
+impl From<Severity> for SeverityDto {
+    fn from(severity: Severity) -> Self {
+        match severity {
+            Severity::Error => Self::Error,
+            Severity::Warning => Self::Warning,
+            Severity::Info => Self::Info,
+        }
+    }
+}
+
+/// One lint finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueDto {
+    pub severity: SeverityDto,
+    pub field: String,
+    pub message: String,
+}
+
+impl From<&Issue> for IssueDto {
+    fn from(issue: &Issue) -> Self {
+        Self {
+            severity: issue.severity.into(),
+            field: issue.field.to_string(),
+            message: issue.message.clone(),
+        }
+    }
+}
+
+/// The verdict on one past commit: worst severity and the findings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkDto {
+    pub severity: SeverityDto,
+    pub issues: Vec<IssueDto>,
+}
+
+impl From<&LogMark> for MarkDto {
+    fn from(mark: &LogMark) -> Self {
+        Self {
+            severity: mark.severity.into(),
+            issues: mark.issues.iter().map(IssueDto::from).collect(),
+        }
+    }
+}
+
+/// The six fields of a message, as the request names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldDto {
+    Kind,
+    Scope,
+    Subject,
+    Body,
+    Footer,
+    Breaking,
+}
+
+impl From<FieldDto> for Field {
+    fn from(field: FieldDto) -> Self {
+        match field {
+            FieldDto::Kind => Self::Type,
+            FieldDto::Scope => Self::Scope,
+            FieldDto::Subject => Self::Subject,
+            FieldDto::Body => Self::Body,
+            FieldDto::Footer => Self::Footer,
+            FieldDto::Breaking => Self::Breaking,
+        }
+    }
+}
+
+impl From<Field> for FieldDto {
+    fn from(field: Field) -> Self {
+        match field {
+            Field::Type => Self::Kind,
+            Field::Scope => Self::Scope,
+            Field::Subject => Self::Subject,
+            Field::Body => Self::Body,
+            Field::Footer => Self::Footer,
+            Field::Breaking => Self::Breaking,
+        }
+    }
+}
+
+/// Which commits the release plan counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BasisDto {
+    Auto,
+    Tag,
+    Branch,
+    Recent,
+    /// Walk to the next basis, as the TUI's `b` does.
+    Next,
+}
+
+/// One action: the request body is `{"action": "...", ...}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Action {
+    /// Set one field to the given text, as typing would.
+    SetField { field: FieldDto, value: String },
+    /// Set the commit type, when the profile offers it.
+    PickType { kind: String },
+    /// Set the scope.
+    PickScope { scope: String },
+    /// Take a past commit as a template.
+    Reuse { id: String },
+    /// Fix what is unambiguous in the message.
+    Repair,
+    /// Create the commit.
+    Commit,
+    /// Only return the message, create nothing.
+    Write,
+    /// Choose what the release plan counts.
+    HistoryBasis { basis: BasisDto },
+    /// Select one commit in the history.
+    HistorySelect { id: String },
+    /// Write the release note into the repository root.
+    Export,
+}
+
+/// One entry of the repository allowlist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoEntryDto {
+    pub name: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub open: bool,
+    pub error: Option<String>,
+}
+
+/// The repository a session is working in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoDto {
+    pub name: String,
+    pub path: String,
+    pub branch: String,
+}
+
+/// One commit type of the active profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeDto {
+    pub name: String,
+    pub description: String,
+}
+
+/// The parts of the configuration a client needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigDto {
+    pub types: Vec<TypeDto>,
+    pub scopes: Vec<String>,
+    pub max_subject: usize,
+    pub recommended_subject: usize,
+    pub reference: String,
+    pub co_author: bool,
+}
+
+/// The six fields of the message being written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormDto {
+    pub kind: String,
+    pub scope: String,
+    pub subject: String,
+    pub body: String,
+    pub footer: String,
+    pub breaking: String,
+}
+
+impl From<&Commit> for FormDto {
+    fn from(commit: &Commit) -> Self {
+        Self {
+            kind: commit.kind.clone(),
+            scope: commit.scope.clone(),
+            subject: commit.subject.clone(),
+            body: commit.body.clone(),
+            footer: commit.footer.clone(),
+            breaking: commit.breaking.clone(),
+        }
+    }
+}
+
+/// One row of the history list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntryDto {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub kind: Option<String>,
+    pub scope: Option<String>,
+    pub date: String,
+    pub author: String,
+    pub mark: Option<MarkDto>,
+}
+
+impl HistoryEntryDto {
+    pub fn from_commit(commit: &PastCommit, mark: Option<&LogMark>) -> Self {
+        Self {
+            id: commit.id.clone(),
+            short_id: commit.short_id.clone(),
+            summary: commit.summary.clone(),
+            kind: commit.kind.clone(),
+            scope: commit.scope.clone(),
+            date: commit.date.clone(),
+            author: commit.author.clone(),
+            mark: mark.map(MarkDto::from),
+        }
+    }
+}
+
+/// The history list and where the selection sits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryDto {
+    pub total: usize,
+    /// The selected commit id, when the list is not empty.
+    pub selected: Option<String>,
+    pub entries: Vec<HistoryEntryDto>,
+}
+
+/// The resolved basis of a plan, as data rather than a display label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BasisState {
+    Tag,
+    Branch,
+    Recent { count: usize },
+}
+
+/// The release plan as lines a client can print.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanDto {
+    /// The resolved window; `None` only while nothing was resolved.
+    pub basis: Option<BasisState>,
+    /// The human label of the window ("last 20 commits"), for display.
+    pub label: Option<String>,
+    pub last_tag: Option<String>,
+    pub headline: String,
+    pub lines: Vec<String>,
+}
+
+/// The answer of `GET /api/repos`: the entries and, for an empty allowlist,
+/// the reason it is empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposDto {
+    pub repos: Vec<RepoEntryDto>,
+    pub message: Option<String>,
+}
+
+/// The whole state after an action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub repo: Option<RepoDto>,
+    pub config: ConfigDto,
+    pub form: FormDto,
+    pub issues: Vec<IssueDto>,
+    /// The fixes the last repair made, in words.
+    pub fixed: Vec<String>,
+    pub history: HistoryDto,
+    pub plan: Option<PlanDto>,
+    /// The last message, if any.
+    pub message: Option<String>,
+}
+
+/// The repair fixes as the words a person reads.
+pub fn fixed_words(fixes: &[Fix]) -> Vec<String> {
+    fixes.iter().map(|fix| fix.what.clone()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use commitsmith_core::domain::validate::Rules;
+
+    fn parse(text: &str) -> Result<Action, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    #[test]
+    fn every_action_parses_from_its_snake_case_form() {
+        let cases = [
+            (
+                r#"{"action":"set_field","field":"subject","value":"add a thing"}"#,
+                Action::SetField {
+                    field: FieldDto::Subject,
+                    value: "add a thing".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"pick_type","kind":"fix"}"#,
+                Action::PickType {
+                    kind: "fix".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"pick_scope","scope":"api"}"#,
+                Action::PickScope {
+                    scope: "api".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"reuse","id":"abc1234"}"#,
+                Action::Reuse {
+                    id: "abc1234".to_string(),
+                },
+            ),
+            (r#"{"action":"repair"}"#, Action::Repair),
+            (r#"{"action":"commit"}"#, Action::Commit),
+            (r#"{"action":"write"}"#, Action::Write),
+            (
+                r#"{"action":"history_basis","basis":"branch"}"#,
+                Action::HistoryBasis {
+                    basis: BasisDto::Branch,
+                },
+            ),
+            (
+                r#"{"action":"history_select","id":"abc1234"}"#,
+                Action::HistorySelect {
+                    id: "abc1234".to_string(),
+                },
+            ),
+            (r#"{"action":"export"}"#, Action::Export),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(parse(text).unwrap(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_action_or_field_is_refused() {
+        let error = parse(r#"{"action":"push"}"#).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown variant `push`"),
+            "{error}"
+        );
+        let error = parse(r#"{"action":"set_field","field":"title","value":"x"}"#).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown variant `title`"),
+            "{error}"
+        );
+        assert!(parse(r#"{"action":"set_field","field":"subject"}"#).is_err());
+        assert!(parse(r#"{"action":"history_basis","basis":"everything"}"#).is_err());
+    }
+
+    #[test]
+    fn the_fields_map_to_the_core_enum() {
+        for (dto, field) in [
+            (FieldDto::Kind, Field::Type),
+            (FieldDto::Scope, Field::Scope),
+            (FieldDto::Subject, Field::Subject),
+            (FieldDto::Body, Field::Body),
+            (FieldDto::Footer, Field::Footer),
+            (FieldDto::Breaking, Field::Breaking),
+        ] {
+            assert_eq!(Field::from(dto), field);
+            assert_eq!(FieldDto::from(field), dto);
+        }
+        assert_eq!(serde_json::to_string(&FieldDto::Kind).unwrap(), "\"kind\"");
+    }
+
+    #[test]
+    fn the_error_body_is_exactly_one_field_named_error() {
+        let text = serde_json::to_string(&ErrorBody::new("no repository open")).unwrap();
+        assert_eq!(text, r#"{"error":"no repository open"}"#);
+    }
+
+    #[test]
+    fn a_snapshot_round_trips_and_uses_snake_case_keys() {
+        let snapshot = Snapshot {
+            revision: 3,
+            repo: Some(RepoDto {
+                name: "demo".to_string(),
+                path: "/tmp/demo".to_string(),
+                branch: "main".to_string(),
+            }),
+            config: ConfigDto {
+                types: vec![TypeDto {
+                    name: "feat".to_string(),
+                    description: "new functionality".to_string(),
+                }],
+                scopes: vec!["api".to_string()],
+                max_subject: 72,
+                recommended_subject: 50,
+                reference: "Refs".to_string(),
+                co_author: false,
+            },
+            form: FormDto {
+                kind: "feat".to_string(),
+                subject: "add a thing".to_string(),
+                ..FormDto::default()
+            },
+            issues: vec![IssueDto::from(&Issue::error("header", "bad header"))],
+            fixed: vec!["type: `Feat` -> `feat`".to_string()],
+            history: HistoryDto {
+                total: 1,
+                selected: Some("abc1234".to_string()),
+                entries: vec![HistoryEntryDto {
+                    id: "abc1234".to_string(),
+                    short_id: "abc1234".to_string(),
+                    summary: "feat: add a thing".to_string(),
+                    kind: Some("feat".to_string()),
+                    scope: None,
+                    date: "2026-12-26".to_string(),
+                    author: "Marc Hinte".to_string(),
+                    mark: Some(MarkDto {
+                        severity: SeverityDto::Warning,
+                        issues: vec![],
+                    }),
+                }],
+            },
+            plan: Some(PlanDto {
+                basis: Some(BasisState::Recent { count: 20 }),
+                label: Some("last 20 commits".to_string()),
+                last_tag: None,
+                headline: "0.3.0".to_string(),
+                lines: vec!["## 0.3.0 - 2026-12-26".to_string()],
+            }),
+            message: Some("written".to_string()),
+        };
+        let value = serde_json::to_value(&snapshot).unwrap();
+        for key in [
+            "revision", "repo", "config", "form", "issues", "fixed", "history", "plan", "message",
+        ] {
+            assert!(value.get(key).is_some(), "missing {key}: {value}");
+        }
+        assert_eq!(value["config"]["max_subject"], 72);
+        assert_eq!(value["config"]["recommended_subject"], 50);
+        assert_eq!(value["history"]["entries"][0]["short_id"], "abc1234");
+        assert_eq!(value["issues"][0]["severity"], "error");
+        assert_eq!(value["plan"]["basis"]["kind"], "recent");
+        assert_eq!(value["plan"]["basis"]["count"], 20);
+        assert_eq!(value["plan"]["label"], "last 20 commits");
+        let back: Snapshot = serde_json::from_value(value).unwrap();
+        assert_eq!(back, snapshot);
+    }
+
+    #[test]
+    fn issues_and_marks_keep_their_severity_in_words() {
+        let rules = Rules::default();
+        let issues = commitsmith_core::domain::validate::validate_with(
+            &Commit {
+                kind: "feat".to_string(),
+                scope: "API".to_string(),
+                subject: "Add a thing.".to_string(),
+                ..Commit::default()
+            },
+            &rules,
+        );
+        let dtos: Vec<IssueDto> = issues.iter().map(IssueDto::from).collect();
+        assert!(!dtos.is_empty());
+        for dto in &dtos {
+            let text = serde_json::to_string(dto).unwrap();
+            assert!(
+                text.contains("\"severity\":\"warning\"")
+                    || text.contains("\"severity\":\"error\"")
+                    || text.contains("\"severity\":\"info\""),
+                "{text}"
+            );
+        }
+        let mark = LogMark {
+            severity: Severity::Error,
+            issues: issues.clone(),
+        };
+        let dto = MarkDto::from(&mark);
+        assert_eq!(dto.severity, SeverityDto::Error);
+        assert_eq!(dto.issues.len(), issues.len());
+    }
+}

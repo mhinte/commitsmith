@@ -10,6 +10,45 @@ use crate::domain::history::{PastCommit, clean_body};
 use crate::domain::workspace::{BranchOverview, ChangedFile, parse_branch_overview, parse_status};
 use crate::infrastructure::process;
 
+/// Why `git commit` produced no commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitFailure {
+    /// git ran and refused — a hook, signing, nothing staged. Its output is
+    /// here, stdout then stderr, so the report survives.
+    Refused(String),
+    /// git could not be started at all.
+    Spawn(String),
+}
+
+/// What git printed while committing, kept on the stream it printed to so a
+/// terminal keeps stdout and stderr apart; an API can join them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommitOutput {
+    /// stdout then stderr, for callers with a single message field.
+    pub fn combined(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+}
+
+/// Creates a commit with `message`. On success the return value is what git
+/// printed — a hook may have said something worth keeping.
+pub fn commit(root: &Path, message: &str) -> Result<CommitOutput, CommitFailure> {
+    let output = process::run(Some(root), &["commit", "-m", message], &[])
+        .map_err(|error| CommitFailure::Spawn(error.to_string()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if output.status.success() {
+        Ok(CommitOutput { stdout, stderr })
+    } else {
+        Err(CommitFailure::Refused(format!("{stdout}{stderr}")))
+    }
+}
+
 /// Every local and remote branch, with how far the tracked ones are from their
 /// upstream; one `for-each-ref` answers both.
 pub fn branches(root: &Path) -> BranchOverview {
@@ -339,6 +378,7 @@ pub fn open(cwd: &Path) -> Option<RepoInfo> {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use super::{CommitFailure, commit as git_commit};
     use super::{
         branch_window_exists, branches, changes, checkout, commits_not_on, commits_since,
         create_branch, diff_for, open, recent_commits, remove_alias_in, set_alias_in, stage, tags,
@@ -372,6 +412,40 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "x").unwrap();
         git(dir, &["add", "a.txt"]).unwrap();
         git(dir, &["commit", "-q", "-m", "feat: add a file"]).unwrap();
+    }
+
+    #[test]
+    fn commit_creates_a_commit_and_passes_git_output_through() {
+        let dir = repository("commit-ok");
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        let said = git_commit(&dir, "feat: add a file").expect("git commits");
+        assert!(
+            !said.combined().trim().is_empty(),
+            "git's own output comes back"
+        );
+        assert_eq!(
+            git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+            "feat: add a file"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commit_refusal_carries_the_words_of_git() {
+        let dir = repository("commit-refused");
+        let failure = git_commit(&dir, "feat: add a file").expect_err("nothing is staged");
+        match failure {
+            CommitFailure::Refused(said) => {
+                assert!(!said.trim().is_empty(), "git explains why it refused");
+            }
+            other => panic!("expected Refused, got {other:?}"),
+        }
+        assert!(
+            git(&dir, &["log", "--oneline"]).is_err(),
+            "no commit was made"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

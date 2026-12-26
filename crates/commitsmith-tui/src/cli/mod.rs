@@ -8,10 +8,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use commitsmith_core::application::Effect;
-use commitsmith_core::application::history::Basis;
-use commitsmith_core::domain::release::{self, ReleasePlan};
+use commitsmith_core::application::history::build_plan;
+use commitsmith_core::domain::release;
 use commitsmith_core::infrastructure::clock;
-use commitsmith_core::infrastructure::process;
 use commitsmith_tui::app::{App, Outcome};
 
 /// Runs one effect the app asked for and feeds the fresh state back.
@@ -73,56 +72,6 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
     }
 }
 
-/// Reads the commits the chosen window counts and builds the plan from them.
-///
-/// `Auto` resolves to the first window that has an answer in this repository:
-/// the last version tag on this line (`Tag`), else this branch's own work
-/// against a base branch that really is behind `HEAD` (`Branch`), else the last
-/// 20 commits. The other choices are taken as they are. `Tag` and `Branch` read
-/// their whole window — a release note must not silently drop commits because
-/// `history_depth` is small; only the `Recent` windows are capped.
-fn build_plan(
-    root: &Path,
-    basis: Basis,
-    base: Option<&str>,
-    tag_prefix: &str,
-) -> (ReleasePlan, Option<Basis>) {
-    let tags = commitsmith_core::infrastructure::git::version_tags(root, tag_prefix);
-    let last = ReleasePlan::latest_tag(&tags);
-    let has_branch_window = base.is_some_and(|base| {
-        commitsmith_core::infrastructure::git::branch_window_exists(root, base)
-    });
-    let (resolved, explicit) = match basis {
-        Basis::Auto => {
-            let resolved = if last.is_some() {
-                Basis::Tag
-            } else if has_branch_window {
-                Basis::Branch
-            } else {
-                Basis::Recent(20)
-            };
-            (resolved, Some(resolved))
-        }
-        other => (other, None),
-    };
-    let commits = match resolved {
-        Basis::Tag => {
-            commitsmith_core::infrastructure::git::commits_since(root, last.as_deref(), None)
-        }
-        Basis::Recent(count) => {
-            commitsmith_core::infrastructure::git::commits_since(root, None, Some(count))
-        }
-        Basis::Branch => match base {
-            Some(base) => commitsmith_core::infrastructure::git::commits_not_on(root, base, None),
-            None => commitsmith_core::infrastructure::git::commits_since(root, None, None),
-        },
-        Basis::Auto => commitsmith_core::infrastructure::git::commits_since(root, None, None),
-    };
-    let mut plan = ReleasePlan::build(last.as_deref(), commits);
-    plan.basis = resolved.label_for(base);
-    (plan, explicit)
-}
-
 /// Runs what the composer handed over; `None` means nothing to do.
 pub fn finish(outcome: Option<&Outcome>, dir: &Path) -> ExitCode {
     match outcome {
@@ -141,25 +90,24 @@ pub fn write_message(message: &str) -> ExitCode {
 
 /// Runs `git commit -m <message>` in `dir`, passing git's output through.
 pub fn commit_message(dir: &Path, message: &str) -> ExitCode {
-    match process::run(Some(dir), &["commit", "-m", message], &[]) {
-        Ok(output) if output.status.success() => {
-            // git wrote its own output, but stdout/stderr were captured so the
-            // message survives on terminals that clear the screen on exit.
-            let _ = std::io::stdout().write_all(&output.stdout);
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().write_all(&output.stderr);
+    match commitsmith_core::infrastructure::git::commit(dir, message) {
+        Ok(output) => {
+            // git wrote its own output, but it was captured so the message
+            // survives on terminals that clear the screen on exit. stdout and
+            // stderr keep their own streams.
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(output.stdout.as_bytes());
+            let _ = stdout.flush();
+            let mut stderr = std::io::stderr();
+            let _ = stderr.write_all(output.stderr.as_bytes());
+            let _ = stderr.flush();
             ExitCode::SUCCESS
         }
-        Ok(output) => {
-            let said = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+        Err(commitsmith_core::infrastructure::git::CommitFailure::Refused(said)) => {
             eprintln!("{}", failure_text(&said, message));
             ExitCode::FAILURE
         }
-        Err(error) => {
+        Err(commitsmith_core::infrastructure::git::CommitFailure::Spawn(error)) => {
             eprintln!("commitsmith: cannot run git: {error}");
             eprintln!("is git installed and on PATH?");
             ExitCode::FAILURE

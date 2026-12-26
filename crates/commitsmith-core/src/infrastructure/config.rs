@@ -84,6 +84,8 @@ pub struct Config {
     /// Branch the `Branch` basis measures against; `None` means the first of
     /// `main`, `master`, `origin/main`, `origin/master` that exists.
     pub release_base_branch: Option<String>,
+    /// Repositories the server may open, as an allowlist; `~` is expanded.
+    pub repos: Vec<String>,
 }
 
 /// Handle from a full name: first two letters of the surname, first three of
@@ -230,6 +232,7 @@ impl Config {
             sources: Vec::new(),
             release_tag_prefix: String::new(),
             release_base_branch: None,
+            repos: Vec::new(),
         }
     }
 
@@ -375,6 +378,9 @@ impl Config {
         if let Some(prefix) = file.release_tag_prefix {
             self.release_tag_prefix = prefix.trim().to_string();
         }
+        if let Some(repos) = file.repos {
+            self.repos = repos;
+        }
         if let Some(base) = file.release_base_branch {
             self.release_base_branch =
                 Some(base.trim().to_string()).filter(|value| !value.is_empty());
@@ -460,6 +466,7 @@ impl Config {
             co_author_name: self.co_author_name.clone(),
             release_tag_prefix: Some(self.release_tag_prefix.clone()),
             release_base_branch: self.release_base_branch.clone(),
+            repos: (!self.repos.is_empty()).then(|| self.repos.clone()),
         };
         toml::to_string_pretty(&file).unwrap_or_default()
     }
@@ -491,6 +498,7 @@ struct ConfigFile {
     co_author_name: Option<String>,
     release_tag_prefix: Option<String>,
     release_base_branch: Option<String>,
+    repos: Option<Vec<String>>,
     scopes: Option<Vec<String>>,
     emoji: Option<bool>,
     history_depth: Option<usize>,
@@ -714,6 +722,17 @@ mod tests {
         let text = config.to_toml();
         assert!(text.contains("release_tag_prefix = \"tool-a-\""), "{text}");
         assert!(text.contains("release_base_branch = \"develop\""), "{text}");
+    }
+
+    #[test]
+    fn the_repos_allowlist_is_read_and_written_back() {
+        let mut config = Config::conventional();
+        assert!(config.repos.is_empty());
+        config.apply(toml::from_str("repos = [\"~/repos/a\", \"C:/repos/b\"]\n").unwrap());
+        assert_eq!(config.repos, vec!["~/repos/a", "C:/repos/b"]);
+        let text = config.to_toml();
+        assert!(text.contains("repos = ["), "{text}");
+        assert!(text.contains("~/repos/a"), "{text}");
     }
 
     #[test]

@@ -5,15 +5,17 @@ Terminal UI for writing and linting Conventional Commits. V2 in progress — see
 
 ## Aufbau
 
-Cargo-Workspace mit zwei Crates:
+Cargo-Workspace mit drei Crates:
 
 - `crates/commitsmith-core` — Domain (Regeln), Git-Adapter und die terminalfreien
   Application-Teile (Formularzustand, Listen, Fensterlogik, Effekte). Kennt weder
   `ratatui` noch `crossterm` noch `clap`; ein Architekturtest wacht darüber.
 - `crates/commitsmith-tui` — die Tasten-Grammatik (`app`), die Darstellung (`ui`), die
   CLI und das Binary `commitsmith` (Composer + `check`).
+- `crates/commitsmith-server` — die lokale HTTP-API over demselben Kern
+  (`127.0.0.1:8787`, siehe unten).
 
-Server und PWA folgen als eigene Crates bzw. unter `web/` (siehe
+Die PWA folgt unter `web/` (siehe
 `docs/analysis/2026-12-26-commitsmith-server-client.md`).
 
 ## Bauen
@@ -36,6 +38,62 @@ commitsmith alias cs         # eigener Name
 commitsmith alias --remove   # wieder entfernen
 ```
 
+## Server
+
+`commitsmith-server` bietet denselben Composer, Lint/Commit und die
+History/Release-Ansicht als lokale HTTP-API an — für eine spätere Weboberfläche,
+aber schon jetzt per `curl` nutzbar. Er bindet nur `127.0.0.1` (erst einmal kein
+Token, kein TLS, kein push/pull/fetch) und benutzt denselben Kern wie die TUI.
+
+```
+cargo run -p commitsmith-server -- --port 8787 --repo ~/repos/demo
+# oder ohne --repo: Repos aus der Allowlist wählen
+cargo run -p commitsmith-server -- --repos "~/repos/a,~/repos/b"
+```
+
+Die Allowlist kommt aus `repos = ["~/repos/a", "~/repos/b"]` in der
+User-Config (`~/.config/commitsmith/config.toml`, `~` wird expandiert) oder aus
+`--repos` für diesen Lauf; `--repo` öffnet beim Start direkt. Pfade außerhalb
+der Liste werden verglichen (kanonisch) und mit 400 `not a configured repository`
+abgelehnt. Einträge müssen Repository-Wurzeln sein: ein Unterverzeichnis eines
+Repos wird als `not a git repository root` abgelehnt (git würde sonst das
+übergeordnete, nicht gelistete Repo öffnen).
+
+| Route | Wirkung |
+|---|---|
+| `GET /api/health` | `{"status":"ok","version":"…"}` |
+| `GET /api/repos` | Allowlist als `{"repos": [{name, path, branch, open, error}], "message": …}`; leer: `message: "no repositories configured"` |
+| `POST /api/open` | `{"repo": "<path>"}` — öffnet/wechselt, Antwort ist der Snapshot |
+| `POST /api/close` | schließt die Session (`{"closed": true}`) |
+| `GET /api/snapshot` | aktueller Zustand; 409 `no repository open` ohne Session |
+| `POST /api/action` | eine Aktion, Antwort ist der neue Snapshot |
+
+Aktionen: `set_field` (`field`: `kind`/`scope`/`subject`/`body`/`footer`/`breaking`,
+`value`), `pick_type`, `pick_scope`, `reuse` (`id`), `repair`, `commit`, `write`,
+`history_basis` (`basis`: `auto`/`tag`/`branch`/`recent`/`next`), `history_select`
+(`id`), `export`. Der Snapshot enthält `revision` (steigt bei jeder
+erfolgreichen Aktion genau einmal; Lesen ändert sie nicht), `repo`, `config`,
+`form`, `issues`, `fixed`, `history`, `plan` und `message`. Fehler sind immer
+`{"error": "..."}` mit 400 (ungültige Anfrage), 409 (Zustand, z. B. Lint-Fehler
+beim `write`/`commit`, nichts zu committen), 500 — auch unbekannte Routen (404)
+und falsche Methoden (405). Aktionen laufen nacheinander auf dem Blocking-Pool:
+ein langsamer Hook hält andere Aktionen auf, `/api/health` bleibt frei.
+
+```
+curl -s http://127.0.0.1:8787/api/health
+curl -s http://127.0.0.1:8787/api/repos
+curl -s -X POST http://127.0.0.1:8787/api/open -H 'content-type: application/json' \
+  -d '{"repo": "/home/marc/repos/demo"}'
+curl -s -X POST http://127.0.0.1:8787/api/action -H 'content-type: application/json' \
+  -d '{"action":"set_field","field":"subject","value":"add a thing"}'
+curl -s -X POST http://127.0.0.1:8787/api/action -H 'content-type: application/json' \
+  -d '{"action":"write"}'
+curl -s -X POST http://127.0.0.1:8787/api/action -H 'content-type: application/json' \
+  -d '{"action":"commit"}'
+curl -s -X POST http://127.0.0.1:8787/api/action -H 'content-type: application/json' \
+  -d '{"action":"export"}'
+```
+
 ## Releases
 
 Ein Tag `vX.Y.Z` (muss zur Version in `Cargo.toml` passen) startet den
@@ -47,7 +105,7 @@ geprüft, und alles mit `SHA256SUMS` veröffentlicht:
 - `commitsmith-<version>-x86_64-unknown-linux-musl.tar.gz` (statisch, läuft überall)
 - `commitsmith-<version>-x86_64-pc-windows-msvc.zip`
 
-Jedes Paket enthält das Binary, README und LICENSE. Ein manueller Lauf
+Jedes Paket enthält beide Binaries (`commitsmith` und `commitsmith-server`), README und LICENSE. Ein manueller Lauf
 (`workflow_dispatch` mit Tag-Eingabe) baut und verpackt nur — er veröffentlicht
 nichts. Entpacken, `sha256sum -c SHA256SUMS`, das Binary in ein eigenes
 Verzeichnis auf dem `PATH` legen (`~/bin` bzw. `%USERPROFILE%\bin`): es gibt

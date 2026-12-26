@@ -1,0 +1,267 @@
+//! The HTTP contract: health, repository list, open/close, snapshot, actions.
+
+use std::path::PathBuf;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use commitsmith_core::infrastructure::config::Config;
+use commitsmith_core::infrastructure::process::git;
+use commitsmith_server::repos::AllowList;
+use commitsmith_server::session::SessionManager;
+use commitsmith_server::shared;
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "commitsmith-http-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn repository(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    git(&dir, &["init", "-q", "-b", "main"]).unwrap();
+    git(&dir, &["config", "user.email", "p@example.com"]).unwrap();
+    git(&dir, &["config", "user.name", "P"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "x").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: init"]).unwrap();
+    dir
+}
+
+fn app(allow: &[String]) -> axum::Router {
+    commitsmith_server::router(shared(
+        SessionManager::new(AllowList::new(allow)).with_config(Config::conventional()),
+    ))
+}
+
+async fn call(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(match body {
+            Some(text) => Body::from(text.to_string()),
+            None => Body::empty(),
+        })
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into()))
+    };
+    (status, json)
+}
+
+#[tokio::test]
+async fn health_answers_with_status_and_version() {
+    let (status, json) = call(&app(&[]), "GET", "/api/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
+async fn unknown_routes_and_wrong_methods_answer_in_the_error_shape() {
+    let (status, json) = call(&app(&[]), "GET", "/nope", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json, serde_json::json!({"error": "not found"}));
+
+    let (status, json) = call(&app(&[]), "GET", "/api/action", None).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(json, serde_json::json!({"error": "method not allowed"}));
+}
+
+#[tokio::test]
+async fn an_empty_allowlist_says_so() {
+    let (status, json) = call(&app(&[]), "GET", "/api/repos", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["repos"], serde_json::json!([]));
+    assert_eq!(json["message"], "no repositories configured");
+}
+
+#[tokio::test]
+async fn without_an_open_repository_snapshot_is_a_409_and_repos_lists_the_allowlist() {
+    let good = repository("list");
+    let bad = scratch("list-bad");
+    let allow = vec![good.display().to_string(), bad.display().to_string()];
+    let router = app(&allow);
+
+    let (status, json) = call(&router, "GET", "/api/snapshot", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error"], "no repository open");
+
+    let (status, json) = call(&router, "GET", "/api/repos", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json["message"].is_null());
+    let rows = json["repos"].as_array().expect("an array of entries");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["branch"], "main");
+    assert_eq!(rows[0]["open"], false);
+    assert!(rows[0]["error"].is_null());
+    assert!(
+        rows[1]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("not a git"))
+    );
+
+    // A path outside the allowlist is refused.
+    let elsewhere = repository("elsewhere");
+    let body = serde_json::json!({"repo": elsewhere.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        json,
+        serde_json::json!({"error": "not a configured repository"})
+    );
+
+    // Opening the listed one works and marks it in the list.
+    let body = serde_json::json!({"repo": good.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["revision"], 0);
+    assert_eq!(json["form"]["kind"], "feat");
+    let (_, json) = call(&router, "GET", "/api/repos", None).await;
+    assert_eq!(json["repos"][0]["open"], true);
+
+    let _ = std::fs::remove_dir_all(good);
+    let _ = std::fs::remove_dir_all(bad);
+    let _ = std::fs::remove_dir_all(elsewhere);
+}
+
+#[tokio::test]
+async fn the_action_flow_changes_the_snapshot_and_answers_with_errors_as_json() {
+    let dir = repository("actions");
+    let router = app(&[dir.display().to_string()]);
+    let open = serde_json::json!({"repo": dir.display().to_string()}).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"set_field","field":"subject","value":"add a thing"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["revision"], 1);
+    assert_eq!(json["form"]["subject"], "add a thing");
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"write"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["revision"], 2);
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("feat: add a thing"))
+    );
+
+    // A lint error is a 409 in the error shape; nothing moved.
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"set_field","field":"subject","value":""}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"write"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("cannot finish"))
+    );
+    assert_eq!(
+        json.as_object().unwrap().len(),
+        1,
+        "the error body is one key"
+    );
+
+    // Unknown action, unknown field, broken JSON: all 400 with the error shape.
+    for body in [
+        r#"{"action":"push"}"#,
+        r#"{"action":"set_field","field":"title","value":"x"}"#,
+        r#"{"action":"set_field""#,
+    ] {
+        let (status, json) = call(&router, "POST", "/api/action", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(json["error"].is_string(), "{body}: {json}");
+    }
+
+    // Closing clears the session.
+    let (status, json) = call(&router, "POST", "/api/close", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["closed"], true);
+    let (status, json) = call(&router, "GET", "/api/snapshot", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error"], "no repository open");
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"write"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error"], "no repository open");
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn opening_a_second_repository_closes_the_first() {
+    let first = repository("first");
+    let second = repository("second");
+    let router = app(&[first.display().to_string(), second.display().to_string()]);
+    for dir in [&first, &second] {
+        let body = serde_json::json!({"repo": dir.display().to_string()}).to_string();
+        let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            json["repo"]["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(dir.file_name().unwrap().to_str().unwrap()))
+        );
+    }
+    let (_, json) = call(&router, "GET", "/api/snapshot", None).await;
+    assert!(
+        json["repo"]["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with(second.file_name().unwrap().to_str().unwrap()))
+    );
+    let (_, json) = call(&router, "GET", "/api/repos", None).await;
+    assert_eq!(json["repos"][0]["open"], false, "the first was closed");
+    assert_eq!(json["repos"][1]["open"], true);
+    let _ = std::fs::remove_dir_all(first);
+    let _ = std::fs::remove_dir_all(second);
+}
