@@ -55,7 +55,7 @@
 **Interfaces:**
 - Produces: `history::PastCommit::reused(&self) -> commit::Commit`; `history::clean_body(&str) -> String`.
 
-- [ ] **Step 1: Tests zuerst (in `mod tests` von `history.rs`)**
+- [x] **Step 1: Tests zuerst (in `mod tests` von `history.rs`)**
 
 ```rust
 #[test]
@@ -92,14 +92,14 @@ fn body_cleaning_drops_footers() {
 
 `PastCommit` leitet `Default` ab, die Tests können also fehlende Felder mit `..Default::default()` auffüllen.
 
-- [ ] **Step 2: rot sehen** — `cargo test --quiet` → FAIL (Methoden fehlen).
+- [x] **Step 2: rot sehen** — `cargo test --quiet` → FAIL (Methoden fehlen).
 
-- [ ] **Step 3: Implementieren**
+- [x] **Step 3: Implementieren**
 
 `reused`: `Commit { kind: kind.clone().unwrap_or_default(), scope: scope.clone().unwrap_or_default(), subject: summary.clone(), body: body.clone(), footer: String::new(), breaking: String::new() }` (Feldnamen aus `domain/commit.rs` übernehmen).
 `clean_body`/`is_footer_line`: wortgleich aus V1 `src/infrastructure/gix_repo.rs` (Zeilen 242–288) übernehmen.
 
-- [ ] **Step 4: Gate, Commit** — `test(domain): reuse a past commit and clean its body`
+- [x] **Step 4: Gate, Commit** — `test(domain): reuse a past commit and clean its body`
 
 ---
 
@@ -112,7 +112,7 @@ fn body_cleaning_drops_footers() {
 **Interfaces:**
 - Produces: `git::recent_commits(&Path, usize) -> Vec<PastCommit>`; `git::parse_log(&str) -> Vec<PastCommit>` (pur, testbar).
 
-- [ ] **Step 1: Tests**
+- [x] **Step 1: Tests**
 
 ```rust
 #[test]
@@ -148,7 +148,7 @@ fn recent_commits_respects_the_limit_and_survives_an_unborn_repo() {
 
 `commit_named(dir, file, subject, body)`: schreibt `file`, `git add`, `git commit -q -m subject [-m body]`.
 
-- [ ] **Step 2: rot sehen**, dann Implementieren:
+- [x] **Step 2: rot sehen**, dann Implementieren:
 
 ```
 git log -n <limit> --no-color --date=short -z? nein: --format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%P%x1f%b%x1e
@@ -157,7 +157,7 @@ Sätze an `\x1e` trennen (letztes ist leer), Felder an `\x1f`; `summary` roh = F
 header_ok → `kind = Some(parsed.commit.kind)`, `scope = Some(scope).filter(|s| !s.is_empty())`, `summary = parsed.commit.subject`; sonst `(None, None, roh)`.
 `merge = parents.split_whitespace().count() > 1`; `body = history::clean_body(&body)`. Fehler/leerer Repo → `Vec::new()`.
 
-- [ ] **Step 3: Test grün, Gate, Commit** — `feat(git): read the recent commits for reuse`
+- [x] **Step 3: Test grün, Gate, Commit** — `feat(git): read the recent commits for reuse`
 
 ---
 
@@ -174,16 +174,16 @@ header_ok → `kind = Some(parsed.commit.kind)`, `scope = Some(scope).filter(|s|
   - `pub struct Form { commit, cursors, type_touched, footer_seed }` mit `with_kind(String)`, `commit() -> &Commit`, `value(Field) -> &str`, `cursor(Field) -> usize`, `insert(Field, char) -> bool`, `backspace(Field) -> bool`, `delete(Field) -> bool`, `move_cursor(Field, isize)`, `home(Field)`, `end(Field)`, `line_move(Field, isize) -> bool`, `cycle_type(&[String], bool) -> bool`, `set(Field, String)`, `load(Commit)`
   - `App::stops(&self) -> &'static [Focus]` (privat), `App::step_focus(&mut self, forward: bool)`
 
-- [ ] **Step 1: `Field`-Tests (in `application/tests.rs`)** — Reihenfolge, Labels, `multiline` nur Body/Footer/Breaking, `from_name("subject") == Some(Field::Subject)`, `from_name("header") == None`.
-- [ ] **Step 2: Form-Tests (in `form.rs` `mod tests`, aus V1 `application/form.rs` übernehmen und auf `field`-Parameter umstellen):**
+- [x] **Step 1: `Field`-Tests (in `application/tests.rs`)** — Reihenfolge, Labels, `multiline` nur Body/Footer/Breaking, `from_name("subject") == Some(Field::Subject)`, `from_name("header") == None`.
+- [x] **Step 2: Form-Tests (in `form.rs` `mod tests`, aus V1 `application/form.rs` übernehmen und auf `field`-Parameter umstellen):**
   `the_type_is_a_choice_and_takes_no_text`, `typing_lands_at_the_cursor_and_backspace_takes_it_back`,
   `delete_takes_the_character_at_the_cursor_and_stops_at_the_end`, `home_and_end_stay_on_the_current_line`,
   `line_move_walks_lines_in_a_multiline_field`, `cycling_the_type_stops_and_answers_when_there_is_no_list`,
   `cursor_counts_characters_not_bytes` (insert `ü`, `ß`, `😀`; `cursor == 3`; backspace removes the emoji),
   `set_puts_the_cursor_at_the_end`, `load_replaces_every_field`.
-- [ ] **Step 3: Focus-Tests:** Stop-Reihenfolge für `Section::Commit` = `[Sidebar, Field(Type), Field(Scope), Field(Subject), Field(Body), Field(Footer), Field(Breaking), Reuse, Checks]`; `Section::Branches` = `[Sidebar]`; `step_focus(true)` läuft die Liste herum, `step_focus(false)` rückwärts.
-- [ ] **Step 4: Implementieren, Scheibe-1-Tests anpassen** (`focus()` heisst jetzt `Focus::Sidebar` / `Focus::Field(Field::Type)`; `Stream`-Tests mit `Enter` erwarten `Focus::Field(Field::Type)`).
-- [ ] **Step 5: Gate, Commit** — `feat(app): add the fields and the form editing`
+- [x] **Step 3: Focus-Tests:** Stop-Reihenfolge für `Section::Commit` = `[Sidebar, Field(Type), Field(Scope), Field(Subject), Field(Body), Field(Footer), Field(Breaking), Reuse, Checks]`; `Section::Branches` = `[Sidebar]`; `step_focus(true)` läuft die Liste herum, `step_focus(false)` rückwärts.
+- [x] **Step 4: Implementieren, Scheibe-1-Tests anpassen** (`focus()` heisst jetzt `Focus::Sidebar` / `Focus::Field(Field::Type)`; `Stream`-Tests mit `Enter` erwarten `Focus::Field(Field::Type)`).
+- [x] **Step 5: Gate, Commit** — `feat(app): add the fields and the form editing`
 
 ---
 
@@ -199,7 +199,7 @@ header_ok → `kind = Some(parsed.commit.kind)`, `scope = Some(scope).filter(|s|
 - Seeding in `new()`: Start-Typ = erster `config.types()`-Name; wenn `prefill::context(branch).kind` in `config.type_names()` liegt und `!type_touched` → dieser Typ. Footer: `prefill::footer_lines(branch, &config.reference, co_author)` verbunden mit `\n`; `co_author_name = config.co_author_name.clone().or(config.prefix.clone())`, nur wenn `config.co_author`; `footer_seed = Some(...)`.
 - `revalidate(&mut self)`: `issues = validate::validate_with(&form.commit, &rules)`.
 
-- [ ] **Step 1: Tests**
+- [x] **Step 1: Tests**
 
 ```rust
 #[test]
@@ -220,7 +220,7 @@ fn typing_a_subject_revalidates() {
 }
 ```
 
-- [ ] **Step 2: implementieren, Gate, Commit** — `feat(app): seed the form from the branch and validate it`
+- [x] **Step 2: implementieren, Gate, Commit** — `feat(app): seed the form from the branch and validate it`
 
 ---
 
@@ -240,11 +240,11 @@ fn typing_a_subject_revalidates() {
   - `Char(c)` nur ohne `CONTROL`/`ALT` (`key.modifiers`), nur `c >= ' '`; alles andere ignorieren.
 - Keine Buchstaben-Befehle in Scheibe 2.
 
-- [ ] **Step 1: Tests** (je ein Test): `tab_walks_every_stop_and_wraps`, `shift_tab_walks_backwards`, `esc_never_quits_from_a_field`, `arrows_move_between_fields_outside_multiline`, `enter_moves_on_in_single_line_fields_and_breaks_lines_in_multiline`,
+- [x] **Step 1: Tests** (je ein Test): `tab_walks_every_stop_and_wraps`, `shift_tab_walks_backwards`, `esc_never_quits_from_a_field`, `arrows_move_between_fields_outside_multiline`, `enter_moves_on_in_single_line_fields_and_breaks_lines_in_multiline`,
   `typing_lands_in_the_focused_field`, `typing_in_the_type_field_changes_nothing`, `left_right_cycle_the_type_but_move_the_cursor_in_text`,
   `backspace_and_delete_edit_at_the_cursor`, `ctrl_and_alt_chars_are_ignored`, `emptying_the_footer_seeds_it_again`.
 
-- [ ] **Step 2: implementieren, Gate, Commit** — `feat(app): handle keys in the sidebar and the fields`
+- [x] **Step 2: implementieren, Gate, Commit** — `feat(app): handle keys in the sidebar and the fields`
 
 ---
 
@@ -280,13 +280,13 @@ fn typing_a_subject_revalidates() {
   - Reuse: `let commit = commits[n].reused(); form.load(commit); footer_seed = None; seed_footer(); type_touched = true; revalidate;` Fokus → `Field::Subject`.
 - `tab`/`backtab` sind im Overlay ohne Wirkung.
 
-- [ ] **Step 1: Tests:** `enter_on_type_opens_the_picker`, `picking_a_type_sets_it_and_moves_on`, `digits_pick_directly_in_the_picker`,
+- [x] **Step 1: Tests:** `enter_on_type_opens_the_picker`, `picking_a_type_sets_it_and_moves_on`, `digits_pick_directly_in_the_picker`,
   `esc_closes_the_overlay_and_keeps_the_focus`, `scope_picker_opens_only_with_configured_scopes`,
   `enter_on_reuse_lists_the_history_and_fills_the_form`, `reusing_a_plain_commit_empties_type_and_keeps_subject`,
   `reuse_reseeds_the_footer_and_clears_breaking`, `the_overlay_selection_clamps_at_both_ends`,
   `the_overlay_rows_carry_numbers_emoji_and_labels`, `an_empty_history_opens_no_overlay`.
 
-- [ ] **Step 2: implementieren, Gate, Commit** — `feat(app): pick the type and scope and reuse a commit`
+- [x] **Step 2: implementieren, Gate, Commit** — `feat(app): pick the type and scope and reuse a commit`
 
 ---
 
@@ -303,12 +303,12 @@ fn typing_a_subject_revalidates() {
 - `fixes` wird bei jeder Textänderung geleert.
 - Prüf-Pane-Enter ruft `finish()`.
 
-- [ ] **Step 1: Tests:** `committing_with_errors_stays_open_and_focuses_the_first_error`,
+- [x] **Step 1: Tests:** `committing_with_errors_stays_open_and_focuses_the_first_error`,
   `warnings_do_not_block`, `a_clean_commit_sets_the_outcome_and_quits`,
   `without_commit_mode_the_outcome_writes`, `the_trailing_period_is_repaired_on_commit` (Subject „Add a thing." → repair → „Add a thing"? Repair senkt nur ab, was? Erwartung an `repair::repair` messen, nicht raten),
   `fixes_are_cleared_by_the_next_edit`.
 
-- [ ] **Step 2: implementieren, Gate, Commit** — `feat(app): validate and repair before finishing`
+- [x] **Step 2: implementieren, Gate, Commit** — `feat(app): validate and repair before finishing`
 
 ---
 
@@ -326,8 +326,8 @@ fn typing_a_subject_revalidates() {
 - Vorschau-Block `preview`: `form.commit.render()` mit `Wrap { trim: false }`; wenn `subject` und `scope` leer → `start with a subject` (dim).
 - Prüf-Block: Titel `checks · {errors} errors · {warnings} warnings` (V1 `validate::count`); Fokus-Rahmen wenn `Focus::Checks`. Zeilen: `fixed: …` (ok-Stil, `app.fixes()`), Issues als `{✓|✗|!|·} {field:<8} {message}` (Leer → `✓ ready to commit`), letzte Zeile `app.prompt()` (dim; fokussiert `accent` + bold).
 
-- [ ] **Step 1: Frame-Tests in `ui/tests.rs`:** `the_commit_section_shows_form_preview_and_checks` (80×24: `compose`, `preview`, `checks`, `type`, `subject`, `reuse`, `ready to commit` bzw. Fehlerzeile), `the_focused_field_is_marked` (Start: Fokus Sidebar, dann `Enter` → Typ-Zeile trägt `▌`), `the_subject_counter_sits_on_the_subject_row`, `the_preview_shows_the_rendered_message` (nach Tippen von Subject), `the_checks_list_names_the_field_and_the_problem`, `the_cursor_is_placed_in_the_focused_text_field` (Buffer/Cursor-Position), `an_empty_composer_shows_the_placeholder`, `a_tiny_terminal_keeps_only_the_size_message` (auch mit 0×0).
-- [ ] **Step 2: implementieren, Gate, Commit** — `feat(ui): draw the composer, the preview and the checks`
+- [x] **Step 1: Frame-Tests in `ui/tests.rs`:** `the_commit_section_shows_form_preview_and_checks` (80×24: `compose`, `preview`, `checks`, `type`, `subject`, `reuse`, `ready to commit` bzw. Fehlerzeile), `the_focused_field_is_marked` (Start: Fokus Sidebar, dann `Enter` → Typ-Zeile trägt `▌`), `the_subject_counter_sits_on_the_subject_row`, `the_preview_shows_the_rendered_message` (nach Tippen von Subject), `the_checks_list_names_the_field_and_the_problem`, `the_cursor_is_placed_in_the_focused_text_field` (Buffer/Cursor-Position), `an_empty_composer_shows_the_placeholder`, `a_tiny_terminal_keeps_only_the_size_message` (auch mit 0×0).
+- [x] **Step 2: implementieren, Gate, Commit** — `feat(ui): draw the composer, the preview and the checks`
 
 ---
 
@@ -339,11 +339,11 @@ fn typing_a_subject_revalidates() {
 - Overlay: zentrierte Box `Clear` + `Block::bordered().border_type(Rounded)`, Titel `overlay.title()`, Breite `min(area.width - 8, 56)`, Höhe `(rows.len() + 2).min(area.height)`, Liste mit Fenster: sichtbarer Ausschnitt ab `selected.saturating_sub(sichtbare_zeilen - 1)`; markierte Zeile `▸ ` + `focused_row`.
 - Footer rechts: `key_hints()` als `"{key} {label}"` mit ` · ` verbunden, `right_aligned`; Breite des linken Teils = Rest.
 
-- [ ] **Step 1: Tests:** `the_type_picker_lists_types_with_emoji`, `the_reuse_list_shows_commit_labels_and_marks_the_selection`,
+- [x] **Step 1: Tests:** `the_type_picker_lists_types_with_emoji`, `the_reuse_list_shows_commit_labels_and_marks_the_selection`,
   `the_reuse_list_scrolls_to_keep_the_selection_visible` (50 Einträge, `select(40)` → letzte sichtbare Zeile ist markiert),
   `the_footer_names_the_keys_of_the_focused_element` (Feld: `Enter`, `Esc`; Checks: `commit`),
   `a_picker_over_a_tiny_terminal_does_not_panic`.
-- [ ] **Step 2: implementieren, Gate, Commit** — `feat(ui): draw the pickers and the focus hints in the footer`
+- [x] **Step 2: implementieren, Gate, Commit** — `feat(ui): draw the pickers and the focus hints in the footer`
 
 ---
 
@@ -369,16 +369,16 @@ commitsmith: git commit failed — git says:
 `write_message`: `println!("{message}")` und `eprintln!("commitsmith: message written to stdout, nothing committed · use -c/--commit")`, Exit 0. (V1-Wortlaut.)
 `commit_message`: `process::run(Some(dir), &["commit", "-m", message], &[])`; Erfolg → stdout/stderr durchreichen, SUCCESS; Fehler → `eprintln!("{}", failure_text(git_stdout+stderr, message))`, FAILURE; Prozessfehler → `commitsmith: cannot run git: …`, FAILURE.
 
-- [ ] **Step 1: Tests in `src/cli/mod.rs`:** `failure_text_puts_the_prefix_first_and_ends_with_the_message`,
+- [x] **Step 1: Tests in `src/cli/mod.rs`:** `failure_text_puts_the_prefix_first_and_ends_with_the_message`,
   `commit_message_commits_what_is_staged` (Temp-Repo, Datei stagen, `commit_message(&dir, "feat: add a thing")` → SUCCESS, `git log -1 --format=%s` = subject),
   `commit_message_fails_without_staged_changes` (zweiter Aufruf ohne Änderung → FAILURE, HEAD unverändert),
   `finish_writes_nothing_without_an_outcome`, `finish_dispatches_write_and_commit`.
-- [ ] **Step 2: `main.rs`**: `let (config, _warnings) = Config::load(&cwd); let repo = git::open(&cwd); let history = repo.as_ref().map(|r| git::recent_commits(&r.root, config.history_depth)).unwrap_or_default(); let mut app = App::new(config, repo, cli.commit); app.set_history(history);` … nach `ratatui::restore()`: `cli::finish(app.outcome(), &cwd)`.
-- [ ] **Step 3: Smoke (echtes PTY, Repo `commitsmith-v2`, frische Kopie zum Testen)**
+- [x] **Step 2: `main.rs`**: `let (config, _warnings) = Config::load(&cwd); let repo = git::open(&cwd); let history = repo.as_ref().map(|r| git::recent_commits(&r.root, config.history_depth)).unwrap_or_default(); let mut app = App::new(config, repo, cli.commit); app.set_history(history);` … nach `ratatui::restore()`: `cli::finish(app.outcome(), &cwd)`.
+- [x] **Step 3: Smoke (echtes PTY, Repo `commitsmith-v2`, frische Kopie zum Testen)**
   - `cargo build --quiet`; `./target/debug/commitsmith --version` → `commitsmith 0.1.0`
   - `python3 /opt/data/skills/software-development/commitsmith/scripts/probe_tui.py --bin "$PWD/target/debug/commitsmith" --cwd <throwaway repo mit einem gestagten File> --keys "tab,tab,tab,enter" --expect "compose"` — vorher `--help` des Skripts lesen; Tokens für Text (`fix: …`) notfalls per Einzelzeichen.
   - Manuell/PTY: ohne `--commit` + `Esc`×2 → Exit 0, keine Änderung; mit `--commit`, nichts gestagt, Enter im Prüf-Pane → `commitsmith: git commit failed — git says:` + Nachricht + Exit ≠ 0.
-- [ ] **Step 4: Gate, Commit** — `feat(cli): commit the finished message or print it`
+- [x] **Step 4: Gate, Commit** — `feat(cli): commit the finished message or print it`
 
 ---
 
