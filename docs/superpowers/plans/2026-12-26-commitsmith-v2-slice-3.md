@@ -44,10 +44,10 @@
 - `pub fn parse_track(track: &str) -> (usize, usize)`
 
 **Steps:**
-- [ ] Tests (in `workspace.rs`): `status_with_space_and_umlaut_keeps_the_path_unquoted`, `a_rename_parses_both_paths` (Record `R  new\0old\0` → `origin == Some("old")`, `paths() == [old, new]`, `label() == "old → new"`), `untracked_is_not_staged` (`?? x` → index None, worktree Untracked), `a_staged_deletion_has_no_worktree_state`, `the_list_is_sorted_by_path`,
+- [x] Tests (in `workspace.rs`): `status_with_space_and_umlaut_keeps_the_path_unquoted`, `a_rename_parses_both_paths` (Record `R  new\0old\0` → `origin == Some("old")`, `paths() == [old, new]`, `label() == "old → new"`), `untracked_is_not_staged` (`?? x` → index None, worktree Untracked), `a_staged_deletion_has_no_worktree_state`, `the_list_is_sorted_by_path`,
   `branches_carry_head_and_upstream`, `a_remote_row_checks_out_by_its_short_name` (`origin/feature` → `feature`), `the_symbolic_head_row_is_skipped`, `track_parses_ahead_behind_and_gone`, `sync_is_empty_without_an_upstream`.
-- [ ] Copy V1 bodies (`parse_status`, `parse_branch_overview`, `parse_track`, types from `ports.rs`); drop the `local()` constructor.
-- [ ] Gate, Commit: `feat(domain): parse git status and branch overview`.
+- [x] Copy V1 bodies (`parse_status`, `parse_branch_overview`, `parse_track`, types from `ports.rs`); drop the `local()` constructor.
+- [x] Gate, Commit: `feat(domain): parse git status and branch overview`.
 
 ---
 
@@ -65,14 +65,14 @@
 - `pub fn unstage(root: &Path, paths: &[String]) -> Result<(), GitError>` (`reset -q -- <paths>` mit HEAD, sonst `rm --cached -r -q -- <paths>`)
 
 **Steps:**
-- [ ] Tests (Temp-Repo-Helfer `repository`/`git`/`commit_named` gibt es):
+- [x] Tests (Temp-Repo-Helfer `repository`/`git`/`commit_named` gibt es):
   `branches_lists_local_and_remote_with_sync` (zwei Branches, einer mit upstream? ohne Remote: head + upstream None, sync leer),
   `changes_sees_modified_untracked_and_renamed` (Datei ändern, neue Datei, `git mv` → drei Einträge, Rename mit origin),
   `stage_and_unstage_round_trip_for_a_rename` (`stage(paths)` → gestaged; `unstage(paths)` → wieder untracked-Anteil wie vorher; Status zeigt beide Pfade),
   `unstage_works_without_a_head` (init ohne Commit, `add`, `unstage` → Datei unstaged),
   `diff_for_shows_the_change_staged_and_unstaged` (`+` Zeile im Text, `--cached` Version getrennt),
   `checkout_and_create_branch_switch_the_head` (`create_branch("feat/x")` → `open().branch == "feat/x"`; `checkout("main")`).
-- [ ] Gate, Commit: `feat(git): read branches, changes and diffs and write index changes`.
+- [x] Gate, Commit: `feat(git): read branches, changes and diffs and write index changes`.
 
 ---
 
@@ -90,8 +90,8 @@
 
 `stops()` wird `Vec<Focus>`: Commit wie bisher, `Branches` = `[Sidebar, Branches, Files]` (+ `Diff` wenn `diff.is_some()`), History = `[Sidebar]`.
 
-- [ ] Tests: `the_branch_section_has_three_stops_and_a_fourth_with_a_diff`, `tab_cycles_to_the_files_and_back_to_the_sidebar`, `moving_the_selection_keeps_it_inside_the_list`, `a_reload_keeps_the_selected_path`, `selecting_the_branches_section_asks_for_a_refresh` (Down → Branches: `take_effect() == Some(Refresh)`), `set_branch_reseeds_the_form` (branch `feature/ABC-12` → Type feat, Footer `Refs ABC-12`), `branch_rows_mark_the_head_and_show_ahead_behind` (`● main ↑2 ↓1`, remote `  origin/x`), `file_rows_show_state_and_rename` (` M a.txt`, `R  old → new`, `?? new.txt`).
-- [ ] Gate, Commit: `feat(app): hold the branche and file lists and ask for refreshes`.
+- [x] Tests: `the_branch_section_has_three_stops_and_a_fourth_with_a_diff`, `tab_cycles_to_the_files_and_back_to_the_sidebar`, `moving_the_selection_keeps_it_inside_the_list`, `a_reload_keeps_the_selected_path`, `selecting_the_branches_section_asks_for_a_refresh` (Down → Branches: `take_effect() == Some(Refresh)`), `set_branch_reseeds_the_form` (branch `feature/ABC-12` → Type feat, Footer `Refs ABC-12`), `branch_rows_mark_the_head_and_show_ahead_behind` (`● main ↑2 ↓1`, remote `  origin/x`), `file_rows_show_state_and_rename` (` M a.txt`, `R  old → new`, `?? new.txt`).
+- [x] Gate, Commit: `feat(app): hold the branche and file lists and ask for refreshes`.
 
 ---
 
@@ -106,8 +106,8 @@
 - `Focus::Diff`: `↑↓` Offset ∓1 (0..=len-1), `PgUp`/`PgDn` ±10; `Esc`/`v` → `close_diff()` (Fokus `Files`); alles andere ignoriert.
 - `message` wird bei jedem Tastendruck geleert.
 
-- [ ] Tests: `enter_on_a_local_branch_checks_it_out`, `enter_on_the_head_does_nothing`, `enter_on_a_remote_branch_checks_out_its_short_name`, `space_stages_only_when_there_is_worktree_change`, `r_unstages_only_a_staged_file`, `v_opens_the_diff_for_the_selected_file`, `the_diff_scrolls_and_clamps`, `esc_closes_the_diff_before_it_leaves_the_section`, `v_closes_the_diff_from_inside`, `a_new_key_clears_the_message`.
-- [ ] Gate, Commit: `feat(app): stage, unstage, checkout and scroll the diff`.
+- [x] Tests: `enter_on_a_local_branch_checks_it_out`, `enter_on_the_head_does_nothing`, `enter_on_a_remote_branch_checks_out_its_short_name`, `space_stages_only_when_there_is_worktree_change`, `r_unstages_only_a_staged_file`, `v_opens_the_diff_for_the_selected_file`, `the_diff_scrolls_and_clamps`, `esc_closes_the_diff_before_it_leaves_the_section`, `v_closes_the_diff_from_inside`, `a_new_key_clears_the_message`.
+- [x] Gate, Commit: `feat(app): stage, unstage, checkout and scroll the diff`.
 
 ---
 
@@ -117,8 +117,8 @@
 
 **Interfaces:** `pub struct NewBranch { pub text: String, pub cursor: usize }` (chars); `App::new_branch()`, `handle_new_branch_key`: `Char` ohne CONTROL/ALT insert, `Backspace`/`Delete`, `Left`/`Right`, `Home`/`End`, `Enter` (getrimmt nicht leer) → `Effect::CreateBranch(name)` + Feld schließen, `Esc` → schließen; `Tab` ignoriert.
 
-- [ ] Tests: `n_opens_the_new_branch_field`, `typing_and_backspace_edit_the_name`, `enter_creates_the_branch_and_closes_the_field`, `an_empty_name_creates_nothing`, `esc_closes_the_field_and_keeps_the_focus`.
-- [ ] Gate, Commit: `feat(app): create a branch from a typed name`.
+- [x] Tests: `n_opens_the_new_branch_field`, `typing_and_backspace_edit_the_name`, `enter_creates_the_branch_and_closes_the_field`, `an_empty_name_creates_nothing`, `esc_closes_the_field_and_keeps_the_focus`.
+- [x] Gate, Commit: `feat(app): create a branch from a typed name`.
 
 ---
 
@@ -131,8 +131,8 @@
 
 `ui::run`: nach jedem Tastendruck `while let Some(effect) = app.take_effect() { executor(app, effect) }`; Effekte auch vor dem ersten Draw abarbeiten.
 
-- [ ] Tests in `src/cli/mod.rs` (Temp-Repo): `performing_a_stage_refreshes_the_file_list`, `performing_a_failed_unstage_leaves_a_message`, `performing_a_checkout_refreshes_the_branch_and_reseeds`, `loading_a_diff_fills_the_pane`.
-- [ ] Gate, Commit: `feat(cli): perform the app's git effects and refresh`.
+- [x] Tests in `src/cli/mod.rs` (Temp-Repo): `performing_a_stage_refreshes_the_file_list`, `performing_a_failed_unstage_leaves_a_message`, `performing_a_checkout_refreshes_the_branch_and_reseeds`, `loading_a_diff_fills_the_pane`.
+- [x] Gate, Commit: `feat(cli): perform the app's git effects and refresh`.
 
 ---
 
@@ -142,8 +142,8 @@
 
 **Layout:** horizontal `[Percentage(38), Min(0)]`: links Branch-Block (`branches`, Zeilen aus `app.branch_rows()`, Auswahl `▸ `, Fokus-Rahmen bei `Focus::Branches`); rechts vertikal: Datei-Block (`files · {n} staged`, Zeilen aus `app.file_rows()`, Auswahl, Fokus bei `Focus::Files`, sonst füllend) und — wenn `app.diff()` — Diff-Block (`diff · {path}` + ` (staged)` wenn staged, fokussiert bei `Focus::Diff`), split 50/50; Zeilen gefenstert nach Auswahl/Offset (`selected.saturating_sub(h-1)`), Diff-Zeilen gefärbt (`+` ok, `-` bad, `@@` accent, sonst hint). `message` erscheint in der Footer-Mitte (links Branch, dann eine Lücke, dann Meldung in `warn`, sonst wie bisher rechts die Hints).
 
-- [ ] Tests: `the_branches_section_shows_branches_and_files` (`branches`, `files`, `● main`, ` M a.txt`), `a_diff_pane_opens_below_the_files` (set_diff → `diff · a.txt`, `+` Zeile), `the_files_list_scrolls_to_keep_the_selection`, `the_diff_pane_takes_the_focus_style`, `a_message_appears_in_the_footer`, `a_tiny_terminal_keeps_only_the_size_message` (mit geöffnetem Diff).
-- [ ] Gate, Commit: `feat(ui): draw the branches, the files and the diff`.
+- [x] Tests: `the_branches_section_shows_branches_and_files` (`branches`, `files`, `● main`, ` M a.txt`), `a_diff_pane_opens_below_the_files` (set_diff → `diff · a.txt`, `+` Zeile), `the_files_list_scrolls_to_keep_the_selection`, `the_diff_pane_takes_the_focus_style`, `a_message_appears_in_the_footer`, `a_tiny_terminal_keeps_only_the_size_message` (mit geöffnetem Diff).
+- [x] Gate, Commit: `feat(ui): draw the branches, the files and the diff`.
 
 ---
 
@@ -153,8 +153,8 @@
 
 **Interfaces:** zentrierte Box ` new branch ` (Breite `min(area-8, 48)`, Höhe 3), Text mit Cursor (`frame.set_cursor_position`); `key_hints()`: `Focus::Branches` → `↑↓ pick · Enter checkout · n new · Esc back`; `Focus::Files` → `↑↓ pick · Enter diff · space stage · r unstage · Esc back`; `Focus::Diff` → `↑↓ scroll · Esc close`; New-Branch-Feld offen → `Enter create · Esc cancel`.
 
-- [ ] Tests: `the_new_branch_box_shows_the_typed_name`, `the_new_branch_box_places_the_cursor`, `the_footer_names_the_keys_of_the_branches_and_files`.
-- [ ] Gate, Commit: `feat(ui): draw the new branch box and its keys`.
+- [x] Tests: `the_new_branch_box_shows_the_typed_name`, `the_new_branch_box_places_the_cursor`, `the_footer_names_the_keys_of_the_branches_and_files`.
+- [x] Gate, Commit: `feat(ui): draw the new branch box and its keys`.
 
 ---
 
