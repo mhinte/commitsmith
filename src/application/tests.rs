@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::input::{Code, Key, Modifiers};
 use super::repo::RepoInfo;
-use super::{App, Field, Focus, Section};
+use super::{App, Effect, Field, Focus, Section};
 use crate::infrastructure::config::Config;
 
 fn app() -> App {
@@ -85,17 +85,14 @@ fn shift_tab_walks_the_stops_backwards() {
 }
 
 #[test]
-fn the_empty_sections_keep_the_sidebar_as_their_only_stop() {
+fn the_history_section_keeps_the_sidebar_as_its_only_stop() {
     let mut app = app();
     press(&mut app, Code::Down);
-    assert_eq!(app.section(), Section::Branches);
-    press(&mut app, Code::Tab);
-    assert_eq!(app.focus(), Focus::Sidebar);
-    press(&mut app, Code::Enter);
-    assert_eq!(app.focus(), Focus::Sidebar);
     press(&mut app, Code::Down);
     assert_eq!(app.section(), Section::History);
     press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    press(&mut app, Code::Enter);
     assert_eq!(app.focus(), Focus::Sidebar);
 }
 
@@ -664,4 +661,465 @@ fn a_second_attempt_does_not_show_fixes_from_the_first() {
         "nothing was repaired this time: {:?}",
         app.fixes()
     );
+}
+
+// --- slice 3: branches, staging, diff ------------------------------------------------
+
+use crate::domain::workspace::{BranchInfo, BranchOverview, ChangedFile, FileState};
+
+fn local(name: &str, is_head: bool) -> BranchInfo {
+    BranchInfo {
+        name: name.to_string(),
+        is_head,
+        is_remote: false,
+        upstream: None,
+    }
+}
+
+fn remote(name: &str) -> BranchInfo {
+    BranchInfo {
+        name: name.to_string(),
+        is_head: false,
+        is_remote: true,
+        upstream: None,
+    }
+}
+
+fn dirty(path: &str, index: Option<FileState>, worktree: Option<FileState>) -> ChangedFile {
+    ChangedFile::new(path, index, worktree)
+}
+
+fn moved() -> ChangedFile {
+    ChangedFile::new("new.txt", Some(FileState::Renamed), None).with_origin("old.txt")
+}
+
+fn drain(app: &mut App) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    while let Some(effect) = app.take_effect() {
+        effects.push(effect);
+    }
+    effects
+}
+
+fn app_in_branches(branches: Vec<BranchInfo>, files: Vec<ChangedFile>) -> App {
+    let mut app = app();
+    app.set_branches(BranchOverview {
+        branches,
+        sync: vec![("main".to_string(), 2, 1)],
+    });
+    app.set_files(files);
+    press(&mut app, Code::Down);
+    drain(&mut app);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Branches);
+    app
+}
+
+#[test]
+fn the_branch_section_has_three_stops_and_a_fourth_with_a_diff() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Files);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    app.set_diff("a.txt", false, "l1\nl2");
+    assert_eq!(app.focus(), Focus::Diff);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    press(&mut app, Code::BackTab);
+    assert_eq!(app.focus(), Focus::Diff);
+    app.close_diff();
+    assert_eq!(app.focus(), Focus::Files);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Sidebar);
+}
+
+#[test]
+fn moving_the_selection_keeps_it_inside_the_list() {
+    let mut app = app_in_branches(vec![local("main", true), local("feature", false)], vec![]);
+    press(&mut app, Code::Up);
+    assert_eq!(app.branches().selected, 0);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    assert_eq!(app.branches().selected, 1);
+}
+
+#[test]
+fn a_reload_keeps_the_selected_path() {
+    let mut app = app_in_branches(
+        vec![local("main", true)],
+        vec![
+            dirty("a.txt", None, Some(FileState::Modified)),
+            dirty("b.txt", None, Some(FileState::Modified)),
+            dirty("c.txt", None, Some(FileState::Modified)),
+        ],
+    );
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Files);
+    press(&mut app, Code::Down);
+    assert_eq!(app.staging().selected, 1);
+    app.set_files(vec![
+        dirty("x.txt", None, Some(FileState::Modified)),
+        dirty("b.txt", None, Some(FileState::Modified)),
+    ]);
+    assert_eq!(
+        app.staging().selected().map(|file| file.path.as_str()),
+        Some("b.txt")
+    );
+}
+
+#[test]
+fn selecting_the_branches_section_asks_for_a_refresh() {
+    let mut app = app();
+    drain(&mut app);
+    press(&mut app, Code::Down);
+    assert_eq!(drain(&mut app), vec![Effect::Refresh]);
+}
+
+#[test]
+fn set_branch_reseeds_the_form() {
+    let mut app = App::new(
+        Config::conventional(),
+        Some(RepoInfo {
+            root: PathBuf::from("/tmp/example"),
+            branch: "main".to_string(),
+        }),
+        false,
+    );
+    assert_eq!(app.repo().unwrap().branch, "main");
+    assert_eq!(app.value(Field::Footer), "");
+    app.set_branch("feature/ABC-12".to_string());
+    assert_eq!(app.repo().unwrap().branch, "feature/ABC-12");
+    assert_eq!(app.value(Field::Type), "feat");
+    assert_eq!(app.value(Field::Footer), "Refs ABC-12");
+}
+
+#[test]
+fn branch_rows_mark_the_head_and_show_ahead_behind() {
+    let app = app_in_branches(
+        vec![
+            local("main", true),
+            local("feature", false),
+            remote("origin/main"),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        app.branch_rows(),
+        ["● main ↑2↓1", "  feature –", "  origin/main"]
+    );
+}
+
+#[test]
+fn the_branch_list_puts_the_head_on_top_and_starts_there() {
+    let mut app = app();
+    app.set_branches(BranchOverview {
+        branches: vec![
+            local("feature", false),
+            local("zzz", false),
+            local("main", true),
+            remote("origin/main"),
+        ],
+        sync: vec![],
+    });
+    assert_eq!(
+        app.branch_rows(),
+        ["● main –", "  feature –", "  zzz –", "  origin/main"]
+    );
+    assert_eq!(
+        app.branches().selected().map(|branch| branch.name.as_str()),
+        Some("main"),
+        "a fresh list starts on the head branch"
+    );
+}
+
+#[test]
+fn a_reload_keeps_the_selected_branch() {
+    let mut app = app();
+    app.set_branches(BranchOverview {
+        branches: vec![local("main", true), local("feature", false)],
+        sync: vec![],
+    });
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Down);
+    assert_eq!(
+        app.branches().selected().map(|branch| branch.name.as_str()),
+        Some("feature")
+    );
+    app.set_branches(BranchOverview {
+        branches: vec![
+            local("main", true),
+            local("feature", false),
+            local("later", false),
+        ],
+        sync: vec![],
+    });
+    assert_eq!(
+        app.branches().selected().map(|branch| branch.name.as_str()),
+        Some("feature")
+    );
+}
+
+#[test]
+fn the_sidebar_hints_enter_for_the_branches_section() {
+    let mut app = app();
+    press(&mut app, Code::Down);
+    assert!(app.key_hints().contains(&("Enter", "open")));
+}
+
+#[test]
+fn file_rows_show_state_and_rename() {
+    let app = app_in_branches(
+        vec![local("main", true)],
+        vec![
+            dirty("a.txt", None, Some(FileState::Modified)),
+            moved(),
+            dirty("new.txt", None, Some(FileState::Untracked)),
+            dirty("staged.txt", Some(FileState::Added), None),
+        ],
+    );
+    assert_eq!(
+        app.file_rows(),
+        [
+            " M a.txt",
+            "R  old.txt → new.txt",
+            "?? new.txt",
+            "A  staged.txt"
+        ]
+    );
+}
+
+#[test]
+fn enter_on_a_local_branch_checks_it_out() {
+    let mut app = app_in_branches(vec![local("main", true), local("feature", false)], vec![]);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::Checkout("feature".to_string())]
+    );
+}
+
+#[test]
+fn enter_on_the_head_does_nothing() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Enter);
+    assert!(drain(&mut app).is_empty());
+}
+
+#[test]
+fn enter_on_a_remote_branch_checks_out_its_short_name() {
+    let mut app = app_in_branches(vec![local("main", true), remote("origin/feature")], vec![]);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::Checkout("feature".to_string())]
+    );
+}
+
+#[test]
+fn space_stages_only_when_there_is_worktree_change() {
+    let mut app = app_in_branches(
+        vec![local("main", true)],
+        vec![
+            dirty("a.txt", None, Some(FileState::Modified)),
+            dirty("staged.txt", Some(FileState::Added), None),
+        ],
+    );
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Char(' '));
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::Stage(vec!["a.txt".to_string()])]
+    );
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Char(' '));
+    assert!(drain(&mut app).is_empty(), "nothing left to stage");
+}
+
+#[test]
+fn space_stages_both_sides_of_a_move() {
+    let mut app = app_in_branches(
+        vec![local("main", true)],
+        vec![ChangedFile::new("new.txt", None, Some(FileState::Deleted)).with_origin("old.txt")],
+    );
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Char(' '));
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::Stage(vec![
+            "old.txt".to_string(),
+            "new.txt".to_string()
+        ])]
+    );
+}
+
+#[test]
+fn r_unstages_only_a_staged_file() {
+    let mut app = app_in_branches(
+        vec![local("main", true)],
+        vec![
+            dirty("staged.txt", Some(FileState::Added), None),
+            dirty("plain.txt", None, Some(FileState::Modified)),
+        ],
+    );
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Char('r'));
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::Unstage(vec!["staged.txt".to_string()])]
+    );
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Char('r'));
+    assert!(drain(&mut app).is_empty(), "nothing staged here");
+}
+
+#[test]
+fn v_opens_the_diff_for_the_selected_file() {
+    let mut app = app_in_branches(
+        vec![local("main", true)],
+        vec![
+            dirty("staged.txt", Some(FileState::Added), None),
+            dirty("plain.txt", None, Some(FileState::Modified)),
+        ],
+    );
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Char('v'));
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::LoadDiff {
+            path: "staged.txt".to_string(),
+            staged: true
+        }]
+    );
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::LoadDiff {
+            path: "plain.txt".to_string(),
+            staged: false
+        }]
+    );
+}
+
+#[test]
+fn the_diff_scrolls_and_clamps() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![moved()]);
+    app.set_diff("a.txt", false, "l1\nl2\nl3");
+    assert_eq!(app.diff().unwrap().offset, 0);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    assert_eq!(app.diff().unwrap().offset, 2);
+    press(&mut app, Code::Down);
+    assert_eq!(app.diff().unwrap().offset, 2, "clamped at the last line");
+    press(&mut app, Code::PageUp);
+    assert_eq!(app.diff().unwrap().offset, 0);
+    press(&mut app, Code::Up);
+    assert_eq!(app.diff().unwrap().offset, 0);
+}
+
+#[test]
+fn esc_closes_the_diff_before_it_leaves_the_section() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![moved()]);
+    app.set_diff("a.txt", false, "l1");
+    press(&mut app, Code::Esc);
+    assert!(app.diff().is_none());
+    assert_eq!(app.focus(), Focus::Files);
+    assert!(!app.should_quit());
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    press(&mut app, Code::Esc);
+    assert!(app.should_quit());
+}
+
+#[test]
+fn v_closes_the_diff_from_inside() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![moved()]);
+    app.set_diff("a.txt", false, "l1");
+    press(&mut app, Code::Char('v'));
+    assert!(app.diff().is_none());
+    assert_eq!(app.focus(), Focus::Files);
+}
+
+#[test]
+fn a_new_key_clears_the_message() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    app.set_message("nothing to commit");
+    assert_eq!(app.message(), Some("nothing to commit"));
+    press(&mut app, Code::Tab);
+    assert_eq!(app.message(), None);
+}
+
+#[test]
+fn n_opens_the_new_branch_field() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    let field = app.new_branch().expect("the field is open");
+    assert_eq!(field.text, "");
+    assert_eq!(field.cursor, 0);
+}
+
+#[test]
+fn typing_and_backspace_edit_the_name() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    for c in "feat/x".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    assert_eq!(app.new_branch().unwrap().text, "feat/x");
+    press(&mut app, Code::Backspace);
+    assert_eq!(app.new_branch().unwrap().text, "feat/");
+    press(&mut app, Code::Left);
+    press(&mut app, Code::Char('y'));
+    assert_eq!(app.new_branch().unwrap().text, "featy/");
+    press(&mut app, Code::Delete);
+    assert_eq!(app.new_branch().unwrap().text, "featy");
+    press(&mut app, Code::Home);
+    assert_eq!(app.new_branch().unwrap().cursor, 0);
+}
+
+#[test]
+fn enter_creates_the_branch_and_closes_the_field() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    for c in "feat/x".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert!(app.new_branch().is_none());
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::CreateBranch("feat/x".to_string())]
+    );
+}
+
+#[test]
+fn an_empty_name_creates_nothing() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    press(&mut app, Code::Enter);
+    assert!(app.new_branch().is_some(), "the field stays open");
+    assert!(drain(&mut app).is_empty());
+    for c in "   ".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert!(app.new_branch().is_some());
+    assert!(drain(&mut app).is_empty());
+}
+
+#[test]
+fn esc_closes_the_field_and_keeps_the_focus() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    for c in "feat/x".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Esc);
+    assert!(app.new_branch().is_none());
+    assert_eq!(app.focus(), Focus::Branches);
+    assert!(!app.should_quit());
 }

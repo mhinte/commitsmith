@@ -4,8 +4,44 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use commitsmith::application::Outcome;
+use commitsmith::application::{App, Effect, Outcome};
 use commitsmith::infrastructure::process;
+
+/// Runs one effect the app asked for and feeds the fresh state back.
+///
+/// Everything except `LoadDiff` is a write: after it ran (or failed with a
+/// message) the branch list, the files list and the current branch are read
+/// again, and the diff closes — a reload must not leave a stale diff open.
+pub fn perform(app: &mut App, effect: Effect, root: &Path) {
+    let outcome = match effect {
+        Effect::Refresh => Ok(()),
+        Effect::LoadDiff { path, staged } => {
+            let text = commitsmith::infrastructure::git::diff_for(root, &path, staged);
+            app.set_diff(&path, staged, &text);
+            return;
+        }
+        Effect::Checkout(name) => {
+            commitsmith::infrastructure::git::checkout(root, &name).map_err(|error| error.reason())
+        }
+        Effect::CreateBranch(name) => commitsmith::infrastructure::git::create_branch(root, &name)
+            .map_err(|error| error.reason()),
+        Effect::Stage(paths) => {
+            commitsmith::infrastructure::git::stage(root, &paths).map_err(|error| error.reason())
+        }
+        Effect::Unstage(paths) => {
+            commitsmith::infrastructure::git::unstage(root, &paths).map_err(|error| error.reason())
+        }
+    };
+    if let Err(message) = outcome {
+        app.set_message(message);
+    }
+    app.close_diff();
+    app.set_branches(commitsmith::infrastructure::git::branches(root));
+    app.set_files(commitsmith::infrastructure::git::changes(root));
+    if let Some(info) = commitsmith::infrastructure::git::open(root) {
+        app.set_branch(info.branch);
+    }
+}
 
 /// Runs what the composer handed over; `None` means nothing to do.
 pub fn finish(outcome: Option<&Outcome>, dir: &Path) -> ExitCode {
@@ -71,7 +107,9 @@ mod tests {
     use std::process::ExitCode;
 
     use super::{commit_message, failure_text, finish};
-    use commitsmith::application::Outcome;
+    use commitsmith::application::repo::RepoInfo;
+    use commitsmith::application::{App, Effect, Field, Focus, Outcome};
+    use commitsmith::infrastructure::config::Config;
     use commitsmith::infrastructure::process::git;
 
     fn scratch(name: &str) -> PathBuf {
@@ -159,6 +197,103 @@ mod tests {
         );
         staged(&dir, "a.txt");
         assert_eq!(finish(Some(&commit), &dir), ExitCode::SUCCESS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn app_for(dir: &Path) -> App {
+        let mut app = App::new(
+            Config::conventional(),
+            Some(RepoInfo {
+                root: dir.to_path_buf(),
+                branch: "main".to_string(),
+            }),
+            false,
+        );
+        app.set_branches(commitsmith::infrastructure::git::branches(dir));
+        app.set_files(commitsmith::infrastructure::git::changes(dir));
+        app
+    }
+
+    #[test]
+    fn performing_a_stage_refreshes_the_file_list() {
+        let dir = repository("perform-stage");
+        staged(&dir, "a.txt");
+        git(&dir, &["commit", "-q", "-m", "feat: base"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "changed").unwrap();
+        let mut app = app_for(&dir);
+        assert!(!app.staging().files[0].is_staged());
+        super::perform(&mut app, Effect::Stage(vec!["a.txt".to_string()]), &dir);
+        assert!(app.staging().files[0].is_staged(), "{:?}", app.staging());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn performing_a_failed_stage_leaves_a_message() {
+        let dir = repository("perform-failed-stage");
+        staged(&dir, "a.txt");
+        git(&dir, &["commit", "-q", "-m", "feat: base"]).unwrap();
+        let mut app = app_for(&dir);
+        super::perform(&mut app, Effect::Stage(vec!["nope.txt".to_string()]), &dir);
+        let message = app.message().expect("git's complaint is shown");
+        assert!(
+            message.contains("nope.txt"),
+            "the reason names the path: {message}"
+        );
+        assert!(
+            !message.starts_with("the repository"),
+            "the generic lead-in is left out: {message}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn performing_a_checkout_refreshes_the_branch_and_reseeds() {
+        let dir = repository("perform-checkout");
+        staged(&dir, "a.txt");
+        git(&dir, &["commit", "-q", "-m", "feat: base"]).unwrap();
+        git(&dir, &["branch", "feature/ABC-12"]).unwrap();
+        let mut app = app_for(&dir);
+        super::perform(
+            &mut app,
+            Effect::Checkout("feature/ABC-12".to_string()),
+            &dir,
+        );
+        assert_eq!(app.repo().unwrap().branch, "feature/ABC-12");
+        assert_eq!(app.value(Field::Footer), "Refs ABC-12");
+        let heads: Vec<_> = app
+            .branch_rows()
+            .into_iter()
+            .filter(|row| row.starts_with('●'))
+            .collect();
+        assert_eq!(heads.len(), 1);
+        assert!(
+            heads[0].starts_with("● feature/ABC-12"),
+            "the new head is marked: {heads:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn loading_a_diff_fills_the_pane() {
+        let dir = repository("perform-diff");
+        staged(&dir, "a.txt");
+        git(&dir, &["commit", "-q", "-m", "feat: base"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "changed line\n").unwrap();
+        let mut app = app_for(&dir);
+        super::perform(
+            &mut app,
+            Effect::LoadDiff {
+                path: "a.txt".to_string(),
+                staged: false,
+            },
+            &dir,
+        );
+        let diff = app.diff().expect("the pane is open");
+        assert!(
+            diff.lines.iter().any(|line| line == "+changed line"),
+            "{diff:?}"
+        );
+        assert_eq!(app.focus(), Focus::Diff);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

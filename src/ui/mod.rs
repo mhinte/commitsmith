@@ -22,7 +22,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
-use crate::application::{App, Field, Focus, Section};
+use crate::application::workspace::DiffPane;
+use crate::application::{App, Effect, Field, Focus, Section};
 use crate::domain::text;
 use crate::domain::validate::{self, Severity};
 
@@ -53,18 +54,173 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_sidebar(frame, app, sidebar);
     let cursor = match app.section() {
         Section::Commit => draw_compose(frame, app, content),
-        Section::Branches | Section::History => {
+        Section::Branches => {
+            draw_branches(frame, app, content);
+            None
+        }
+        Section::History => {
             draw_content(frame, app, content);
             None
         }
     };
     draw_footer(frame, app, footer);
     draw_overlay(frame, app);
+    let new_branch = draw_new_branch(frame, app);
     if app.overlay().is_none() {
-        if let Some((x, y)) = cursor {
+        if let Some((x, y)) = new_branch.or(cursor) {
             frame.set_cursor_position(Position::new(x, y));
         }
     }
+}
+
+/// The branches section: the branch list on the left; the files, and the diff
+/// underneath them once one is open, on the right.
+fn draw_branches(frame: &mut Frame, app: &App, area: Rect) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(38), Constraint::Min(0)]).areas(area);
+    draw_list(
+        frame,
+        left,
+        "branches",
+        &app.branch_rows(),
+        app.branches().selected,
+        app.focus() == Focus::Branches,
+    );
+    let files_title = format!("files · {} staged", app.staging().staged_count());
+    match app.diff() {
+        Some(diff) => {
+            let [up, down] =
+                Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+                    .areas(right);
+            draw_list(
+                frame,
+                up,
+                &files_title,
+                &app.file_rows(),
+                app.staging().selected,
+                app.focus() == Focus::Files,
+            );
+            draw_diff(frame, app, down, diff);
+        }
+        None => draw_list(
+            frame,
+            right,
+            &files_title,
+            &app.file_rows(),
+            app.staging().selected,
+            app.focus() == Focus::Files,
+        ),
+    }
+}
+
+/// One list panel; the window follows the selection so the marked row stays in
+/// view, and the marked row is only lit when its panel has the keyboard.
+fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    rows: &[String],
+    selected: usize,
+    focused: bool,
+) {
+    let block = panel(title, focused);
+    if rows.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::styled(EMPTY, theme::muted())).block(block),
+            area,
+        );
+        return;
+    }
+    let visible = area.height.saturating_sub(2) as usize;
+    let offset = selected.saturating_sub(visible.saturating_sub(1));
+    let lines: Vec<Line> = rows
+        .iter()
+        .skip(offset)
+        .take(visible)
+        .enumerate()
+        .map(|(index, row)| {
+            if offset + index == selected {
+                let style = if focused {
+                    theme::focused_row()
+                } else {
+                    theme::idle_row()
+                };
+                Line::from(Span::styled(format!("{MARKER}{row}"), style))
+            } else {
+                Line::from(Span::styled(format!("  {row}"), theme::hint()))
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The diff of one file: added lines green, removed red, hunks marked.
+fn draw_diff(frame: &mut Frame, app: &App, area: Rect, diff: &DiffPane) {
+    let title = if diff.staged {
+        format!("diff · {} (staged)", diff.path)
+    } else {
+        format!("diff · {}", diff.path)
+    };
+    let block = panel(&title, app.focus() == Focus::Diff);
+    if diff.lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::styled("no diff here", theme::muted())).block(block),
+            area,
+        );
+        return;
+    }
+    let visible = area.height.saturating_sub(2) as usize;
+    let lines: Vec<Line> = diff
+        .lines
+        .iter()
+        .skip(diff.offset)
+        .take(visible)
+        .map(|line| {
+            let style = if line.starts_with('+') {
+                theme::ok()
+            } else if line.starts_with('-') {
+                theme::bad()
+            } else if line.starts_with("@@") {
+                theme::accent()
+            } else {
+                theme::hint()
+            };
+            Line::from(Span::styled(line.clone(), style))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The new-branch line, centred; returns where the cursor sits in the typed
+/// name.
+fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
+    let field = app.new_branch()?;
+    let area = frame.area();
+    let width = area.width.saturating_sub(8).min(48);
+    let height = 3;
+    let popup = Rect::new(
+        area.x + (area.width.saturating_sub(width)) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::focused_panel())
+        .title(" new branch ")
+        .title_style(theme::focused_label());
+    // The visible window follows the cursor so the cursor stays inside the box
+    // when the name gets longer than the box is wide.
+    let inner = width.saturating_sub(2) as usize;
+    let cursor_at = field.cursor.min(field.text.chars().count());
+    let offset = cursor_at.saturating_sub(inner.saturating_sub(1));
+    let shown: String = field.text.chars().skip(offset).take(inner).collect();
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(shown, theme::focused_value()))).block(block),
+        popup,
+    );
+    Some((popup.x + 1 + (cursor_at - offset) as u16, popup.y + 1))
 }
 
 /// The modal list, centred over whatever the section shows; the window follows
@@ -108,9 +264,17 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
-/// Draws and handles keys until the app says it is done.
-pub fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
+/// Draws and handles keys until the app says it is done. `executor` runs the
+/// effects the app asks for (git reads and writes) and feeds the results back.
+pub fn run(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    executor: &mut dyn FnMut(&mut App, Effect),
+) -> io::Result<()> {
     loop {
+        while let Some(effect) = app.take_effect() {
+            executor(app, effect);
+        }
         terminal.draw(|frame| draw(frame, app))?;
         if app.should_quit() {
             return Ok(());
@@ -256,8 +420,24 @@ fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// Repository on the left, keys on the right.
+/// Repository on the left, keys on the right; a message takes the whole row so
+/// the reason git gave stays readable instead of being clipped by the hints.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let repository = match app.repo() {
+        Some(repo) => Span::styled(format!(" {}", repo.branch), theme::accent()),
+        None => Span::styled(" no git repository", theme::warn()),
+    };
+    let marker: Style = theme::muted();
+    let mut spans = vec![Span::styled("⎇", marker), repository];
+    if let Some(message) = app.message() {
+        let first = message
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("");
+        spans.push(Span::styled(format!("  {first}"), theme::warn()));
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        return;
+    }
     let hints = app
         .key_hints()
         .into_iter()
@@ -267,15 +447,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys_width = (hints.chars().count() as u16).min(area.width);
     let [left, right] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(keys_width)]).areas(area);
-    let repository = match app.repo() {
-        Some(repo) => Span::styled(format!(" {}", repo.branch), theme::accent()),
-        None => Span::styled(" no git repository", theme::warn()),
-    };
-    let marker: Style = theme::muted();
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled("⎇", marker), repository])),
-        left,
-    );
+    frame.render_widget(Paragraph::new(Line::from(spans)), left);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(hints, theme::muted()))).right_aligned(),
         right,

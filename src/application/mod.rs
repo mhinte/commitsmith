@@ -7,15 +7,21 @@ pub mod form;
 pub mod input;
 pub mod overlay;
 pub mod repo;
+pub mod workspace;
 
+use std::collections::VecDeque;
+
+use crate::domain::branch;
 use crate::domain::commit;
 use crate::domain::history::PastCommit;
 use crate::domain::prefill;
 use crate::domain::repair;
 use crate::domain::validate::{self, Issue, Rules, Severity};
+use crate::domain::workspace::{BranchOverview, ChangedFile, FileState};
 use crate::infrastructure::config::Config;
 use form::Form;
 use overlay::Overlay;
+use workspace::{BranchList, DiffPane, Staging};
 
 /// The three places the sidebar leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +125,33 @@ pub enum Focus {
     Field(Field),
     Reuse,
     Checks,
+    Branches,
+    Files,
+    Diff,
+}
+
+/// What the app asks the git side to do; the application never runs git itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// Re-read branches and files, close the diff.
+    Refresh,
+    Checkout(String),
+    CreateBranch(String),
+    Stage(Vec<String>),
+    Unstage(Vec<String>),
+    /// Read the diff of one file and open the pane.
+    LoadDiff {
+        path: String,
+        staged: bool,
+    },
+}
+
+/// The one-line input for a new branch: type the name, `Enter` creates it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBranch {
+    pub text: String,
+    /// Cursor position, counted in characters.
+    pub cursor: usize,
 }
 
 /// What the composer hands back to the CLI when it closes.
@@ -144,9 +177,6 @@ const COMMIT_STOPS: [Focus; 9] = [
     Focus::Checks,
 ];
 
-/// Sections that have nothing focusable yet keep the sidebar as their only stop.
-const SIDEBAR_ONLY: [Focus; 1] = [Focus::Sidebar];
-
 /// Everything the terminal shows and every decision it makes.
 pub struct App {
     config: Config,
@@ -162,6 +192,12 @@ pub struct App {
     history: Vec<PastCommit>,
     overlay: Option<Overlay>,
     outcome: Option<Outcome>,
+    branch_list: BranchList,
+    staging: Staging,
+    diff: Option<DiffPane>,
+    new_branch: Option<NewBranch>,
+    message: Option<String>,
+    effects: VecDeque<Effect>,
     should_quit: bool,
 }
 
@@ -190,6 +226,12 @@ impl App {
             history: Vec::new(),
             overlay: None,
             outcome: None,
+            branch_list: BranchList::default(),
+            staging: Staging::default(),
+            diff: None,
+            new_branch: None,
+            message: None,
+            effects: VecDeque::new(),
             should_quit: false,
         };
         app.seed_type();
@@ -251,9 +293,15 @@ impl App {
         if self.overlay.is_some() {
             return vec![("↑↓", "select"), ("Enter", "take"), ("Esc", "close")];
         }
+        if self.new_branch.is_some() {
+            return vec![("Enter", "create"), ("Esc", "cancel")];
+        }
         match self.focus {
-            Focus::Sidebar if self.section != Section::Commit => {
+            Focus::Sidebar if self.section == Section::History => {
                 vec![("↑↓", "section"), ("Esc", "quit")]
+            }
+            Focus::Sidebar if self.section != Section::Commit => {
+                vec![("↑↓", "section"), ("Enter", "open"), ("Esc", "quit")]
             }
             Focus::Sidebar => vec![
                 ("↑↓", "section"),
@@ -277,6 +325,20 @@ impl App {
                 _ => vec![("Tab", "next"), ("Enter", "new line"), ("Esc", "back")],
             },
             Focus::Reuse => vec![("Enter", "pick"), ("Tab", "next"), ("Esc", "back")],
+            Focus::Branches => vec![
+                ("↑↓", "pick"),
+                ("Enter", "checkout"),
+                ("n", "new"),
+                ("Esc", "back"),
+            ],
+            Focus::Files => vec![
+                ("↑↓", "pick"),
+                ("Enter", "diff"),
+                ("space", "stage"),
+                ("r", "unstage"),
+                ("Esc", "back"),
+            ],
+            Focus::Diff => vec![("↑↓", "scroll"), ("Esc", "close")],
             Focus::Checks => vec![
                 ("Tab", "next"),
                 ("Enter", if self.commit_mode { "commit" } else { "write" }),
@@ -305,6 +367,123 @@ impl App {
         self.history = commits;
     }
 
+    /// The branches the list shows.
+    pub fn branches(&self) -> &BranchList {
+        &self.branch_list
+    }
+
+    /// The changed files the files list shows.
+    pub fn staging(&self) -> &Staging {
+        &self.staging
+    }
+
+    /// The open diff, when one is.
+    pub fn diff(&self) -> Option<&DiffPane> {
+        self.diff.as_ref()
+    }
+
+    /// The last message for the footer.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// The open new-branch input, when one is.
+    pub fn new_branch(&self) -> Option<&NewBranch> {
+        self.new_branch.as_ref()
+    }
+
+    /// The next thing to ask git for, if anything is waiting.
+    pub fn take_effect(&mut self) -> Option<Effect> {
+        self.effects.pop_front()
+    }
+
+    /// Fresh branches from `git for-each-ref`; keeps the selection by name.
+    pub fn set_branches(&mut self, overview: BranchOverview) {
+        self.branch_list.set(overview);
+    }
+
+    /// Fresh changes from `git status`; keeps the selection by path and closes
+    /// the diff when its file is gone.
+    pub fn set_files(&mut self, files: Vec<ChangedFile>) {
+        self.staging.set(files);
+        let gone = self
+            .diff
+            .as_ref()
+            .is_some_and(|diff| !self.staging.files.iter().any(|file| file.path == diff.path));
+        if gone {
+            self.close_diff();
+        }
+    }
+
+    /// A loaded diff opens the pane and takes the focus.
+    pub fn set_diff(&mut self, path: &str, staged: bool, text: &str) {
+        self.diff = Some(DiffPane::new(path, staged, text));
+        self.focus = Focus::Diff;
+    }
+
+    /// Closes the diff pane; the focus falls back to the files list.
+    pub fn close_diff(&mut self) {
+        if self.focus == Focus::Diff {
+            self.focus = Focus::Files;
+        }
+        self.diff = None;
+    }
+
+    /// A message for the footer; the next key press clears it.
+    pub fn set_message(&mut self, text: impl Into<String>) {
+        self.message = Some(text.into());
+    }
+
+    /// The branch changed (checkout, create): type and footer follow the branch
+    /// again as far as the user has not touched them.
+    pub fn set_branch(&mut self, branch: String) {
+        if let Some(repo) = self.repo.as_mut() {
+            repo.branch = branch;
+        }
+        self.seed_type();
+        self.seed_footer();
+    }
+
+    /// Rows of the branch list: head marker, name, ahead/behind.
+    pub fn branch_rows(&self) -> Vec<String> {
+        self.branch_list
+            .branches
+            .iter()
+            .map(|branch| {
+                let head = if branch.is_head { "● " } else { "  " };
+                let sync = if branch.is_remote {
+                    String::new()
+                } else {
+                    match branch::sync_label(self.branch_list.sync_of(&branch.name)) {
+                        Some(label) => format!(" {label}"),
+                        None => String::new(),
+                    }
+                };
+                format!("{head}{}{sync}", branch.name)
+            })
+            .collect()
+    }
+
+    /// Rows of the files list: the two state letters and the path.
+    pub fn file_rows(&self) -> Vec<String> {
+        self.staging
+            .files
+            .iter()
+            .map(|file| {
+                let codes = if file.worktree == Some(FileState::Untracked) {
+                    "??".to_string()
+                } else {
+                    format!(
+                        "{}{}",
+                        file.index.map(FileState::code).unwrap_or(' '),
+                        file.worktree.map(FileState::code).unwrap_or(' ')
+                    )
+                };
+                format!("{codes} {}", file.label())
+            })
+            .collect()
+    }
+
     /// The open list, when one is.
     pub fn overlay(&self) -> Option<&Overlay> {
         self.overlay.as_ref()
@@ -325,8 +504,13 @@ impl App {
     /// One key press. Modifiers are not consulted except to keep chords out of
     /// the text; the grammar is Tab, Enter, arrows, Esc, typing.
     pub fn handle_key(&mut self, key: input::Key) {
+        self.message = None;
         if self.overlay.is_some() {
             self.handle_overlay_key(key);
+            return;
+        }
+        if self.new_branch.is_some() {
+            self.handle_new_branch_key(key);
             return;
         }
         if matches!(key.code, input::Code::Tab | input::Code::BackTab) {
@@ -346,7 +530,155 @@ impl App {
                 input::Code::Esc => self.focus = Focus::Sidebar,
                 _ => {}
             },
+            Focus::Branches => self.handle_branches_key(key),
+            Focus::Files => self.handle_files_key(key),
+            Focus::Diff => self.handle_diff_key(key),
         }
+    }
+
+    /// The keys of the branch list: pick, check out, new, back.
+    fn handle_branches_key(&mut self, key: input::Key) {
+        match key.code {
+            input::Code::Esc => self.focus = Focus::Sidebar,
+            input::Code::Up => self.branch_list.step(-1),
+            input::Code::Down => self.branch_list.step(1),
+            input::Code::Enter => self.checkout_selected(),
+            input::Code::Char('n') => self.open_new_branch(),
+            _ => {}
+        }
+    }
+
+    /// Enter on a branch row checks it out; the head row does nothing (remote
+    /// rows go out by their short name, git creates the tracking branch).
+    fn checkout_selected(&mut self) {
+        let Some(branch) = self.branch_list.selected() else {
+            return;
+        };
+        if branch.is_head {
+            return;
+        }
+        let name = branch.checkout_name();
+        self.effects.push_back(Effect::Checkout(name));
+    }
+
+    /// The keys of the files list: pick, diff, stage, unstage, back.
+    fn handle_files_key(&mut self, key: input::Key) {
+        match key.code {
+            input::Code::Esc => self.focus = Focus::Sidebar,
+            input::Code::Up => self.staging.step(-1),
+            input::Code::Down => self.staging.step(1),
+            input::Code::Enter | input::Code::Char('v') => self.open_diff(),
+            input::Code::Char(' ') => self.stage_selected(),
+            input::Code::Char('r') => self.unstage_selected(),
+            _ => {}
+        }
+    }
+
+    /// Asks for the diff of the selected file; a staged change is preferred when
+    /// the file has both.
+    fn open_diff(&mut self) {
+        let Some(file) = self.staging.selected() else {
+            return;
+        };
+        if !file.is_staged() && !file.is_unstaged() {
+            return;
+        }
+        self.effects.push_back(Effect::LoadDiff {
+            path: file.path.clone(),
+            staged: file.is_staged(),
+        });
+    }
+
+    /// Stages the selected file, only when it has something unstaged.
+    fn stage_selected(&mut self) {
+        let Some(file) = self.staging.selected() else {
+            return;
+        };
+        if !file.is_unstaged() {
+            return;
+        }
+        self.effects.push_back(Effect::Stage(paths_of(file)));
+    }
+
+    /// Unstages the selected file, only when the index holds a change for it.
+    fn unstage_selected(&mut self) {
+        let Some(file) = self.staging.selected() else {
+            return;
+        };
+        if !file.is_staged() {
+            return;
+        }
+        self.effects.push_back(Effect::Unstage(paths_of(file)));
+    }
+
+    /// The keys of the diff pane: scroll and leave; `v` leaves like `Esc`.
+    fn handle_diff_key(&mut self, key: input::Key) {
+        match key.code {
+            input::Code::Esc | input::Code::Char('v') => self.close_diff(),
+            input::Code::Up => self.scroll_diff(-1),
+            input::Code::Down => self.scroll_diff(1),
+            input::Code::PageUp => self.scroll_diff(-10),
+            input::Code::PageDown => self.scroll_diff(10),
+            _ => {}
+        }
+    }
+
+    fn scroll_diff(&mut self, delta: isize) {
+        if let Some(diff) = self.diff.as_mut() {
+            diff.scroll(delta);
+        }
+    }
+
+    /// `n`: start a new branch by typing its name.
+    fn open_new_branch(&mut self) {
+        self.new_branch = Some(NewBranch {
+            text: String::new(),
+            cursor: 0,
+        });
+    }
+
+    /// The keys of the new-branch line: text, Enter creates, Esc cancels.
+    fn handle_new_branch_key(&mut self, key: input::Key) {
+        let Some(mut field) = self.new_branch.take() else {
+            return;
+        };
+        match key.code {
+            input::Code::Esc => return,
+            input::Code::Enter => {
+                let name = field.text.trim().to_string();
+                if !name.is_empty() {
+                    self.effects.push_back(Effect::CreateBranch(name));
+                    return;
+                }
+            }
+            input::Code::Backspace => {
+                if field.cursor > 0 && field.cursor <= field.text.chars().count() {
+                    let mut chars: Vec<char> = field.text.chars().collect();
+                    chars.remove(field.cursor - 1);
+                    field.text = chars.into_iter().collect();
+                    field.cursor -= 1;
+                }
+            }
+            input::Code::Delete => {
+                let mut chars: Vec<char> = field.text.chars().collect();
+                if field.cursor < chars.len() {
+                    chars.remove(field.cursor);
+                    field.text = chars.into_iter().collect();
+                }
+            }
+            input::Code::Left => field.cursor = field.cursor.saturating_sub(1),
+            input::Code::Right => field.cursor = (field.cursor + 1).min(field.text.chars().count()),
+            input::Code::Home => field.cursor = 0,
+            input::Code::End => field.cursor = field.text.chars().count(),
+            input::Code::Char(c) if Self::is_text_key(key, c) => {
+                let mut chars: Vec<char> = field.text.chars().collect();
+                chars.insert(field.cursor.min(chars.len()), c);
+                field.text = chars.into_iter().collect();
+                field.cursor += 1;
+            }
+            _ => {}
+        }
+        self.new_branch = Some(field);
     }
 
     /// The sidebar: arrows change the section, Enter walks into it, Esc quits.
@@ -354,10 +686,11 @@ impl App {
         match key.code {
             input::Code::Up => self.step_section(-1),
             input::Code::Down => self.step_section(1),
-            input::Code::Enter if self.section == Section::Commit => {
-                self.focus = Focus::Field(Field::Type);
-            }
-            input::Code::Enter => {}
+            input::Code::Enter => match self.section {
+                Section::Commit => self.focus = Focus::Field(Field::Type),
+                Section::Branches => self.focus = Focus::Branches,
+                Section::History => {}
+            },
             input::Code::Esc => self.should_quit = true,
             _ => {}
         }
@@ -672,10 +1005,17 @@ impl App {
     }
 
     /// The stops the focus can reach in the current section.
-    fn stops(&self) -> &'static [Focus] {
+    fn stops(&self) -> Vec<Focus> {
         match self.section {
-            Section::Commit => &COMMIT_STOPS,
-            Section::Branches | Section::History => &SIDEBAR_ONLY,
+            Section::Commit => COMMIT_STOPS.to_vec(),
+            Section::Branches => {
+                let mut stops = vec![Focus::Sidebar, Focus::Branches, Focus::Files];
+                if self.diff.is_some() {
+                    stops.push(Focus::Diff);
+                }
+                stops
+            }
+            Section::History => vec![Focus::Sidebar],
         }
     }
 
@@ -698,13 +1038,26 @@ impl App {
         }
     }
 
-    /// Moves the section by `delta`, stopping at the ends of the sidebar.
+    /// Moves the section by `delta`, stopping at the ends of the sidebar. A
+    /// change closes the diff, and entering `branches` asks for fresh lists.
     fn step_section(&mut self, delta: isize) {
         let position = self.section.index();
         let last = Section::ALL.len() - 1;
         let next = position.saturating_add_signed(delta).min(last);
+        let changed = Section::ALL[next] != self.section;
         self.section = Section::ALL[next];
+        if changed {
+            self.close_diff();
+            if self.section == Section::Branches {
+                self.effects.push_back(Effect::Refresh);
+            }
+        }
     }
+}
+
+/// Both sides of a move, the path otherwise, as owned strings for an effect.
+fn paths_of(file: &ChangedFile) -> Vec<String> {
+    file.paths().into_iter().map(str::to_string).collect()
 }
 
 #[cfg(test)]
