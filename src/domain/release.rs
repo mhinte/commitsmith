@@ -320,9 +320,39 @@ pub fn prepend(existing: &str, version: &SemVer, section: &str) -> String {
     }
 }
 
+/// The file name of an exported release note, derived from the window it
+/// covers, e.g. `branch-main` → `RELEASE-NOTES-BRANCH-MAIN.md`,
+/// `last-20-commits` → `RELEASE-NOTES-LAST-20-COMMITS.md`,
+/// `tag-v1.2.0` → `RELEASE-NOTES-TAG-V1-2-0.md`.
+///
+/// The name says which window produced the file: a note named only after a
+/// version cannot be told apart from another window's.
+pub fn note_name(window: &str) -> String {
+    let slug = crate::domain::slug::BranchSlug::from_text(window)
+        .map(|slug| slug.as_str().to_uppercase())
+        .unwrap_or_else(|_| "ALL".to_string());
+    format!("RELEASE-NOTES-{slug}.md")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_note_name_names_the_window() {
+        assert_eq!(note_name("branch-main"), "RELEASE-NOTES-BRANCH-MAIN.md");
+        assert_eq!(
+            note_name("last-20-commits"),
+            "RELEASE-NOTES-LAST-20-COMMITS.md"
+        );
+        assert_eq!(note_name("tag-v1.2.0"), "RELEASE-NOTES-TAG-V1-2-0.md");
+        assert_eq!(
+            note_name("no-tag"),
+            "RELEASE-NOTES-NO-TAG.md",
+            "a repository without tags says so instead of pretending"
+        );
+        assert_eq!(note_name("branch-this"), "RELEASE-NOTES-BRANCH-THIS.md");
+    }
 
     fn commit(kind: &str, scope: Option<&str>, summary: &str, body: &str) -> PastCommit {
         PastCommit {
