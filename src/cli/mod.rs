@@ -4,20 +4,43 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
+use commitsmith::application::history::Basis;
 use commitsmith::application::{App, Effect, Outcome};
+use commitsmith::domain::release::{self, ReleasePlan};
+use commitsmith::infrastructure::clock;
 use commitsmith::infrastructure::process;
 
 /// Runs one effect the app asked for and feeds the fresh state back.
 ///
-/// Everything except `LoadDiff` is a write: after it ran (or failed with a
-/// message) the branch list, the files list and the current branch are read
-/// again, and the diff closes — a reload must not leave a stale diff open.
+/// Everything except `LoadDiff`, `Plan` and `Export` is a write: after it ran
+/// (or failed with a message) the branch list, the files list and the current
+/// branch are read again, and the diff closes — a reload must not leave a stale
+/// diff open.
 pub fn perform(app: &mut App, effect: Effect, root: &Path) {
+    if let Effect::LoadDiff { path, staged } = &effect {
+        let text = commitsmith::infrastructure::git::diff_for(root, path, *staged);
+        app.set_diff(path, *staged, &text);
+        return;
+    }
+    if let Effect::Export { name } = &effect {
+        let Some(plan) = app.plan().cloned() else {
+            app.set_message("nothing to export yet");
+            return;
+        };
+        let text = release::render_section(&plan, Some(&clock::today()));
+        match std::fs::write(root.join(name), text) {
+            Ok(()) => app.set_message(format!("wrote {name}")),
+            Err(error) => app.set_message(format!("cannot write {name}: {error}")),
+        }
+        return;
+    }
     let outcome = match effect {
         Effect::Refresh => Ok(()),
-        Effect::LoadDiff { path, staged } => {
-            let text = commitsmith::infrastructure::git::diff_for(root, &path, staged);
-            app.set_diff(&path, staged, &text);
+        Effect::Plan { basis, base, note } => {
+            app.set_plan(
+                build_plan(root, basis, base.as_deref(), app.config().history_depth),
+                note,
+            );
             return;
         }
         Effect::Checkout(name) => {
@@ -31,6 +54,7 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
         Effect::Unstage(paths) => {
             commitsmith::infrastructure::git::unstage(root, &paths).map_err(|error| error.reason())
         }
+        Effect::LoadDiff { .. } | Effect::Export { .. } => unreachable!("handled above"),
     };
     if let Err(message) = outcome {
         app.set_message(message);
@@ -41,6 +65,27 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
     if let Some(info) = commitsmith::infrastructure::git::open(root) {
         app.set_branch(info.branch);
     }
+}
+
+/// Reads the commits the chosen window counts and builds the plan from them.
+///
+/// `Branch` measures against the merge base with `base`; `Tag` since the newest
+/// version tag; `Recent(n)` simply the last n commits.
+fn build_plan(root: &Path, basis: Basis, base: Option<&str>, depth: usize) -> ReleasePlan {
+    let tags = commitsmith::infrastructure::git::tags(root);
+    let last = ReleasePlan::latest_tag(&tags);
+    let limit = depth.min(2000);
+    let commits = match basis {
+        Basis::Tag => commitsmith::infrastructure::git::commits_since(root, last.as_deref(), limit),
+        Basis::Recent(count) => commitsmith::infrastructure::git::commits_since(root, None, count),
+        Basis::Branch => match base {
+            Some(base) => commitsmith::infrastructure::git::commits_not_on(root, base, limit),
+            None => commitsmith::infrastructure::git::commits_since(root, None, limit),
+        },
+    };
+    let mut plan = ReleasePlan::build(last.as_deref(), commits);
+    plan.basis = basis.label_for(base);
+    plan
 }
 
 /// Runs what the composer handed over; `None` means nothing to do.

@@ -4,6 +4,7 @@
 //! drawing layer reads what [`App`] exposes.
 
 pub mod form;
+pub mod history;
 pub mod input;
 pub mod overlay;
 pub mod repo;
@@ -15,11 +16,13 @@ use crate::domain::branch;
 use crate::domain::commit;
 use crate::domain::history::PastCommit;
 use crate::domain::prefill;
+use crate::domain::release;
 use crate::domain::repair;
 use crate::domain::validate::{self, Issue, Rules, Severity};
 use crate::domain::workspace::{BranchOverview, ChangedFile, FileState};
 use crate::infrastructure::config::Config;
 use form::Form;
+use history::{HistoryView, LogMark};
 use overlay::Overlay;
 use workspace::{BranchList, DiffPane, Staging};
 
@@ -128,6 +131,8 @@ pub enum Focus {
     Branches,
     Files,
     Diff,
+    Log,
+    Release,
 }
 
 /// What the app asks the git side to do; the application never runs git itself.
@@ -143,6 +148,18 @@ pub enum Effect {
     LoadDiff {
         path: String,
         staged: bool,
+    },
+    /// Build the release plan for `basis` (measured against `base` when
+    /// branching); `note` puts the headline into the footer — `b` wants that,
+    /// entering the section does not.
+    Plan {
+        basis: history::Basis,
+        base: Option<String>,
+        note: bool,
+    },
+    /// Write the release section to `root/name`.
+    Export {
+        name: String,
     },
 }
 
@@ -190,6 +207,8 @@ pub struct App {
     /// What the repair corrected on the last commit attempt.
     fixes: Vec<String>,
     history: Vec<PastCommit>,
+    history_view: HistoryView,
+    marks: Vec<(String, LogMark)>,
     overlay: Option<Overlay>,
     outcome: Option<Outcome>,
     branch_list: BranchList,
@@ -224,6 +243,8 @@ impl App {
             issues: Vec::new(),
             fixes: Vec::new(),
             history: Vec::new(),
+            history_view: HistoryView::default(),
+            marks: Vec::new(),
             overlay: None,
             outcome: None,
             branch_list: BranchList::default(),
@@ -297,9 +318,6 @@ impl App {
             return vec![("Enter", "create"), ("Esc", "cancel")];
         }
         match self.focus {
-            Focus::Sidebar if self.section == Section::History => {
-                vec![("↑↓", "section"), ("Esc", "quit")]
-            }
             Focus::Sidebar if self.section != Section::Commit => {
                 vec![("↑↓", "section"), ("Enter", "open"), ("Esc", "quit")]
             }
@@ -339,6 +357,13 @@ impl App {
                 ("Esc", "back"),
             ],
             Focus::Diff => vec![("↑↓", "scroll"), ("Esc", "close")],
+            Focus::Log => vec![
+                ("↑↓", "pick"),
+                ("b", "basis"),
+                ("e", "export"),
+                ("Esc", "back"),
+            ],
+            Focus::Release => vec![("↑↓", "scroll"), ("Esc", "back")],
             Focus::Checks => vec![
                 ("Tab", "next"),
                 ("Enter", if self.commit_mode { "commit" } else { "write" }),
@@ -362,9 +387,147 @@ impl App {
         &self.history
     }
 
-    /// The commits read before the app was built.
+    /// The commits read before the app was built; the lint marks for all of
+    /// them are computed here once, so drawing never lints.
     pub fn set_history(&mut self, commits: Vec<PastCommit>) {
+        self.marks = commits
+            .iter()
+            .map(|commit| (commit.id.clone(), history::judge(commit, &self.rules)))
+            .collect();
         self.history = commits;
+        let last = self.history.len().saturating_sub(1);
+        self.history_view.selected = self.history_view.selected.min(last);
+    }
+
+    /// The log's selection, the basis and the plan.
+    pub fn history_view(&self) -> &HistoryView {
+        &self.history_view
+    }
+
+    /// The release plan, once built.
+    pub fn plan(&self) -> Option<&release::ReleasePlan> {
+        self.history_view.plan.as_ref()
+    }
+
+    /// Stores a fresh plan; a `note` puts the headline into the footer.
+    pub fn set_plan(&mut self, plan: release::ReleasePlan, note: bool) {
+        if note {
+            self.message = Some(plan.headline());
+        }
+        self.history_view.plan = Some(plan);
+        self.history_view.scroll = 0;
+    }
+
+    /// The branch this one was forked from: `main`, `master` or their remote
+    /// counterparts, in that order — the first that the branch list knows.
+    pub fn base_branch(&self) -> Option<String> {
+        ["main", "master", "origin/main", "origin/master"]
+            .into_iter()
+            .find(|candidate| {
+                self.branch_list
+                    .branches
+                    .iter()
+                    .any(|branch| branch.name == *candidate)
+            })
+            .map(str::to_string)
+    }
+
+    /// How a past commit is marked: its cached verdict, a merge is never red.
+    pub fn log_mark(&self, commit: &PastCommit) -> Severity {
+        if commit.merge {
+            return Severity::Info;
+        }
+        self.marks
+            .iter()
+            .find(|(id, _)| id == &commit.id)
+            .map(|(_, mark)| mark.severity)
+            .unwrap_or_else(|| history::severity_of(&self.log_issues(commit)))
+    }
+
+    /// The findings for a past commit, so the details pane can say what broke.
+    pub fn log_issues(&self, commit: &PastCommit) -> Vec<Issue> {
+        if commit.merge {
+            return Vec::new();
+        }
+        self.marks
+            .iter()
+            .find(|(id, _)| id == &commit.id)
+            .map(|(_, mark)| mark.issues.clone())
+            .unwrap_or_else(|| validate::lint_with(&history::lint_text(commit), &self.rules))
+    }
+
+    /// Rows of the log: mark, short id, type with scope, summary.
+    pub fn log_rows(&self) -> Vec<String> {
+        self.history
+            .iter()
+            .map(|commit| {
+                let mark = match self.log_mark(commit) {
+                    Severity::Error => '✗',
+                    Severity::Warning => '▲',
+                    Severity::Info => '✓',
+                };
+                let kind = match (&commit.kind, &commit.scope) {
+                    _ if commit.merge => "merge".to_string(),
+                    (Some(kind), Some(scope)) => format!("{kind}({scope})"),
+                    (Some(kind), None) => kind.clone(),
+                    _ => "plain".to_string(),
+                };
+                format!("{mark} {} {kind} {}", commit.short_id, commit.summary)
+            })
+            .collect()
+    }
+
+    /// What the details pane shows for the selected commit.
+    pub fn detail_lines(&self) -> Vec<String> {
+        let Some(commit) = self.history_view.selected_commit(&self.history) else {
+            return Vec::new();
+        };
+        let mut lines = vec![commit.header(), String::new()];
+        if !commit.body.trim().is_empty() {
+            for line in commit.body.lines().take(12) {
+                lines.push(line.to_string());
+            }
+            lines.push(String::new());
+        }
+        lines.push(format!("{} · {}", commit.author, commit.date));
+        let findings: Vec<Issue> = self
+            .log_issues(commit)
+            .into_iter()
+            .filter(|issue| issue.severity != Severity::Info)
+            .collect();
+        if findings.is_empty() {
+            lines.push("✓ would pass the hook today".to_string());
+        } else {
+            for issue in findings.iter().take(6) {
+                let mark = match issue.severity {
+                    Severity::Error => '✗',
+                    Severity::Warning => '▲',
+                    Severity::Info => '·',
+                };
+                lines.push(format!("{mark} {}: {}", issue.field, issue.message));
+            }
+        }
+        if !commit.files.is_empty() {
+            lines.push(String::new());
+            for file in commit.files.iter().take(8) {
+                lines.push(file.clone());
+            }
+        }
+        lines
+    }
+
+    /// The release pane: the headline, then the rendered section.
+    pub fn release_lines(&self) -> Vec<String> {
+        let Some(plan) = &self.history_view.plan else {
+            return Vec::new();
+        };
+        let mut lines = vec![plan.headline(), String::new()];
+        lines.extend(
+            release::render_section(plan, None)
+                .lines()
+                .map(str::to_string),
+        );
+        lines
     }
 
     /// The branches the list shows.
@@ -533,7 +696,75 @@ impl App {
             Focus::Branches => self.handle_branches_key(key),
             Focus::Files => self.handle_files_key(key),
             Focus::Diff => self.handle_diff_key(key),
+            Focus::Log => self.handle_log_key(key),
+            Focus::Release => self.handle_release_key(key),
         }
+    }
+
+    /// The keys of the log: pick, switch the basis, export, back.
+    fn handle_log_key(&mut self, key: input::Key) {
+        let last = self.history.len().saturating_sub(1);
+        match key.code {
+            input::Code::Esc => self.focus = Focus::Sidebar,
+            input::Code::Up => {
+                self.history_view.selected = self.history_view.selected.saturating_sub(1)
+            }
+            input::Code::Down => {
+                self.history_view.selected = (self.history_view.selected + 1).min(last)
+            }
+            input::Code::PageUp => {
+                self.history_view.selected = self.history_view.selected.saturating_sub(10)
+            }
+            input::Code::PageDown => {
+                self.history_view.selected = (self.history_view.selected + 10).min(last)
+            }
+            input::Code::Home => self.history_view.selected = 0,
+            input::Code::End => self.history_view.selected = last,
+            input::Code::Char('b') => {
+                self.history_view.basis = self.history_view.basis.next();
+                self.history_view.scroll = 0;
+                self.effects.push_back(Effect::Plan {
+                    basis: self.history_view.basis,
+                    base: self.base_branch(),
+                    note: true,
+                });
+            }
+            input::Code::Char('e') => self.export_release(),
+            _ => {}
+        }
+    }
+
+    /// `e`: the release section goes into a file named after its window.
+    fn export_release(&mut self) {
+        let Some(plan) = &self.history_view.plan else {
+            self.message = Some("nothing to export yet".to_string());
+            return;
+        };
+        let window = self
+            .history_view
+            .basis
+            .window(self.base_branch().as_deref(), plan.last_tag.as_deref());
+        self.effects.push_back(Effect::Export {
+            name: release::note_name(&window),
+        });
+    }
+
+    /// The keys of the release pane: scroll and leave.
+    fn handle_release_key(&mut self, key: input::Key) {
+        match key.code {
+            input::Code::Esc => self.focus = Focus::Log,
+            input::Code::Up => self.scroll_release(-1),
+            input::Code::Down => self.scroll_release(1),
+            input::Code::PageUp => self.scroll_release(-10),
+            input::Code::PageDown => self.scroll_release(10),
+            _ => {}
+        }
+    }
+
+    fn scroll_release(&mut self, delta: isize) {
+        let last = self.release_lines().len().saturating_sub(1) as isize;
+        let next = (self.history_view.scroll as isize + delta).clamp(0, last.max(0));
+        self.history_view.scroll = next as usize;
     }
 
     /// The keys of the branch list: pick, check out, new, back.
@@ -689,7 +920,7 @@ impl App {
             input::Code::Enter => match self.section {
                 Section::Commit => self.focus = Focus::Field(Field::Type),
                 Section::Branches => self.focus = Focus::Branches,
-                Section::History => {}
+                Section::History => self.focus = Focus::Log,
             },
             input::Code::Esc => self.should_quit = true,
             _ => {}
@@ -1015,7 +1246,7 @@ impl App {
                 }
                 stops
             }
-            Section::History => vec![Focus::Sidebar],
+            Section::History => vec![Focus::Sidebar, Focus::Log, Focus::Release],
         }
     }
 
@@ -1048,8 +1279,17 @@ impl App {
         self.section = Section::ALL[next];
         if changed {
             self.close_diff();
-            if self.section == Section::Branches {
-                self.effects.push_back(Effect::Refresh);
+            match self.section {
+                Section::Branches => self.effects.push_back(Effect::Refresh),
+                Section::History => {
+                    self.history_view.scroll = 0;
+                    self.effects.push_back(Effect::Plan {
+                        basis: self.history_view.basis,
+                        base: self.base_branch(),
+                        note: false,
+                    });
+                }
+                Section::Commit => {}
             }
         }
     }

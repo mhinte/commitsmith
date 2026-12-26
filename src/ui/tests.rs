@@ -314,8 +314,8 @@ fn the_empty_sections_do_not_advertise_dead_keys() {
     let footer = footer_row(&render(&app, 80, 24));
     assert!(footer.contains("quit"), "{footer:?}");
     assert!(
-        !footer.contains("open"),
-        "history is still empty: {footer:?}"
+        footer.contains("open"),
+        "history can be entered too: {footer:?}"
     );
     assert!(!footer.contains("Tab"), "{footer:?}");
 }
