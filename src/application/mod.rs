@@ -8,9 +8,11 @@ pub mod input;
 pub mod overlay;
 pub mod repo;
 
+use crate::domain::commit;
 use crate::domain::history::PastCommit;
 use crate::domain::prefill;
-use crate::domain::validate::{self, Issue, Rules};
+use crate::domain::repair;
+use crate::domain::validate::{self, Issue, Rules, Severity};
 use crate::infrastructure::config::Config;
 use form::Form;
 use overlay::Overlay;
@@ -155,6 +157,8 @@ pub struct App {
     form: Form,
     rules: Rules,
     issues: Vec<Issue>,
+    /// What the repair corrected on the last commit attempt.
+    fixes: Vec<String>,
     history: Vec<PastCommit>,
     overlay: Option<Overlay>,
     outcome: Option<Outcome>,
@@ -182,6 +186,7 @@ impl App {
             form: Form::with_kind(kind),
             rules,
             issues: Vec::new(),
+            fixes: Vec::new(),
             history: Vec::new(),
             overlay: None,
             outcome: None,
@@ -230,6 +235,11 @@ impl App {
     /// What the checks pane lists for the current form.
     pub fn issues(&self) -> &[Issue] {
         &self.issues
+    }
+
+    /// What the repair corrected on the last commit attempt.
+    pub fn fixes(&self) -> &[String] {
+        &self.fixes
     }
 
     /// What the composer hands back when it closes, if it finished.
@@ -283,13 +293,11 @@ impl App {
                 input::Code::Esc => self.focus = Focus::Sidebar,
                 _ => {}
             },
-            Focus::Checks => {
-                // Enter on the checks pane arrives with the next task; Esc
-                // already goes back to the sidebar.
-                if key.code == input::Code::Esc {
-                    self.focus = Focus::Sidebar;
-                }
-            }
+            Focus::Checks => match key.code {
+                input::Code::Enter => self.finish(),
+                input::Code::Esc => self.focus = Focus::Sidebar,
+                _ => {}
+            },
         }
     }
 
@@ -345,6 +353,45 @@ impl App {
         let inserted = self.form.insert(field, c);
         if inserted {
             self.edited(field);
+        }
+    }
+
+    /// Enter on the checks pane: repair what is unambiguous, refuse while an
+    /// error is left, otherwise hand the message back to the CLI.
+    fn finish(&mut self) {
+        self.repair_message();
+        self.revalidate();
+        if let Some(issue) = self
+            .issues
+            .iter()
+            .find(|issue| issue.severity == Severity::Error)
+        {
+            let field = Field::from_name(issue.field).unwrap_or(Field::Subject);
+            self.focus_on(field);
+            return;
+        }
+        let message = self.form.commit.render();
+        self.outcome = Some(if self.commit_mode {
+            Outcome::Commit(message)
+        } else {
+            Outcome::Write(message)
+        });
+        self.should_quit = true;
+    }
+
+    /// Runs the repair over the rendered message and loads the result back into
+    /// the form, recording what was fixed. A message that does not parse stays
+    /// as the user wrote it.
+    fn repair_message(&mut self) {
+        let rendered = self.form.commit.render();
+        let repaired = repair::repair(&rendered);
+        if repaired.fixes.is_empty() {
+            return;
+        }
+        let parsed = commit::parse(&repaired.text);
+        if parsed.header_ok {
+            self.form.load(parsed.commit);
+            self.fixes = repaired.fixes.into_iter().map(|fix| fix.what).collect();
         }
     }
 
@@ -434,6 +481,7 @@ impl App {
         let Some(overlay) = self.overlay.take() else {
             return;
         };
+        self.fixes.clear();
         match overlay {
             Overlay::Type { items, selected } => {
                 if let Some(item) = items.get(selected) {
@@ -493,6 +541,7 @@ impl App {
     /// Something in `field` changed: revalidate, and bring the footer's
     /// suggestion back when the field was emptied.
     fn edited(&mut self, field: Field) {
+        self.fixes.clear();
         if field == Field::Footer && self.form.commit.footer.trim().is_empty() {
             self.form.footer_seed = None;
             self.seed_footer();

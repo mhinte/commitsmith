@@ -562,3 +562,89 @@ fn the_overlay_rows_carry_numbers_emoji_and_labels() {
     assert!(reuse[0].contains("feat(api)"), "{:?}", reuse[0]);
     assert!(reuse[0].contains("speed it up"), "{:?}", reuse[0]);
 }
+
+fn type_subject(app: &mut App, text: &str) {
+    walk_to(app, Focus::Field(Field::Subject));
+    for c in text.chars() {
+        press(app, Code::Char(c));
+    }
+}
+
+#[test]
+fn committing_with_errors_stays_open_and_focuses_the_first_error() {
+    let mut app = app();
+    walk_to(&mut app, Focus::Checks);
+    press(&mut app, Code::Enter);
+    assert!(app.outcome().is_none());
+    assert!(!app.should_quit());
+    assert_eq!(app.focus(), Focus::Field(Field::Subject));
+}
+
+#[test]
+fn warnings_do_not_block() {
+    let mut app = app();
+    type_subject(&mut app, "Add the thing");
+    walk_to(&mut app, Focus::Checks);
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        app.outcome(),
+        Some(&super::Outcome::Write("feat: Add the thing".to_string()))
+    );
+    assert!(app.should_quit());
+}
+
+#[test]
+fn a_clean_commit_sets_the_outcome_and_quits() {
+    let mut app = app();
+    type_subject(&mut app, "add the thing");
+    walk_to(&mut app, Focus::Checks);
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        app.outcome(),
+        Some(&super::Outcome::Write("feat: add the thing".to_string()))
+    );
+    assert!(app.should_quit());
+}
+
+#[test]
+fn with_commit_mode_the_outcome_commits() {
+    let mut app = App::new(Config::conventional(), None, true);
+    type_subject(&mut app, "add the thing");
+    walk_to(&mut app, Focus::Checks);
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        app.outcome(),
+        Some(&super::Outcome::Commit("feat: add the thing".to_string()))
+    );
+}
+
+#[test]
+fn the_trailing_period_is_repaired_on_commit() {
+    let mut app = app();
+    type_subject(&mut app, "add the thing.");
+    walk_to(&mut app, Focus::Checks);
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        app.outcome(),
+        Some(&super::Outcome::Write("feat: add the thing".to_string()))
+    );
+    assert!(
+        app.fixes().iter().any(|fix| fix.contains("period")),
+        "fixes: {:?}",
+        app.fixes()
+    );
+}
+
+#[test]
+fn fixes_are_cleared_by_the_next_edit() {
+    let mut app = app();
+    type_subject(&mut app, &format!("{}.", "x".repeat(80)));
+    walk_to(&mut app, Focus::Checks);
+    press(&mut app, Code::Enter);
+    assert!(app.outcome().is_none(), "80 characters are still an error");
+    assert!(!app.should_quit());
+    assert_eq!(app.focus(), Focus::Field(Field::Subject));
+    assert!(!app.fixes().is_empty(), "the repair reports the period");
+    press(&mut app, Code::Backspace);
+    assert!(app.fixes().is_empty());
+}
