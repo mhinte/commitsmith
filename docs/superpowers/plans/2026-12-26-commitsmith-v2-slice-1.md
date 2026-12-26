@@ -19,7 +19,8 @@
 - Sidebar-Labels: `commit`, `branches`, `history`.
 - Mindestgröße `60×20`; darunter eine Zeile „terminal too small".
 - Terminal wie V1: `ratatui::init()` / `ratatui::restore()`, keine Maus-Capture.
-- Commits: Conventional Commits, Englisch, Subjekt ≤ 50 Zeichen, kein Punkt am Ende; ein Commit pro Task.
+- Commits: Conventional Commits, Englisch, Subjekt möglichst ≤ 50, höchstens 72 Zeichen,
+  kein Punkt am Ende; ein Commit pro Task.
 
 ## Review Focus
 
@@ -445,8 +446,10 @@ match result {
 - [x] **Step 4: Smoke**
 
 `cargo build --quiet`; `./target/debug/commitsmith --version` → `commitsmith 0.1.0`;
-`python3 ../commitsmith/scripts/probe_tui.py --bin "$PWD/target/debug/commitsmith" --keys "esc" --cwd "$PWD"`
-→ Prozess endet, letzter Frame zeigt die Sidebar.
+PTY-Probe (Ad-hoc-Skript, nicht im Repo — V1 hat kein `probe_tui.py`): Binary in einem
+80×24-PTY starten, Frame lesen, `Esc` senden → Prozess endet mit Code 0, Frame enthält
+`▸ commit`, `branches`, `history`, `Esc`; dasselbe ohne Git-Repo zeigt
+`no git repository`.
 
 - [x] **Step 5: Gate, Commit**
 
