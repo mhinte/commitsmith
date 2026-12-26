@@ -117,6 +117,32 @@ async fn the_built_pwa_is_served_with_spa_fallback_but_the_api_stays_json() {
     assert_eq!(content_type, "text/javascript; charset=utf-8");
     assert_eq!(body, "console.log(1)");
 
+    // Hashed assets are immutable, everything else is revalidated.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/app-abc.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    let response = router
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.headers().get("cache-control").unwrap(), "no-cache");
+
+    let (status, _, body) = call_raw(&router, "HEAD", "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty() || body.contains("commitsmith"));
+
     let (status, content_type, _) = call_raw(&router, "GET", "/manifest.webmanifest").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(content_type, "application/manifest+json");
@@ -131,7 +157,10 @@ async fn the_built_pwa_is_served_with_spa_fallback_but_the_api_stays_json() {
         "/assets/missing.js",
         "/../Cargo.toml",
         "/%2e%2e/Cargo.toml",
+        "/C:/Windows/win.ini",
         "/api/nope",
+        "/api/",
+        "/api",
     ] {
         let (status, content_type, body) = call_raw(&router, "GET", uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");

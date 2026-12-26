@@ -29,26 +29,54 @@ pub fn web_dir(flag: Option<&Path>, exe_dir: Option<&Path>, cwd: &Path) -> Optio
 pub fn file_for(dir: &Path, request_path: &str) -> Option<PathBuf> {
     let decoded = percent_decode(request_path);
     let relative = decoded.trim_start_matches('/');
-    if relative
-        .split('/')
-        .any(|part| part == ".." || part.contains('\\') || part.contains('\0'))
-    {
-        return None;
+    let mut safe = PathBuf::new();
+    for part in relative.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if !is_plain_name(part) {
+            return None;
+        }
+        safe.push(part);
     }
-    let candidate = if relative.is_empty() {
+    let candidate = if safe.as_os_str().is_empty() {
         dir.join("index.html")
     } else {
-        dir.join(relative)
+        dir.join(&safe)
     };
     if candidate.is_file() {
         return Some(candidate);
     }
-    let last = relative.rsplit('/').next().unwrap_or(relative);
+    let last = safe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
     if last.contains('.') {
         return None;
     }
     let index = dir.join("index.html");
     index.is_file().then_some(index)
+}
+
+/// One path segment that cannot leave the directory on any platform: no `..`,
+/// no separators, drive colons or characters Windows refuses, and no Windows
+/// device names (`CON`, `NUL`, `COM1`, …) — `C:/Users/…` would otherwise replace
+/// the base directory on Windows when joined.
+fn is_plain_name(part: &str) -> bool {
+    if part == ".." || part.ends_with(' ') || part.ends_with('.') {
+        return false;
+    }
+    if part
+        .chars()
+        .any(|c| matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
+    {
+        return false;
+    }
+    let device = part.split('.').next().unwrap_or(part).to_ascii_uppercase();
+    let numbered = (device.starts_with("COM") || device.starts_with("LPT"))
+        && device.len() == 4
+        && device.as_bytes()[3].is_ascii_digit();
+    !(matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered)
 }
 
 /// The content type for a file, by its extension.
@@ -143,6 +171,17 @@ mod tests {
             "an encoded dot-dot is decoded before the check"
         );
         assert_eq!(file_for(&dir, "/a%5cb"), None);
+        // Windows: a drive prefix would replace the base directory on join.
+        assert_eq!(file_for(&dir, "/C:/Windows/win.ini"), None);
+        assert_eq!(file_for(&dir, "/C:/Users/someone/.ssh/id_rsa"), None);
+        assert_eq!(file_for(&dir, "/c:secret"), None);
+        // Windows device names and characters the file system refuses.
+        assert_eq!(file_for(&dir, "/CON"), None);
+        assert_eq!(file_for(&dir, "/nul.txt"), None);
+        assert_eq!(file_for(&dir, "/com1"), None);
+        assert_eq!(file_for(&dir, "/a*b"), None);
+        assert_eq!(file_for(&dir, "/a."), None);
+        assert_eq!(file_for(&dir, "/a "), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -145,6 +145,14 @@ mod tests {
         assert_eq!(cli.port, 9000);
         assert_eq!(cli.repos.as_deref(), Some("a,b"));
         assert_eq!(cli.repo, Some(PathBuf::from("c")));
+        let cli = Cli::try_parse_from(["commitsmith-server", "--web-dir", "dist"]).unwrap();
+        assert_eq!(cli.web_dir, Some(PathBuf::from("dist")));
+        assert!(
+            Cli::try_parse_from(["commitsmith-server"])
+                .unwrap()
+                .web_dir
+                .is_none()
+        );
         assert!(Cli::try_parse_from(["commitsmith-server", "--port", "http"]).is_err());
         assert!(Cli::try_parse_from(["commitsmith-server", "--host", "0.0.0.0"]).is_err());
     }

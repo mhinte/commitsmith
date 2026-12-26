@@ -86,7 +86,35 @@ README.md           # PWA-Abschnitt: bauen, starten, öffnen http://127.0.0.1:87
   Server mit `curl /` und einem Browser-freien Check der ausgelieferten Dates.
 - [x] **Task 4 — CI/Release/Doku.** Web-Build im Gate, `web/` in den
   Release-Paketen, README-Abschnitt PWA; Plan-Häkchen.
-- [ ] **Task 5 — Review** (read-only Subagent), Fixes, Gate, PR.
+- [x] **Task 5 — Review** (read-only Subagent), Fixes, Gate, PR.
+
+## Review-Fixes (27.12.)
+
+- **Critical — Windows-Pfadausbruch:** `file_for` baute den Pfad per
+  `dir.join(relative)`; unter Windows ersetzt „C:/Users/…“ die Basis und wurde
+  ausgeliefert. Jetzt wird der Pfad aus Segmenten gebaut, die `is_plain_name`
+  prüft: kein `..`, keine Trenner/`:`/`*?\"<>|`/Steuerzeichen, kein Schluss-
+  punkt/-Leerzeichen, keine Gerätenamen (CON, NUL, COM1 …). Tests für
+  Laufwerkspräfix, Gerätenamen und Sonderzeichen.
+- **Important — Fokusverlust:** jeder `act()` baute die ganze Ansicht neu und
+  warf den Fokus weg. `render()` merkt sich `data-focus` + Caret-Position und
+  stellt beides wieder her; Felder/Selects tragen `data-focus`.
+- **Important — localStorage-Fallback:** gemerkter Pfad wird nur noch benutzt,
+  wenn er (ohne Fehler) in `/api/repos` steht; sonst erster gültiger Eintrag.
+- **Important — `GET /api/` lieferte index.html:** explizite `any(not_found)`-
+  Routen für `/api` und `/api/` vor dem Nest; Tests decken beide ab.
+- **Important — Aktionen nicht serialisiert:** `act()`/`openRepo()` laufen über
+  eine Promise-Kette; ein Blur-`set_field` ist fertig, bevor der Klick-Aufruf
+  (Commit/Write/Repair) startet. Doppelklicks laufen nacheinander.
+- **Nits:** totes `notice`/`.banner.notice` entfernt; `boot()` schluckt nur noch
+  den erwarteten 409 „no repository open“, andere Fehler kommen in die Leiste;
+  Basis-Buttons typisiert (`[Basis, string][]`, kein `as never`); History-Mark
+  nutzt `entry.mark.severity` (kein Neuberechnen); Service Worker cached nur
+  Shell + `/assets/` und lässt `/api` in Ruhe; `Cache-Control` (immutable für
+  `/assets/`, `no-cache` sonst); Labels mit `for`/`id`, `:focus-visible`-Stil;
+  `--web-dir` im CLI-Test, HEAD und `/api/` im HTTP-Test.
+- Offen gelassen: `previewText` bleibt clientseitig (dokumentiert), Manifest
+  ohne PNG-Icons (Loopback-App), Web-Version wird nicht mit Cargo synchronisiert.
 
 ## Review Focus
 

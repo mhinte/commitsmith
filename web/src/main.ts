@@ -1,8 +1,10 @@
 import "./style.css";
 import {
+  ApiError,
   api,
   messageOf,
   type Action,
+  type Basis,
   type BranchDto,
   type FieldName,
   type FileDto,
@@ -24,7 +26,6 @@ interface State {
   snapshot: Snapshot | null;
   view: View;
   error: string | null;
-  notice: string | null;
   chosenRepo: string | null;
 }
 
@@ -34,7 +35,6 @@ const state: State = {
   snapshot: null,
   view: "commit",
   error: null,
-  notice: null,
   chosenRepo: null,
 };
 
@@ -46,27 +46,39 @@ const app = root;
 
 // --- state changes ---------------------------------------------------------
 
-async function act(action: Action): Promise<void> {
-  try {
-    state.snapshot = await api.action(action);
-    state.error = null;
-  } catch (error) {
-    state.error = messageOf(error);
-  }
-  render();
+// Actions run one after another: a field's change event fires on blur right
+// before a button's click, and the button's action must see the field's result.
+let chain: Promise<void> = Promise.resolve();
+
+function enqueue(task: () => Promise<void>): Promise<void> {
+  chain = chain.then(task, task);
+  return chain;
 }
 
-async function openRepo(path: string): Promise<void> {
-  try {
-    state.snapshot = await api.open(path);
-    localStorage.setItem(LAST_REPO_KEY, path);
-    state.chosenRepo = path;
-    state.error = null;
-    state.notice = null;
-  } catch (error) {
-    state.error = messageOf(error);
-  }
-  render();
+function act(action: Action): Promise<void> {
+  return enqueue(async () => {
+    try {
+      state.snapshot = await api.action(action);
+      state.error = null;
+    } catch (error) {
+      state.error = messageOf(error);
+    }
+    render();
+  });
+}
+
+function openRepo(path: string): Promise<void> {
+  return enqueue(async () => {
+    try {
+      state.snapshot = await api.open(path);
+      localStorage.setItem(LAST_REPO_KEY, path);
+      state.chosenRepo = path;
+      state.error = null;
+    } catch (error) {
+      state.error = messageOf(error);
+    }
+    render();
+  });
 }
 
 async function boot(): Promise<void> {
@@ -80,19 +92,23 @@ async function boot(): Promise<void> {
   try {
     state.snapshot = await api.snapshot();
     state.chosenRepo = state.snapshot.repo?.path ?? null;
-  } catch {
+  } catch (error) {
     state.snapshot = null;
+    // "no repository open" is the normal start; anything else is worth a banner.
+    if (!(error instanceof ApiError && error.status === 409)) {
+      state.error = messageOf(error);
+    }
   }
   const last = localStorage.getItem(LAST_REPO_KEY);
-  const listed = (state.repos ?? []).find(
-    (entry) => entry.path === last && entry.error === null,
-  );
-  if (!state.snapshot && listed) {
-    await openRepo(listed.path);
+  // Only a repo that is on the allowlist may be offered or opened; a remembered
+  // path that vanished from it is dropped like any other stale value.
+  const valid = (state.repos ?? []).filter((entry) => entry.error === null);
+  const listedLast = valid.find((entry) => entry.path === last);
+  if (!state.snapshot && listedLast) {
+    await openRepo(listedLast.path);
     return;
   }
-  state.chosenRepo =
-    state.chosenRepo ?? last ?? (state.repos ?? []).find((entry) => entry.error === null)?.path ?? null;
+  state.chosenRepo = state.chosenRepo ?? listedLast?.path ?? valid[0]?.path ?? null;
   render();
 }
 
@@ -106,7 +122,7 @@ function fieldRow(label: string, input: HTMLElement, hint?: string): HTMLElement
   return h(
     "div",
     { class: "field" },
-    h("label", {}, label),
+    h("label", { for: input.id || undefined }, label),
     h("div", {}, input, hint ? h("div", { class: "hint" }, hint) : null),
   );
 }
@@ -116,24 +132,19 @@ function textField(field: FieldName, value: string, multiline = false): HTMLElem
     const value = (event.target as HTMLInputElement | HTMLTextAreaElement).value;
     void act({ action: "set_field", field, value });
   };
+  // `id` lets the label point at the field; `data-focus` lets render() put the
+  // keyboard back after the whole view was rebuilt from the new snapshot.
+  const id = `field-${field}`;
   if (multiline) {
     return h("textarea", {
+      id,
+      "data-focus": field,
       rows: field === "body" ? 5 : 2,
       value,
       onchange,
     });
   }
-  return h("input", { type: "text", value, onchange });
-}
-
-function severityOf(issues: IssueDto[]): string {
-  if (issues.some((issue) => issue.severity === "error")) {
-    return "error";
-  }
-  if (issues.some((issue) => issue.severity === "warning")) {
-    return "warning";
-  }
-  return "info";
+  return h("input", { id, "data-focus": field, type: "text", value, onchange });
 }
 
 function issueList(issues: IssueDto[]): HTMLElement {
@@ -176,6 +187,7 @@ function previewText(form: FormDto): string {
 function header(): HTMLElement {
   const repos = state.repos ?? [];
   const select = h("select", {
+    "data-focus": "repo",
     onchange: (event: Event) => {
       state.chosenRepo = (event.target as HTMLSelectElement).value;
     },
@@ -270,6 +282,8 @@ function commitView(snapshot: Snapshot): HTMLElement {
   const typeSelect = h(
     "select",
     {
+      id: "field-type",
+      "data-focus": "type",
       onchange: (event: Event) => {
         void act({ action: "pick_type", kind: (event.target as HTMLSelectElement).value });
       },
@@ -296,6 +310,7 @@ function commitView(snapshot: Snapshot): HTMLElement {
   const reuseSelect = h(
     "select",
     {
+      "data-focus": "reuse",
       onchange: (event: Event) => {
         const select = event.target as HTMLSelectElement;
         const id = select.value;
@@ -396,7 +411,11 @@ function branchesView(snapshot: Snapshot): HTMLElement {
     branches.append(h("div", { class: "empty" }, "keine Branches"));
   }
 
-  const createInput = h("input", { type: "text", placeholder: "neuer Branch, z. B. feat/TICKET-1/add-a-thing" });
+  const createInput = h("input", {
+    type: "text",
+    "data-focus": "create-branch",
+    placeholder: "neuer Branch, z. B. feat/TICKET-1/add-a-thing",
+  });
   const createRow = h(
     "div",
     { class: "row" },
@@ -488,7 +507,7 @@ function entryLabel(entry: HistoryEntryDto): string {
 }
 
 function historyView(snapshot: Snapshot): HTMLElement {
-  const bases: [string, string][] = [
+  const bases: [Basis, string][] = [
     ["auto", "auto"],
     ["tag", "seit Tag"],
     ["branch", "Branch"],
@@ -505,7 +524,7 @@ function historyView(snapshot: Snapshot): HTMLElement {
         {
           class: basis === active ? "primary" : "",
           onclick: () => {
-            void act({ action: "history_basis", basis: basis as never });
+            void act({ action: "history_basis", basis });
           },
         },
         label,
@@ -526,8 +545,8 @@ function historyView(snapshot: Snapshot): HTMLElement {
     "div",
     { class: "list" },
     ...snapshot.history.entries.map((entry) => {
-      const severity = entry.mark ? severityOf(entry.mark.issues) : "info";
       const mark = entry.mark ? entry.mark.severity : "—";
+      const severity = entry.mark ? entry.mark.severity : "info";
       return h(
         "button",
         {
@@ -565,13 +584,19 @@ function historyView(snapshot: Snapshot): HTMLElement {
 // --- render -----------------------------------------------------------------
 
 function render(): void {
+  // Rebuilding the view replaces every input; remember which one had the
+  // keyboard and where its caret was, and put both back afterwards.
+  const active = document.activeElement;
+  const focusKey = active instanceof HTMLElement ? active.dataset.focus : undefined;
+  const caret = (element: Element | null) =>
+    element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+      ? [element.selectionStart, element.selectionEnd]
+      : null;
+  const selection = caret(active);
   clear(app);
   app.append(header(), nav());
   if (state.error) {
     app.append(h("div", { class: "banner error" }, state.error));
-  }
-  if (state.notice) {
-    app.append(h("div", { class: "banner notice" }, state.notice));
   }
   const main = h("main");
   if (!state.snapshot) {
@@ -600,6 +625,24 @@ function render(): void {
     }
   }
   app.append(main);
+  if (focusKey) {
+    const again = app.querySelector<HTMLElement>(`[data-focus="${focusKey}"]`);
+    if (again) {
+      again.focus({ preventScroll: true });
+      const restored = caret(again);
+      if (again instanceof HTMLInputElement || again instanceof HTMLTextAreaElement) {
+        const start = selection?.[0] ?? restored?.[0] ?? null;
+        const end = selection?.[1] ?? start;
+        if (start !== null && end !== null) {
+          try {
+            again.setSelectionRange(start, end);
+          } catch {
+            // Selects and number inputs have no text selection; focus is enough.
+          }
+        }
+      }
+    }
+  }
 }
 
 if ("serviceWorker" in navigator) {

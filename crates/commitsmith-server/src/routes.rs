@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,7 +69,13 @@ pub fn router_with_web(manager: Shared, web: Option<std::path::PathBuf>) -> Rout
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(manager);
     let pages: Router = Router::new().fallback(web_fallback).with_state(web);
-    Router::new().nest("/api", api).fallback_service(pages)
+    Router::new()
+        // The bare prefix is not handed to the nested router; it must be the
+        // JSON 404 too, never the SPA entry.
+        .route("/api", any(not_found))
+        .route("/api/", any(not_found))
+        .nest("/api", api)
+        .fallback_service(pages)
 }
 
 /// Serves a file from the web directory, the SPA entry for client-side routes,
@@ -86,6 +92,7 @@ async fn web_fallback(
         return not_found().await.into_response();
     };
     let path = uri.path().to_string();
+    let immutable = path.starts_with("/assets/");
     let file = tokio::task::spawn_blocking(move || {
         web::file_for(&dir, &path).and_then(|file| {
             let bytes = std::fs::read(&file).ok()?;
@@ -97,7 +104,18 @@ async fn web_fallback(
     .flatten();
     match file {
         Some((file, bytes)) => (
-            [(axum::http::header::CONTENT_TYPE, web::content_type(&file))],
+            [
+                (axum::http::header::CONTENT_TYPE, web::content_type(&file)),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    if immutable {
+                        // Hashed file names never change.
+                        "public, max-age=31536000, immutable"
+                    } else {
+                        "no-cache"
+                    },
+                ),
+            ],
             bytes,
         )
             .into_response(),
