@@ -901,4 +901,17 @@ mod tests {
         assert_eq!(config.max_subject, 60);
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    #[test]
+    fn a_broken_project_file_is_reported_and_ignored() {
+        let dir = temp("broken");
+        std::fs::write(dir.join(".commitsmith.toml"), "this is [ not toml\n").unwrap();
+        let (config, warnings) = Config::load(&dir);
+        let reported = warnings
+            .iter()
+            .any(|warning| warning.contains(".commitsmith.toml"));
+        assert!(reported, "the broken file is named: {warnings:?}");
+        assert!(!config.types().is_empty(), "the defaults still apply");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
