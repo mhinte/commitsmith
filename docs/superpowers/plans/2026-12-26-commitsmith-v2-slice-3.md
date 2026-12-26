@@ -22,7 +22,7 @@
 ## Review Focus
 
 1. Pfade mit Leerzeichen/Umlauten/Umbenennung: `status -z`, `add -A -- old new`, `reset -q -- old new`; nichts darf `pathspec did not match` werfen. (Task 1, 2)
-2. Leeres Repo ohne HEAD: `unstage` nutzt `restore --staged`; `for-each-ref` ohne Branches → leere Liste, kein Panic. (Task 2)
+2. Leeres Repo ohne HEAD: `unstage` nutzt `rm --cached` (`restore --staged` scheitert dort wirklich); `for-each-ref` ohne Branches → leere Liste, kein Panic. (Task 2)
 3. Remote-Zeile checkt mit Kurzname aus (`origin/feature` → `checkout feature`), lokale Zeile mit ihrem Namen; die Kopfzeile wird nicht ausgecheckt. (Task 4)
 4. `Esc`/`v` schließt den Diff zuerst, beendet nie das Programm; `Tab` im offenen Diff geht weiter zu Sidebar. (Task 4)
 5. Fehler (checkout blockiert, nichts zu stagen) landen als Meldung im Footer und leeren die Listen nicht. (Task 6, 8)
@@ -62,7 +62,7 @@
 - `pub fn checkout(root: &Path, name: &str) -> Result<(), GitError>` (`checkout <name>`)
 - `pub fn create_branch(root: &Path, name: &str) -> Result<(), GitError>` (`checkout -b <name>`)
 - `pub fn stage(root: &Path, paths: &[String]) -> Result<(), GitError>` (`add -A -- <paths>`)
-- `pub fn unstage(root: &Path, paths: &[String]) -> Result<(), GitError>` (`reset -q -- <paths>` mit HEAD, sonst `restore --staged -- <paths>`)
+- `pub fn unstage(root: &Path, paths: &[String]) -> Result<(), GitError>` (`reset -q -- <paths>` mit HEAD, sonst `rm --cached -r -q -- <paths>`)
 
 **Steps:**
 - [ ] Tests (Temp-Repo-Helfer `repository`/`git`/`commit_named` gibt es):
