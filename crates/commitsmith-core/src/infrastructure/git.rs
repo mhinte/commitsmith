@@ -312,7 +312,12 @@ mod tests {
         let dir = repository("branch");
         let info = open(&dir).expect("a repository is found");
         assert_eq!(info.branch, "main");
-        assert_eq!(info.root, dir.canonicalize().unwrap());
+        // git prints `C:/…` on Windows, `canonicalize` yields `\\?\C:\…`; both
+        // name the same directory, so compare canonically.
+        assert_eq!(
+            info.root.canonicalize().unwrap(),
+            dir.canonicalize().unwrap()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
