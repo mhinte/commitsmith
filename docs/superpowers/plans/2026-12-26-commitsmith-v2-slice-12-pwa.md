@@ -73,18 +73,18 @@ README.md           # PWA-Abschnitt: bauen, starten, öffnen http://127.0.0.1:87
 
 ## Tasks
 
-- [ ] **Task 1 — Server: statische Auslieferung.** `web.rs` mit
+- [x] **Task 1 — Server: statische Auslieferung.** `web.rs` mit
   `web_dir(exe_dir, cwd, flag)`, `router_with_web` (tower-http `ServeDir` +
   `ServeFile(index.html)`-Fallback unter `/`, `/api` bleibt JSON), Tests mit
   Temp-Webverzeichnis (index, Asset, tiefer Link → index, `/api/nope` JSON 404,
   ohne Webverzeichnis JSON 404). `--web-dir` in clap, Default-Auflösung.
-- [ ] **Task 2 — PWA-Grundgerüst.** `web/` mit Vite+TS, `api.ts`-Typen,
+- [x] **Task 2 — PWA-Grundgerüst.** `web/` mit Vite+TS, `api.ts`-Typen,
   `dom.ts`, `main.ts` Bootstrap (Repos laden, letztes Repo öffnen), Manifest,
   Service Worker, Styles.
-- [ ] **Task 3 — Views.** Commit-, Branches- und History-Ansicht mit allen
+- [x] **Task 3 — Views.** Commit-, Branches- und History-Ansicht mit allen
   Aktionen; Fehler-/Meldungsanzeige; `npm run build` sauber; Smoke gegen den
   Server mit `curl /` und einem Browser-freien Check der ausgelieferten Dates.
-- [ ] **Task 4 — CI/Release/Doku.** Web-Build im Gate, `web/` in den
+- [x] **Task 4 — CI/Release/Doku.** Web-Build im Gate, `web/` in den
   Release-Paketen, README-Abschnitt PWA; Plan-Häkchen.
 - [ ] **Task 5 — Review** (read-only Subagent), Fixes, Gate, PR.
 

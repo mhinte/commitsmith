@@ -69,6 +69,81 @@ async fn call(
     (status, json)
 }
 
+async fn call_raw(router: &axum::Router, method: &str, uri: &str) -> (StatusCode, String, String) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        content_type,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+#[tokio::test]
+async fn the_built_pwa_is_served_with_spa_fallback_but_the_api_stays_json() {
+    let web = scratch("web");
+    std::fs::write(
+        web.join("index.html"),
+        "<!doctype html><title>commitsmith</title>",
+    )
+    .unwrap();
+    std::fs::create_dir_all(web.join("assets")).unwrap();
+    std::fs::write(web.join("assets/app-abc.js"), "console.log(1)").unwrap();
+    std::fs::write(web.join("manifest.webmanifest"), "{}").unwrap();
+    let router = commitsmith_server::router_with_web(
+        shared(SessionManager::new(AllowList::default())),
+        Some(web.clone()),
+    );
+
+    let (status, content_type, body) = call_raw(&router, "GET", "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type, "text/html; charset=utf-8");
+    assert!(body.contains("<title>commitsmith</title>"));
+
+    let (status, content_type, body) = call_raw(&router, "GET", "/assets/app-abc.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type, "text/javascript; charset=utf-8");
+    assert_eq!(body, "console.log(1)");
+
+    let (status, content_type, _) = call_raw(&router, "GET", "/manifest.webmanifest").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type, "application/manifest+json");
+
+    let (status, content_type, body) = call_raw(&router, "GET", "/history/yes").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type, "text/html; charset=utf-8");
+    assert!(body.contains("<title>commitsmith</title>"));
+
+    // A missing asset or a path leaving the directory is the JSON 404.
+    for uri in [
+        "/assets/missing.js",
+        "/../Cargo.toml",
+        "/%2e%2e/Cargo.toml",
+        "/api/nope",
+    ] {
+        let (status, content_type, body) = call_raw(&router, "GET", uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(content_type, "application/json", "{uri}");
+        assert_eq!(body, r#"{"error":"not found"}"#, "{uri}");
+    }
+    let (status, _, body) = call_raw(&router, "POST", "/nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, r#"{"error":"not found"}"#);
+    let _ = std::fs::remove_dir_all(web);
+}
+
 #[tokio::test]
 async fn health_answers_with_status_and_version() {
     let (status, json) = call(&app(&[]), "GET", "/api/health", None).await;

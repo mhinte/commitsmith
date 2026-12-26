@@ -5,7 +5,7 @@ Terminal UI for writing and linting Conventional Commits. V2 in progress — see
 
 ## Aufbau
 
-Cargo-Workspace mit drei Crates:
+Cargo-Workspace mit drei Crates und der Weboberfläche:
 
 - `crates/commitsmith-core` — Domain (Regeln), Git-Adapter und die terminalfreien
   Application-Teile (Formularzustand, Listen, Fensterlogik, Effekte). Kennt weder
@@ -13,10 +13,10 @@ Cargo-Workspace mit drei Crates:
 - `crates/commitsmith-tui` — die Tasten-Grammatik (`app`), die Darstellung (`ui`), die
   CLI und das Binary `commitsmith` (Composer + `check`).
 - `crates/commitsmith-server` — die lokale HTTP-API over demselben Kern
-  (`127.0.0.1:8787`, siehe unten).
+  (`127.0.0.1:8787`, siehe unten) und die Auslieferung der PWA.
+- `web/` — die PWA (Vite + TypeScript, ohne Framework).
 
-Die PWA folgt unter `web/` (siehe
-`docs/analysis/2026-12-26-commitsmith-server-client.md`).
+Hintergrund zum Schnitt: `docs/analysis/2026-12-26-commitsmith-server-client.md`.
 
 ## Bauen
 
@@ -101,6 +101,28 @@ curl -s -X POST http://127.0.0.1:8787/api/action -H 'content-type: application/j
 curl -s -X POST http://127.0.0.1:8787/api/action -H 'content-type: application/json' \
   -d '{"action":"export"}'
 ```
+
+## PWA (Weboberfläche)
+
+Der Server liefert eine kleine PWA aus (`web/`, Vite + TypeScript, ohne
+Framework): Repo-Auswahl per Knopf, Composer mit Lint/Repair/Write/Commit,
+Branches/Staging/Diff und History/Release mit Export.
+
+```
+cd web && npm ci && npm run build      # baut nach web/dist
+cd .. && cargo run -p commitsmith-server -- --repo ~/repos/demo
+# Browser: http://127.0.0.1:8787/
+```
+
+Der Server sucht die Oberfläche in dieser Reihenfolge: `--web-dir <pfad>`, dann
+`web/` neben dem Binary (so liegt sie im Release-Paket), dann `web/dist` im
+Arbeitsverzeichnis. Ohne Oberfläche antwortet er nur auf die API. Die API bleibt
+immer unter `/api/...` (auch die 404 dort sind JSON); alle anderen Pfade liefern
+Dateien aus dem Web-Verzeichnis, unbekannte Client-Routen `index.html`
+(SPA-Fallback, nie für fehlende Assets). Ein Service Worker cached die Shell;
+Schreibzugriffe gehen nie offline. Im Browser gemerkt wird der zuletzt
+geöffnete Repo-Pfad (`localStorage`), automatisch geöffnet nur, wenn er in
+`/api/repos` steht.
 
 ## Releases
 

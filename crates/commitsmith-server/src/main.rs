@@ -8,7 +8,7 @@ use clap::Parser;
 use commitsmith_core::infrastructure::config::Config;
 use commitsmith_server::repos::AllowList;
 use commitsmith_server::session::SessionManager;
-use commitsmith_server::{router, shared};
+use commitsmith_server::shared;
 
 /// The port of the first version; the binary always binds `127.0.0.1`.
 pub const DEFAULT_PORT: u16 = 8787;
@@ -29,6 +29,9 @@ struct Cli {
     /// Comma-separated allowlist for this run, overriding `repos` in the config
     #[arg(long)]
     repos: Option<String>,
+    /// Directory with the built PWA (default: `web` next to the binary, else `web/dist`)
+    #[arg(long)]
+    web_dir: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -57,6 +60,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
+    let web = commitsmith_server::web::web_dir(cli.web_dir.as_deref(), exe_dir.as_deref(), &cwd);
+    if let Some(flag) = &cli.web_dir {
+        if web.is_none() {
+            eprintln!(
+                "commitsmith-server: no index.html in {} — serving the API only",
+                flag.display()
+            );
+        }
+    }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -77,11 +92,23 @@ fn main() -> ExitCode {
             }
         };
         let shown = listener.local_addr().unwrap_or(address);
-        println!(
-            "commitsmith-server {} listening on http://{shown}",
-            env!("CARGO_PKG_VERSION")
-        );
-        match axum::serve(listener, router(shared(manager))).await {
+        match &web {
+            Some(dir) => println!(
+                "commitsmith-server {} listening on http://{shown} (web: {})",
+                env!("CARGO_PKG_VERSION"),
+                dir.display()
+            ),
+            None => println!(
+                "commitsmith-server {} listening on http://{shown} (API only, no web directory)",
+                env!("CARGO_PKG_VERSION")
+            ),
+        }
+        match axum::serve(
+            listener,
+            commitsmith_server::router_with_web(shared(manager), web),
+        )
+        .await
+        {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("commitsmith-server: {error}");
