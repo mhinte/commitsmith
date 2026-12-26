@@ -23,6 +23,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use crate::application::{App, Field, Focus, Section};
+use crate::domain::text;
 use crate::domain::validate::{self, Severity};
 
 /// Width of the sidebar; wide enough for the longest label plus its marker.
@@ -173,12 +174,13 @@ fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
 
 /// The composer: the form on top, the preview and the checks underneath.
 fn draw_compose(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
-    let form_height = form::height(app, area);
+    let budget = area.height.saturating_sub(form::LOWER_MIN_ROWS).max(1);
+    let (form_height, cap) = form::fit(app, area, budget);
     let [top, lower] =
-        Layout::vertical([Constraint::Length(form_height), Constraint::Min(6)]).areas(area);
+        Layout::vertical([Constraint::Length(form_height), Constraint::Min(0)]).areas(area);
     let [preview_area, checks_area] =
         Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(lower);
-    let cursor = form::draw_form(frame, app, top);
+    let cursor = form::draw_form(frame, app, top, cap);
     draw_preview(frame, app, preview_area);
     draw_checks(frame, app, checks_area);
     cursor
@@ -204,7 +206,11 @@ fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(form::border_style(focused))
-        .title(format!(" checks · {errors} errors · {warnings} warnings "))
+        .title(format!(
+            " checks · {} · {} ",
+            text::plural(errors, "error"),
+            text::plural(warnings, "warning")
+        ))
         .title_style(form::title_style(focused));
     let mut lines: Vec<Line> = Vec::new();
     for fix in app.fixes() {

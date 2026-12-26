@@ -6,7 +6,7 @@ use ratatui::backend::TestBackend;
 use super::{MIN_HEIGHT, MIN_WIDTH, SIDEBAR_WIDTH, TOO_SMALL, draw};
 use crate::application::input::{Code, Key, Modifiers};
 use crate::application::repo::RepoInfo;
-use crate::application::{App, Focus};
+use crate::application::{App, Field, Focus};
 use crate::infrastructure::config::Config;
 
 fn app() -> App {
@@ -107,7 +107,7 @@ fn the_content_block_is_titled_with_the_section() {
 #[test]
 fn the_footer_names_the_branch() {
     let terminal = render(&app_in_repo(), 80, 24);
-    let footer = row(&terminal, 23);
+    let footer = footer_row(&terminal);
     assert!(footer.contains("main"), "footer was {footer:?}");
     assert!(footer.contains("Esc"), "footer was {footer:?}");
 }
@@ -115,7 +115,7 @@ fn the_footer_names_the_branch() {
 #[test]
 fn the_footer_says_no_git_repository_without_a_repo() {
     let terminal = render(&app(), 80, 24);
-    assert!(row(&terminal, 23).contains("no git repository"));
+    assert!(footer_row(&terminal).contains("no git repository"));
 }
 
 #[test]
@@ -242,10 +242,76 @@ fn the_cursor_is_placed_in_the_focused_text_field() {
     press(&mut app, Code::Tab);
     let terminal = render(&app, 80, 24);
     let position = terminal.backend().cursor_position();
-    assert!(
-        position.x > SIDEBAR_WIDTH,
-        "the cursor sits inside the form, at {position:?}"
+    assert_eq!(
+        (position.x, position.y),
+        (SIDEBAR_WIDTH + 1 + super::form::VALUE_OFFSET, 2),
+        "the cursor sits at the value column of the scope row"
     );
+    assert!(terminal.backend().cursor_visible());
+    assert_eq!(app.focus(), Focus::Field(Field::Scope));
+}
+
+#[test]
+fn the_type_field_has_no_terminal_cursor() {
+    let mut app = app();
+    press(&mut app, Code::Enter);
+    let terminal = render(&app, 80, 24);
+    assert!(!terminal.backend().cursor_visible());
+}
+
+#[test]
+fn an_open_overlay_leaves_no_field_lit() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    let terminal = render(&app, 80, 24);
+    assert!(!terminal.backend().cursor_visible());
+    let frame = text(&terminal);
+    assert!(
+        !frame.contains("▌ ["),
+        "no field marker behind the picker:\n{frame}"
+    );
+}
+
+#[test]
+fn the_multiline_window_follows_the_cursor() {
+    let mut app = app();
+    walk_to(&mut app, Focus::Field(Field::Body));
+    for line in ["alpha", "beta", "gamma", "delta"] {
+        for c in line.chars() {
+            press(&mut app, Code::Char(c));
+        }
+        press(&mut app, Code::Enter);
+    }
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(
+        frame.contains("delta"),
+        "the line being written is shown:\n{frame}"
+    );
+    assert!(!frame.contains("alpha"), "the window scrolled:\n{frame}");
+    assert!(terminal.backend().cursor_visible());
+}
+
+#[test]
+fn the_checks_title_counts_one_error_in_the_singular() {
+    let terminal = render(&app(), 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains("checks · 1 error · 0 warnings"), "{frame}");
+}
+
+#[test]
+fn the_empty_sections_do_not_advertise_dead_keys() {
+    let mut app = app();
+    press(&mut app, Code::Down);
+    let terminal = render(&app, 80, 24);
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("quit"), "{footer:?}");
+    assert!(!footer.contains("open"), "{footer:?}");
+    assert!(!footer.contains("Tab"), "{footer:?}");
+}
+
+fn footer_row(terminal: &Terminal<TestBackend>) -> String {
+    row(terminal, terminal.backend().buffer().area.height - 1)
 }
 
 #[test]
@@ -345,25 +411,25 @@ fn the_reuse_list_scrolls_to_keep_the_selection_visible() {
 fn the_footer_names_the_keys_of_the_focused_element() {
     let mut app = app();
     let mut terminal = render(&app, 80, 24);
-    let footer = row(&terminal, 23);
+    let footer = footer_row(&terminal);
     assert!(footer.contains("section"), "sidebar footer: {footer:?}");
     assert!(footer.contains("quit"), "sidebar footer: {footer:?}");
 
     press(&mut app, Code::Enter);
     terminal = render(&app, 80, 24);
-    let footer = row(&terminal, 23);
+    let footer = footer_row(&terminal);
     assert!(footer.contains("pick"), "type footer: {footer:?}");
     assert!(!footer.contains("section"), "type footer: {footer:?}");
 
     walk_to(&mut app, Focus::Checks);
     terminal = render(&app, 80, 24);
-    let footer = row(&terminal, 23);
+    let footer = footer_row(&terminal);
     assert!(footer.contains("write"), "checks footer: {footer:?}");
 
     let mut committing = App::new(Config::conventional(), None, true);
     walk_to(&mut committing, Focus::Checks);
     let terminal = render(&committing, 80, 24);
-    assert!(row(&terminal, 23).contains("commit"));
+    assert!(footer_row(&terminal).contains("commit"));
 }
 
 #[test]
@@ -373,4 +439,58 @@ fn a_picker_over_a_tiny_terminal_does_not_panic() {
     let terminal = render(&app, 40, 10);
     let frame = text(&terminal);
     assert!(frame.contains(TOO_SMALL));
+}
+
+/// A commit that fills the form: three body rows, a two-line footer and a
+/// breaking change that wraps to three rows.
+fn filled_app() -> App {
+    let mut config = Config::conventional();
+    config.co_author_name = Some("Marc Hinte".to_string());
+    let mut app = App::new(
+        config,
+        Some(RepoInfo {
+            root: PathBuf::from("/tmp/example"),
+            branch: "feature/ABC-12".to_string(),
+        }),
+        false,
+    );
+    walk_to(&mut app, Focus::Field(Field::Body));
+    for c in "one".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    for c in "two".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    for c in "three".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    walk_to(&mut app, Focus::Field(Field::Breaking));
+    for c in "hooks now receive the raw list and the old shape is gone, please migrate scripts to the new one today for sure".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    app
+}
+
+#[test]
+fn the_focused_row_stays_visible_at_the_smallest_terminal() {
+    let mut app = filled_app();
+    assert!(
+        app.value(Field::Breaking).chars().count() > 104,
+        "wraps to three rows"
+    );
+    walk_to(&mut app, Focus::Reuse);
+    assert_eq!(app.focus(), Focus::Reuse);
+    let terminal = render(&app, MIN_WIDTH, MIN_HEIGHT);
+    let frame = text(&terminal);
+    assert!(
+        frame.contains("reuse"),
+        "the focused row is drawn:\n{frame}"
+    );
+    assert!(frame.contains("pick an earlier commit"), "{frame}");
+    assert!(
+        frame.contains("Enter: write"),
+        "the prompt is on screen:\n{frame}"
+    );
 }

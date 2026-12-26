@@ -19,6 +19,7 @@ pub fn recent_commits(root: &Path, limit: usize) -> Vec<PastCommit> {
         &[
             "log",
             "--no-color",
+            "--no-show-signature",
             "--date=short",
             "-n",
             count.as_str(),

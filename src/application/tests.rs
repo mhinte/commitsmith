@@ -648,3 +648,20 @@ fn fixes_are_cleared_by_the_next_edit() {
     press(&mut app, Code::Backspace);
     assert!(app.fixes().is_empty());
 }
+
+#[test]
+fn a_second_attempt_does_not_show_fixes_from_the_first() {
+    let mut app = app();
+    type_subject(&mut app, &format!("{}.", "x".repeat(80)));
+    walk_to(&mut app, Focus::Checks);
+    press(&mut app, Code::Enter);
+    assert!(!app.fixes().is_empty());
+    assert_eq!(app.focus(), Focus::Field(Field::Subject));
+    walk_to(&mut app, Focus::Checks);
+    press(&mut app, Code::Enter);
+    assert!(
+        app.fixes().is_empty(),
+        "nothing was repaired this time: {:?}",
+        app.fixes()
+    );
+}

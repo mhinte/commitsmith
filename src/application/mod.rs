@@ -252,6 +252,9 @@ impl App {
             return vec![("↑↓", "select"), ("Enter", "take"), ("Esc", "close")];
         }
         match self.focus {
+            Focus::Sidebar if self.section != Section::Commit => {
+                vec![("↑↓", "section"), ("Esc", "quit")]
+            }
             Focus::Sidebar => vec![
                 ("↑↓", "section"),
                 ("Tab", "focus"),
@@ -404,6 +407,7 @@ impl App {
     /// Enter on the checks pane: repair what is unambiguous, refuse while an
     /// error is left, otherwise hand the message back to the CLI.
     fn finish(&mut self) {
+        self.fixes.clear();
         self.repair_message();
         self.revalidate();
         if let Some(issue) = self

@@ -20,21 +20,35 @@ pub(crate) const LABEL_WIDTH: usize = 9;
 pub(crate) const VALUE_OFFSET: u16 = LABEL_WIDTH as u16 + 3;
 /// A multiline field shows at most this many rows.
 pub(crate) const MULTILINE_ROWS: usize = 3;
+/// Smallest the preview and checks panes may get.
+pub(crate) const LOWER_MIN_ROWS: u16 = 6;
+/// Rows the form needs at least: one per field, the reuse row, the borders.
+const FORM_MIN_ROWS: u16 = Field::ALL.len() as u16 + 3;
 
-/// How many rows the form block needs, borders included.
-pub(crate) fn height(app: &App, area: Rect) -> u16 {
+/// How many rows the multiline fields add beyond their first row at `cap`.
+fn extra_rows(app: &App, width: usize, cap: usize) -> usize {
+    Field::ALL
+        .iter()
+        .filter(|field| field.multiline())
+        .map(|field| wrap_field(app.value(*field), width).len().clamp(1, cap) - 1)
+        .sum()
+}
+
+/// Height of the form block and the per-field row cap that makes it fit into
+/// `budget` rows.
+///
+/// The cap is lowered from [`MULTILINE_ROWS`] to 1 until the whole form fits, so
+/// the reuse row and the focused field never scroll off the smallest supported
+/// terminal.
+pub(crate) fn fit(app: &App, area: Rect, budget: u16) -> (u16, usize) {
     let width = value_width(area);
-    let mut rows = 1u16; // the reuse row
-    for field in Field::ALL {
-        rows += if field.multiline() {
-            wrap_field(app.value(field), width)
-                .len()
-                .clamp(1, MULTILINE_ROWS) as u16
-        } else {
-            1
-        };
-    }
-    rows + 2
+    let room = budget.saturating_sub(FORM_MIN_ROWS) as usize;
+    let cap = (1..=MULTILINE_ROWS)
+        .rev()
+        .find(|cap| extra_rows(app, width, *cap) <= room)
+        .unwrap_or(1);
+    let height = FORM_MIN_ROWS + extra_rows(app, width, cap) as u16;
+    (height, cap)
 }
 
 /// Columns a field's value may use.
@@ -43,7 +57,12 @@ fn value_width(area: Rect) -> usize {
 }
 
 /// Draws the form and returns the terminal cursor position, if any.
-pub(crate) fn draw_form(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
+pub(crate) fn draw_form(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    cap: usize,
+) -> Option<(u16, u16)> {
     let inner = area.inner(Margin::new(1, 1));
     let width = value_width(area);
     let mut lines: Vec<Line> = Vec::new();
@@ -58,7 +77,7 @@ pub(crate) fn draw_form(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16
         .title(Line::from(Span::styled(" compose ", title_style(focused))));
 
     for field in Field::ALL {
-        let active = app.focus() == Focus::Field(field);
+        let active = app.overlay().is_none() && app.focus() == Focus::Field(field);
         let label_style = if active {
             theme::focused_label()
         } else {
@@ -73,8 +92,22 @@ pub(crate) fn draw_form(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16
 
         if field.multiline() {
             let wrapped = wrap_field(app.value(field), width);
-            let rows = wrapped.len().clamp(1, MULTILINE_ROWS);
-            for (index, text) in wrapped.iter().take(rows).enumerate() {
+            let total = wrapped.len().max(1);
+            let rows = total.min(cap);
+            // The window follows the cursor, so a line written past the window
+            // still shows up and its cursor is drawn.
+            let cursor_in_field = cursor_in_wrapped(&wrapped, app.cursor(field));
+            let start = if active {
+                cursor_in_field
+                    .map(|(row, _)| row)
+                    .unwrap_or(0)
+                    .saturating_sub(rows.saturating_sub(1))
+                    .min(total.saturating_sub(rows))
+            } else {
+                0
+            };
+            for (offset, text) in wrapped.iter().skip(start).take(rows).enumerate() {
+                let index = start + offset;
                 let label = if index == 0 {
                     format!(" {:<LABEL_WIDTH$}", field.label())
                 } else {
@@ -95,8 +128,8 @@ pub(crate) fn draw_form(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16
                 } else {
                     line
                 });
-                if active && app.overlay().is_none() {
-                    if let Some((row, col)) = cursor_in_wrapped(&wrapped, app.cursor(field)) {
+                if active {
+                    if let Some((row, col)) = cursor_in_field {
                         if row == index {
                             cursor = Some((inner.x + VALUE_OFFSET + col as u16, row_y));
                         }
@@ -128,7 +161,9 @@ pub(crate) fn draw_form(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16
         }
     }
 
-    lines.push(reuse_row(app.focus() == Focus::Reuse));
+    lines.push(reuse_row(
+        app.overlay().is_none() && app.focus() == Focus::Reuse,
+    ));
     frame.render_widget(Paragraph::new(lines).block(block), area);
     if let Some(row) = subject_row {
         draw_subject_counter(frame, app, area, row);
@@ -164,9 +199,10 @@ fn reuse_row<'a>(active: bool) -> Line<'a> {
     }
 }
 
-/// True while the keyboard sits in the form: a field or the reuse row.
+/// True while the keyboard sits in the form: a field or the reuse row, with no
+/// list layered over it.
 fn is_form_focused(app: &App) -> bool {
-    matches!(app.focus(), Focus::Field(_) | Focus::Reuse)
+    app.overlay().is_none() && matches!(app.focus(), Focus::Field(_) | Focus::Reuse)
 }
 
 pub(crate) fn border_style(active: bool) -> ratatui::style::Style {
