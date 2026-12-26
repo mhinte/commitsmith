@@ -545,8 +545,12 @@ impl App {
         };
         let mut lines = vec![commit.header(), String::new()];
         if !commit.body.trim().is_empty() {
+            let total = commit.body.lines().count();
             for line in commit.body.lines().take(12) {
                 lines.push(line.to_string());
+            }
+            if total > 12 {
+                lines.push(format!("… {} more lines", total - 12));
             }
             lines.push(String::new());
         }

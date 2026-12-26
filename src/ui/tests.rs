@@ -795,6 +795,33 @@ fn the_release_pane_takes_the_focus_style() {
 }
 
 #[test]
+fn the_ui_writes_the_pane_heights_into_the_viewport() {
+    let mut history = history_app(vec![log_entry(1, "feat", "add a thing")]);
+    let _ = render(&mut history, 100, 30);
+    let view = history.viewport();
+    assert_eq!(
+        view.log, 27,
+        "the log pane: content height minus its border"
+    );
+    assert!(view.details > 0 && view.release > 0);
+    assert_eq!(view.details + view.release, 25, "both right panes fill");
+    let mut fresh = app();
+    press(&mut fresh, Code::Down);
+    let _ = render(&mut fresh, 100, 30);
+    let view = fresh.viewport();
+    assert_eq!(view.branches, 27);
+    assert_eq!(view.files, 27);
+    assert_eq!(view.log, 0);
+    // Below the minimum nothing is drawn, so the heights are cleared.
+    let _ = render(&mut fresh, 40, 10);
+    assert_eq!(
+        fresh.viewport(),
+        crate::application::window::Viewport::default(),
+        "no stale heights survive a too-small frame"
+    );
+}
+
+#[test]
 fn a_merge_commit_says_merge_in_the_details_title() {
     let mut merge = log_entry(1, "plain", "Merge branch 'side'");
     merge.kind = None;

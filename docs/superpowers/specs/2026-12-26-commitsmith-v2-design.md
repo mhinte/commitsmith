@@ -264,4 +264,9 @@ Antworten stehen oben im Text, hier die Kurzform:
   mit Tags gearbeitet wird und Repos mehrere Werkzeuge enthalten. `Tag` zählt ab dem
   letzten Versionstag, der Vorfahr von `HEAD` ist; ein Präfix (`release_tag_prefix`,
   z. B. `tool-a-`) wählt eine Tag-Familie. `Branch` misst gegen `release_base_branch`
-  (Default `main`/`master`/…). Ohne beides: letzte 20. Ein leerer Plan wird nie exportiert.
+  (Default `main`/`master`/…) und nur, wenn die Basis wirklich hinter `HEAD` steht
+  (Merge-Base ≠ HEAD, auch bei `origin/main` auf `main`); sonst bleibt es bei der
+  nächsten Stufe. Tag- und Branch-Fenster lesen ihren ganzen Bereich — `history_depth`
+  kürzt nur die `Recent`-Fenster. `!`/`BREAKING CHANGE:` stehen als Flag am Commit,
+  damit Major-Bump und Breaking-Section stimmen. Ohne Tag und ohne Branch: letzte 20.
+  Ein leerer Plan wird nie exportiert.

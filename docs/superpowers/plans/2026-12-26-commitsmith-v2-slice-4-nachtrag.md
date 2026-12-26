@@ -38,3 +38,22 @@ His rule: *Tags als Option, aber auch Branch* — no tags everywhere, and multi-
   answers `nothing to export · nothing new in this window`.
 - `Effect::Plan` carries `tag_prefix`; `set_plan(plan, resolved, note)` stores the resolved
   basis when the app was still on `Auto`.
+
+## After the slice-4 review
+
+- `Branch` is only a window when the base is really behind `HEAD`
+  (`git::branch_window_exists`: merge-base with `HEAD` differs from `HEAD`), so
+  `release_base_branch = "origin/main"` while on local `main` (or a typo) falls through
+  to `Recent(20)` instead of an empty plan.
+- `PastCommit.breaking` keeps what `clean_body` would strip: `git::parse_log` parses the
+  whole message and notes a `!` in the header too. `is_breaking` reads the flag,
+  `header()` renders the `!`, so bump and `### Breaking changes` come out right.
+- `Tag` and `Branch` windows are not capped by `history_depth`: `git::log` takes
+  `Option<usize>`, `None` reads the whole range. Only `Recent(n)` keeps its count.
+  `build_plan(root, basis, base, tag_prefix)` lost the `depth` argument.
+- `version_of_tag` cuts a tool prefix only at a `/` or a `-v` boundary.
+- Drawing a too-small frame clears the `Viewport`; the details body says
+  `… N more lines` when cut at 12; the unused `step` helpers on the lists are gone.
+- `Application` keeps `marks: HashMap` and builds the padded `log_rows` once in
+  `set_history`; `detail_lines` title counts come from `log_issues`, a merge says
+  `details · merge`.

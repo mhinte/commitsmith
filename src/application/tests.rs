@@ -1154,6 +1154,7 @@ fn log_entry(
         body: String::new(),
         kind: kind.map(str::to_string),
         scope: None,
+        breaking: false,
         files: Vec::new(),
         merge,
     }
@@ -1550,6 +1551,21 @@ fn a_new_selection_puts_the_details_back_to_the_top() {
     press(&mut app, Code::Home);
     assert_eq!(app.history_view().selected, 0);
     assert_eq!(app.history_view().details, 0);
+}
+
+#[test]
+fn the_details_pane_says_when_the_body_is_cut() {
+    let mut commit = log_entry(1, "add a thing", Some("feat"), false);
+    commit.body = (1..=20)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let app = app_in_history(vec![commit]);
+    let lines = app.detail_lines();
+    assert!(
+        lines.iter().any(|line| line == "… 8 more lines"),
+        "{lines:?}"
+    );
 }
 
 #[test]

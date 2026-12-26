@@ -89,10 +89,10 @@ pub const GROUPS: [&str; 6] = ["feat", "fix", "perf", "refactor", "docs", "chore
 
 /// Does this commit break something?
 ///
-/// The `!` marker is gone once a message is parsed into kind and scope, so the
-/// footer is what remains — and that is where `BREAKING CHANGE:` belongs anyway.
+/// A `!` in the header and a `BREAKING CHANGE:` footer both count; the footer
+/// is stripped from `body` for display, so the commit carries its own flag.
 pub fn is_breaking(commit: &PastCommit) -> bool {
-    commit.body.to_lowercase().contains("breaking change")
+    commit.breaking || commit.body.to_lowercase().contains("breaking change")
 }
 
 /// The ticket a commit mentions, if any: the first `WORD-123` in subject or body.
@@ -325,7 +325,16 @@ pub fn prepend(existing: &str, version: &SemVer, section: &str) -> String {
 /// (`nightly`, `v1.2.3-rc1`) names no version and does not count as a release
 /// tag.
 pub fn version_of_tag(tag: &str) -> Option<SemVer> {
-    SemVer::parse(tag).or_else(|| tag.rsplit(['-', '/']).next().and_then(SemVer::parse))
+    if let Some(version) = SemVer::parse(tag) {
+        return Some(version);
+    }
+    // A tool prefix ends right before its version: `tool-a-v1.2.3` or
+    // `tool-a/1.2.3`. Cutting at any dash would read `v1.2.3-4.5.6` as 4.5.6.
+    let after_slash = tag.rsplit('/').next().unwrap_or(tag);
+    let version = after_slash
+        .rsplit_once("-v")
+        .map_or(after_slash, |(_, version)| version);
+    SemVer::parse(version)
 }
 
 /// The file name of an exported release note, derived from the window it
@@ -345,6 +354,19 @@ pub fn note_name(window: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flagged_breaking_commit_bumps_the_major_version() {
+        let mut past = commit("feat", None, "drop old api", "");
+        past.breaking = true;
+        assert!(is_breaking(&past));
+        assert_eq!(past.header(), "feat!: drop old api");
+        let plan = ReleasePlan::build(Some("v1.0.0"), vec![past]);
+        assert_eq!(plan.next.to_string(), "2.0.0");
+        let section = render_section(&plan, None);
+        assert!(section.contains("## 2.0.0"), "{section}");
+        assert!(section.contains("### Breaking changes"), "{section}");
+    }
 
     #[test]
     fn a_version_tag_may_carry_a_tool_prefix() {
@@ -401,6 +423,7 @@ mod tests {
             body: body.to_string(),
             kind: Some(kind.to_string()),
             scope: scope.map(std::string::ToString::to_string),
+            breaking: false,
             files: Vec::new(),
             merge: false,
         }

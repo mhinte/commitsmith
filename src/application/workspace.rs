@@ -48,12 +48,6 @@ impl BranchList {
             .unwrap_or(head);
     }
 
-    /// Moves the selection by `delta`, stopping at both ends.
-    pub fn step(&mut self, delta: isize) {
-        let last = self.last_index() as isize;
-        self.selected = (self.selected as isize + delta).clamp(0, last) as usize;
-    }
-
     /// Brings the window along so the selection stays in view, and never past
     /// the end of the list.
     pub fn settle(&mut self, height: usize) {
@@ -63,10 +57,6 @@ impl BranchList {
 
     pub fn selected(&self) -> Option<&BranchInfo> {
         self.branches.get(self.selected)
-    }
-
-    fn last_index(&self) -> usize {
-        self.branches.len().saturating_sub(1)
     }
 
     /// How far `name` is from its upstream, when it has one.
@@ -96,12 +86,6 @@ impl Staging {
         self.selected = current
             .and_then(|path| self.files.iter().position(|file| file.path == path))
             .unwrap_or(self.selected.min(self.last_index()));
-    }
-
-    /// Moves the selection by `delta`, stopping at both ends.
-    pub fn step(&mut self, delta: isize) {
-        let last = self.last_index() as isize;
-        self.selected = (self.selected as isize + delta).clamp(0, last) as usize;
     }
 
     /// Brings the window along so the selection stays in view, and never past

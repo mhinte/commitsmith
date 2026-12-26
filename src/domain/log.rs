@@ -147,6 +147,7 @@ mod tests {
             body: body.to_string(),
             kind: kind.map(std::string::ToString::to_string),
             scope: scope.map(std::string::ToString::to_string),
+            breaking: false,
             files: Vec::new(),
             merge: false,
         }

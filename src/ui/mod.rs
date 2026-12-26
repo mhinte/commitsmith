@@ -47,6 +47,9 @@ const EMPTY: &str = "nothing here yet";
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        // Nothing is drawn, so no pane has a height: clear what the last frame
+        // left, or the keys would clamp against a window that is not there.
+        *app.viewport_mut() = window::Viewport::default();
         frame.render_widget(Paragraph::new(Line::from(TOO_SMALL)).centered(), area);
         return;
     }
