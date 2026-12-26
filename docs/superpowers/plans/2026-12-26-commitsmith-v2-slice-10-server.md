@@ -89,7 +89,7 @@ selected, entries[] {id, short_id, summary, kind, scope, date, author, mark}}`,
 - [x] **Task 1 — Crate-Gerüst.** `crates/commitsmith-server` mit lib+bin,
   Abhängigkeiten, Architekturtests (Server ohne ratatui/crossterm; Kern ohne
   axum/tokio), `cargo test` unverändert grün.
-- [ ] **Task 2 — DTOs (`api.rs`).** Serde-DTOs für Snapshot/Action/Error;
+- [x] **Task 2 — DTOs (`api.rs`).** Serde-DTOs für Snapshot/Action/Error;
   Roundtrip-Tests, unbekannte Aktion/ungültiges Feld → 400.
 - [ ] **Task 3 — Session (`session.rs`).** `Session::open`, `snapshot`, `apply`
   für alle Composer-Aktionen inkl. revision; Type/Slice: `Form` aus dem Kern,

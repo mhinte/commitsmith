@@ -323,6 +323,7 @@ name = "commitsmith-server"
 version = "0.2.1"
 dependencies = [
  "axum",
+ "commitsmith-core",
  "http-body-util",
  "serde",
  "serde_json",

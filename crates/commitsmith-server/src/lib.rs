@@ -8,6 +8,8 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
+pub mod api;
+
 /// The router the binary serves.
 pub fn router() -> Router {
     Router::new().route("/api/health", get(health))

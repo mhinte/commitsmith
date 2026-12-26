@@ -67,6 +67,9 @@ fn the_core_manifest_stays_free_of_the_http_stack() {
 fn the_server_never_pushes_pulls_or_fetches() {
     for path in sources() {
         let text = std::fs::read_to_string(&path).unwrap();
+        // Tests may name what the parser refuses (`"action": "push"`); only the
+        // production code must stay free of them.
+        let production = text.split("\n#[cfg(test)]").next().unwrap_or(&text);
         for banned in [
             "\"push\"",
             "\"pull\"",
@@ -75,7 +78,11 @@ fn the_server_never_pushes_pulls_or_fetches() {
             "git pull",
             "git fetch",
         ] {
-            assert!(!text.contains(banned), "{} names {banned}", path.display());
+            assert!(
+                !production.contains(banned),
+                "{} names {banned}",
+                path.display()
+            );
         }
     }
 }
