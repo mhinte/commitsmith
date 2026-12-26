@@ -11,7 +11,7 @@ pub mod repo;
 pub mod window;
 pub mod workspace;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::domain::branch;
 use crate::domain::commit;
@@ -212,7 +212,11 @@ pub struct App {
     fixes: Vec<String>,
     history: Vec<PastCommit>,
     history_view: HistoryView,
-    marks: Vec<(String, LogMark)>,
+    /// The verdict per commit id, judged once in `set_history`.
+    marks: HashMap<String, LogMark>,
+    /// The formatted log rows, built once in `set_history` so drawing neither
+    /// lints nor allocates.
+    log_rows: Vec<String>,
     overlay: Option<Overlay>,
     outcome: Option<Outcome>,
     branch_list: BranchList,
@@ -250,7 +254,8 @@ impl App {
             fixes: Vec::new(),
             history: Vec::new(),
             history_view: HistoryView::default(),
-            marks: Vec::new(),
+            marks: HashMap::new(),
+            log_rows: Vec::new(),
             overlay: None,
             outcome: None,
             branch_list: BranchList::default(),
@@ -396,12 +401,26 @@ impl App {
         &self.history
     }
 
-    /// The commits read before the app was built; the lint marks for all of
-    /// them are computed here once, so drawing never lints.
+    /// The commits read before the app was built; the lint marks and the
+    /// formatted rows for all of them are computed here once, so drawing never
+    /// lints and never allocates.
     pub fn set_history(&mut self, commits: Vec<PastCommit>) {
         self.marks = commits
             .iter()
             .map(|commit| (commit.id.clone(), history::judge(commit, &self.rules)))
+            .collect();
+        self.log_rows = commits
+            .iter()
+            .map(|commit| {
+                let severity = if commit.merge {
+                    Severity::Info
+                } else {
+                    self.marks
+                        .get(&commit.id)
+                        .map_or(Severity::Info, |mark| mark.severity)
+                };
+                log_row(commit, severity)
+            })
             .collect();
         self.history = commits;
         let last = self.history.len().saturating_sub(1);
@@ -497,9 +516,8 @@ impl App {
             return Severity::Info;
         }
         self.marks
-            .iter()
-            .find(|(id, _)| id == &commit.id)
-            .map(|(_, mark)| mark.severity)
+            .get(&commit.id)
+            .map(|mark| mark.severity)
             .unwrap_or_else(|| history::severity_of(&self.log_issues(commit)))
     }
 
@@ -509,31 +527,15 @@ impl App {
             return Vec::new();
         }
         self.marks
-            .iter()
-            .find(|(id, _)| id == &commit.id)
-            .map(|(_, mark)| mark.issues.clone())
+            .get(&commit.id)
+            .map(|mark| mark.issues.clone())
             .unwrap_or_else(|| validate::lint_with(&history::lint_text(commit), &self.rules))
     }
 
-    /// Rows of the log: mark, short id, type with scope, summary.
-    pub fn log_rows(&self) -> Vec<String> {
-        self.history
-            .iter()
-            .map(|commit| {
-                let mark = match self.log_mark(commit) {
-                    Severity::Error => '✗',
-                    Severity::Warning => '▲',
-                    Severity::Info => '✓',
-                };
-                let kind = match (&commit.kind, &commit.scope) {
-                    _ if commit.merge => "merge".to_string(),
-                    (Some(kind), Some(scope)) => format!("{kind}({scope})"),
-                    (Some(kind), None) => kind.clone(),
-                    _ => "plain".to_string(),
-                };
-                format!("{mark} {} {kind} {}", commit.short_id, commit.summary)
-            })
-            .collect()
+    /// The formatted log rows, built once in `set_history`: mark, short id,
+    /// type with scope, summary.
+    pub fn log_rows(&self) -> &[String] {
+        &self.log_rows
     }
 
     /// What the details pane shows for the selected commit.
@@ -1457,6 +1459,23 @@ impl App {
 /// Both sides of a move, the path otherwise, as owned strings for an effect.
 fn paths_of(file: &ChangedFile) -> Vec<String> {
     file.paths().into_iter().map(str::to_string).collect()
+}
+
+/// One formatted log row: the mark, the short id, the type (scope) padded to a
+/// fixed column, the summary.
+fn log_row(commit: &PastCommit, severity: Severity) -> String {
+    let mark = match severity {
+        Severity::Error => '✗',
+        Severity::Warning => '▲',
+        Severity::Info => '✓',
+    };
+    let kind = match (&commit.kind, &commit.scope) {
+        _ if commit.merge => "merge".to_string(),
+        (Some(kind), Some(scope)) => format!("{kind}({scope})"),
+        (Some(kind), None) => kind.clone(),
+        _ => "plain".to_string(),
+    };
+    format!("{mark} {} {kind:<9} {}", commit.short_id, commit.summary)
 }
 
 /// A selection index moved by `delta`, clamped into `0..len`.

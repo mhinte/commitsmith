@@ -734,7 +734,7 @@ fn the_history_section_shows_the_log_details_and_the_release() {
     let frame = text(&terminal);
     for wanted in [
         "log · 2",
-        "feat add a thing",
+        "feat      add a thing",
         "details",
         "feat: add a thing",
         "release",
@@ -774,9 +774,39 @@ fn the_release_pane_takes_the_focus_style() {
     press(&mut app, Code::Tab);
     press(&mut app, Code::Tab);
     assert_eq!(app.focus(), Focus::Release);
-    let footer = footer_row(&render(&mut app, 100, 30));
+    let terminal = render(&mut app, 100, 30);
+    let footer = footer_row(&terminal);
     assert!(footer.contains("scroll"), "{footer:?}");
     assert!(footer.contains("back"), "{footer:?}");
+    // The border of the focused pane is the focus colour, the log's is idle.
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(&terminal, "release").expect("the release title is on screen");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::focused_panel().fg.unwrap(),
+        "the focused pane carries the focus colour"
+    );
+    let (x, y) = find(&terminal, "log · 1").expect("the log title is on screen");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::idle_title().fg.unwrap(),
+        "the unfocused pane stays idle"
+    );
+}
+
+#[test]
+fn a_merge_commit_says_merge_in_the_details_title() {
+    let mut merge = log_entry(1, "plain", "Merge branch 'side'");
+    merge.kind = None;
+    merge.merge = true;
+    let mut app = app();
+    app.set_history(vec![merge]);
+    app.set_plan(ReleasePlan::build(None, vec![]), None, false);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    let frame = text(&render(&mut app, 100, 30));
+    assert!(frame.contains("details · merge"), "{frame}");
 }
 
 #[test]

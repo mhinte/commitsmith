@@ -1212,9 +1212,46 @@ fn log_rows_mark_and_name_each_commit() {
         log_entry(3, "Merge branch 'side'", None, true),
     ]);
     let rows = app.log_rows();
-    assert_eq!(rows[0], "✓ 0000001 feat add a thing");
-    assert!(rows[1].ends_with(" wip x"), "{rows:?}");
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].starts_with("✓ 0000001 feat"), "{rows:?}");
+    let kind: String = rows[0].chars().skip(10).take(9).collect();
+    assert_eq!(kind, "feat     ", "the kind column is padded");
+    assert!(
+        rows[1].contains("wip") && rows[1].ends_with(" x"),
+        "{rows:?}"
+    );
     assert!(rows[2].contains(" merge "), "{rows:?}");
+}
+
+#[test]
+fn log_rows_are_built_once_and_reused() {
+    let app = app_in_history(vec![
+        log_entry(1, "add a thing", Some("feat"), false),
+        log_entry(2, "repair it", Some("fix"), false),
+    ]);
+    assert!(
+        std::ptr::eq(app.log_rows(), app.log_rows()),
+        "the rows are a cached slice, not rebuilt per call"
+    );
+    assert_eq!(app.log_rows().len(), app.history().len());
+}
+
+#[test]
+fn e_is_inert_outside_the_log() {
+    let mut app = app_in_history(vec![log_entry(1, "add a thing", Some("feat"), false)]);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Details);
+    press(&mut app, Code::Char('e'));
+    assert!(drain(&mut app).is_empty(), "e does nothing in details");
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Release);
+    press(&mut app, Code::Char('e'));
+    assert!(drain(&mut app).is_empty(), "e does nothing in release");
+    press(&mut app, Code::Esc);
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    press(&mut app, Code::Char('e'));
+    assert!(drain(&mut app).is_empty(), "e does nothing in the sidebar");
 }
 
 #[test]

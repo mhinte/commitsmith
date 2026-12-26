@@ -146,10 +146,12 @@ fn draw_list(
     }
     let visible = area.height.saturating_sub(2) as usize;
     let shown = window::window(rows.len(), offset, visible);
+    let text_width = area.width.saturating_sub(4) as usize;
     let lines: Vec<Line> = rows[shown.clone()]
         .iter()
         .enumerate()
         .map(|(index, row)| {
+            let row = text::fit(row, text_width);
             if shown.start + index == selected {
                 let style = if focused {
                     theme::focused_row()
@@ -228,7 +230,7 @@ fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
             frame,
             left,
             &title,
-            &rows,
+            rows,
             offset,
             selected,
             app.focus() == Focus::Log,
@@ -250,14 +252,23 @@ fn draw_details(frame: &mut Frame, app: &App, area: Rect) {
         );
         return;
     }
-    let findings = lines
-        .iter()
-        .filter(|line| line.starts_with('✗') || line.starts_with('▲'))
-        .count();
-    let title = if findings == 0 {
-        "details".to_string()
-    } else {
-        format!("details · {}", text::plural(findings, "issue"))
+    let selected_commit = app.history_view().selected_commit(app.history());
+    let findings = match selected_commit {
+        Some(commit) if !commit.merge => Some(
+            app.log_issues(commit)
+                .into_iter()
+                .filter(|issue| issue.severity != Severity::Info)
+                .count(),
+        ),
+        _ => None,
+    };
+    let selected_merge = selected_commit.is_some_and(|commit| commit.merge);
+    let title = match (findings, selected_merge) {
+        (_, true) => "details · merge".to_string(),
+        (Some(count), false) if count > 0 => {
+            format!("details · {}", text::plural(count, "issue"))
+        }
+        _ => "details".to_string(),
     };
     let block = panel(&title, focused);
     let visible = area.height.saturating_sub(2) as usize;
