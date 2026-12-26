@@ -3,10 +3,15 @@
 //! Nothing in here names the terminal: keys arrive as [`input::Key`], and the
 //! drawing layer reads what [`App`] exposes.
 
+pub mod form;
 pub mod input;
 pub mod repo;
 
+use crate::domain::history::PastCommit;
+use crate::domain::prefill;
+use crate::domain::validate::{self, Issue, Rules};
 use crate::infrastructure::config::Config;
+use form::Form;
 
 /// The three places the sidebar leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,31 +43,150 @@ impl Section {
     }
 }
 
+/// The six parts of a commit message, in reading order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Type,
+    Scope,
+    Subject,
+    Body,
+    Footer,
+    Breaking,
+}
+
+impl Field {
+    /// In the order the form shows them.
+    pub const ALL: [Self; 6] = [
+        Self::Type,
+        Self::Scope,
+        Self::Subject,
+        Self::Body,
+        Self::Footer,
+        Self::Breaking,
+    ];
+
+    /// The label the form shows in front of the value.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Scope => "scope",
+            Self::Subject => "subject",
+            Self::Body => "body",
+            Self::Footer => "footer",
+            Self::Breaking => "breaking",
+        }
+    }
+
+    /// The hint an empty field shows.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Type => "Enter: pick",
+            Self::Scope => "Enter: pick",
+            Self::Subject => "imperative, no period",
+            Self::Body => "why and what, optional",
+            Self::Footer => "Refs ABC-12, optional",
+            Self::Breaking => "what breaks, optional",
+        }
+    }
+
+    /// Fields that accept line breaks.
+    pub fn multiline(self) -> bool {
+        matches!(self, Self::Body | Self::Footer | Self::Breaking)
+    }
+
+    /// The field an issue names, when the form has one of that name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.label() == name)
+    }
+
+    /// Where this field sits in [`Field::ALL`].
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|field| *field == self)
+            .unwrap_or(0)
+    }
+}
+
 /// Where the keys go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Sidebar,
-    Content,
+    Field(Field),
+    Reuse,
+    Checks,
 }
+
+/// What the composer hands back to the CLI when it closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Print the message (the default mode, like V1 without `--commit`).
+    Write(String),
+    /// Hand the message to `git commit -m`.
+    Commit(String),
+}
+
+/// The stops of the `commit` section in reading order; the preview is display
+/// only and has no stop.
+const COMMIT_STOPS: [Focus; 9] = [
+    Focus::Sidebar,
+    Focus::Field(Field::Type),
+    Focus::Field(Field::Scope),
+    Focus::Field(Field::Subject),
+    Focus::Field(Field::Body),
+    Focus::Field(Field::Footer),
+    Focus::Field(Field::Breaking),
+    Focus::Reuse,
+    Focus::Checks,
+];
+
+/// Sections that have nothing focusable yet keep the sidebar as their only stop.
+const SIDEBAR_ONLY: [Focus; 1] = [Focus::Sidebar];
 
 /// Everything the terminal shows and every decision it makes.
 pub struct App {
     config: Config,
     repo: Option<repo::RepoInfo>,
+    commit_mode: bool,
     section: Section,
     focus: Focus,
+    form: Form,
+    rules: Rules,
+    issues: Vec<Issue>,
+    history: Vec<PastCommit>,
+    outcome: Option<Outcome>,
     should_quit: bool,
 }
 
 impl App {
-    pub fn new(config: Config, repo: Option<repo::RepoInfo>) -> Self {
-        Self {
+    pub fn new(config: Config, repo: Option<repo::RepoInfo>, commit_mode: bool) -> Self {
+        let kind = config
+            .types()
+            .first()
+            .map(|kind| kind.name.clone())
+            .unwrap_or_default();
+        let rules = Rules::new(
+            config.type_names(),
+            config.max_subject,
+            config.recommended_subject,
+        );
+        let mut app = Self {
             config,
             repo,
+            commit_mode,
             section: Section::Commit,
             focus: Focus::Sidebar,
+            form: Form::with_kind(kind),
+            rules,
+            issues: Vec::new(),
+            history: Vec::new(),
+            outcome: None,
             should_quit: false,
-        }
+        };
+        app.seed_type();
+        app.seed_footer();
+        app.revalidate();
+        app
     }
 
     pub fn config(&self) -> &Config {
@@ -73,6 +197,10 @@ impl App {
         self.repo.as_ref()
     }
 
+    pub fn commit_mode(&self) -> bool {
+        self.commit_mode
+    }
+
     pub fn section(&self) -> Section {
         self.section
     }
@@ -81,20 +209,260 @@ impl App {
         self.focus
     }
 
+    pub fn form(&self) -> &Form {
+        &self.form
+    }
+
+    /// Value of a field, for rendering.
+    pub fn value(&self, field: Field) -> &str {
+        self.form.value(field)
+    }
+
+    /// Cursor of a field, counted in characters.
+    pub fn cursor(&self, field: Field) -> usize {
+        self.form.cursor(field)
+    }
+
+    /// What the checks pane lists for the current form.
+    pub fn issues(&self) -> &[Issue] {
+        &self.issues
+    }
+
+    /// What the composer hands back when it closes, if it finished.
+    pub fn outcome(&self) -> Option<&Outcome> {
+        self.outcome.as_ref()
+    }
+
+    /// The commits the `reuse` list offers.
+    pub fn history(&self) -> &[PastCommit] {
+        &self.history
+    }
+
+    /// The commits read before the app was built.
+    pub fn set_history(&mut self, commits: Vec<PastCommit>) {
+        self.history = commits;
+    }
+
     pub fn should_quit(&self) -> bool {
         self.should_quit
     }
 
-    /// One key press. Modifiers are not consulted: the skeleton has no chords.
+    /// One key press. Modifiers are not consulted except to keep chords out of
+    /// the text; the grammar is Tab, Enter, arrows, Esc, typing.
     pub fn handle_key(&mut self, key: input::Key) {
-        match (self.focus, key.code) {
-            (Focus::Sidebar, input::Code::Up) => self.step_section(-1),
-            (Focus::Sidebar, input::Code::Down) => self.step_section(1),
-            (Focus::Sidebar, input::Code::Enter) => self.focus = Focus::Content,
-            (Focus::Content, input::Code::Esc) => self.focus = Focus::Sidebar,
-            (Focus::Sidebar, input::Code::Esc) => self.should_quit = true,
-            (_, input::Code::Tab | input::Code::BackTab) => self.focus = toggle(self.focus),
+        if matches!(key.code, input::Code::Tab | input::Code::BackTab) {
+            self.step_focus(key.code == input::Code::Tab);
+            return;
+        }
+        match self.focus {
+            Focus::Sidebar => self.handle_sidebar_key(key),
+            Focus::Field(field) => self.handle_field_key(field, key),
+            Focus::Reuse | Focus::Checks => {
+                // Enter on `reuse` and on the checks pane arrives with the
+                // following tasks; Esc already goes back to the sidebar.
+                if key.code == input::Code::Esc {
+                    self.focus = Focus::Sidebar;
+                }
+            }
+        }
+    }
+
+    /// The sidebar: arrows change the section, Enter walks into it, Esc quits.
+    fn handle_sidebar_key(&mut self, key: input::Key) {
+        match key.code {
+            input::Code::Up => self.step_section(-1),
+            input::Code::Down => self.step_section(1),
+            input::Code::Enter if self.section == Section::Commit => {
+                self.focus = Focus::Field(Field::Type);
+            }
+            input::Code::Enter => {}
+            input::Code::Esc => self.should_quit = true,
             _ => {}
+        }
+    }
+
+    /// The keys of one field: text, cursor, Enter and the arrows that leave it.
+    fn handle_field_key(&mut self, field: Field, key: input::Key) {
+        match key.code {
+            input::Code::Esc => self.focus = Focus::Sidebar,
+            input::Code::Enter => self.enter_field(field),
+            input::Code::Left => self.left_right(field, -1),
+            input::Code::Right => self.left_right(field, 1),
+            input::Code::Home => self.form.home(field),
+            input::Code::End => self.form.end(field),
+            input::Code::Up => self.up_down(field, -1),
+            input::Code::Down => self.up_down(field, 1),
+            input::Code::Backspace => {
+                if self.form.backspace(field) {
+                    self.edited(field);
+                }
+            }
+            input::Code::Delete => {
+                if self.form.delete(field) {
+                    self.edited(field);
+                }
+            }
+            input::Code::Char(c) if Self::is_text_key(key, c) => self.type_char(field, c),
+            _ => {}
+        }
+    }
+
+    /// True when the key is printable text and no chord is held.
+    fn is_text_key(key: input::Key, c: char) -> bool {
+        c >= ' '
+            && !key.modifiers.contains(input::Modifiers::CONTROL)
+            && !key.modifiers.contains(input::Modifiers::ALT)
+    }
+
+    /// Inserts one typed character and takes the consequences.
+    fn type_char(&mut self, field: Field, c: char) {
+        let inserted = self.form.insert(field, c);
+        if inserted {
+            self.edited(field);
+        }
+    }
+
+    /// Enter: pick on the type and the scope, a line break in a multiline
+    /// field, the next stop everywhere else.
+    fn enter_field(&mut self, field: Field) {
+        match field {
+            Field::Subject | Field::Scope => self.step_focus(true),
+            Field::Body | Field::Footer | Field::Breaking => {
+                if self.form.insert(field, '\n') {
+                    self.edited(field);
+                }
+            }
+            Field::Type => {}
+        }
+    }
+
+    /// Left and right: the cursor in text, the next type in the type field.
+    fn left_right(&mut self, field: Field, delta: isize) {
+        if field == Field::Type {
+            let types = self.config.type_names();
+            if self.form.cycle_type(&types, delta > 0) {
+                self.revalidate();
+            }
+        } else {
+            self.form.move_cursor(field, delta);
+        }
+    }
+
+    /// Up and down: along the lines of a multiline field, else to the next stop.
+    fn up_down(&mut self, field: Field, delta: isize) {
+        if self.form.line_move(field, delta) {
+            return;
+        }
+        self.step_focus(delta > 0);
+    }
+
+    /// Something in `field` changed: revalidate, and bring the footer's
+    /// suggestion back when the field was emptied.
+    fn edited(&mut self, field: Field) {
+        if field == Field::Footer && self.form.commit.footer.trim().is_empty() {
+            self.form.footer_seed = None;
+            self.seed_footer();
+            return;
+        }
+        self.revalidate();
+    }
+
+    /// The type the branch implies, as long as the user has not chosen one.
+    fn seed_type(&mut self) {
+        if self.form.type_touched {
+            return;
+        }
+        let Some(kind) = prefill::context(self.branch()).kind else {
+            return;
+        };
+        if !self.config.type_names().iter().any(|name| name == kind) {
+            return;
+        }
+        self.form.commit.kind = kind.to_string();
+    }
+
+    /// The footer the branch implies: its ticket as the reference and, unless
+    /// switched off, the co-author line.
+    fn suggested_footer(&self) -> Option<String> {
+        let co_author = self
+            .config
+            .co_author
+            .then(|| self.co_author_name())
+            .flatten();
+        let lines =
+            prefill::footer_lines(self.branch(), &self.config.reference, co_author.as_deref());
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// Who the co-author line names: the configured text, else the handle.
+    fn co_author_name(&self) -> Option<String> {
+        self.config
+            .co_author_name
+            .clone()
+            .or_else(|| self.config.prefix.clone())
+            .filter(|name| !name.trim().is_empty())
+    }
+
+    /// Seeds the footer from the branch while it is empty or still holds the
+    /// earlier suggestion; typed text is never overwritten.
+    fn seed_footer(&mut self) {
+        let untouched = self.form.commit.footer.trim().is_empty()
+            || self.form.footer_seed.as_deref() == Some(self.form.commit.footer.as_str());
+        if !untouched {
+            return;
+        }
+        match self.suggested_footer() {
+            Some(footer) => {
+                self.form.set(Field::Footer, footer.clone());
+                self.form.footer_seed = Some(footer);
+            }
+            None => {
+                if self.form.footer_seed.is_some() {
+                    self.form.set(Field::Footer, String::new());
+                    self.form.footer_seed = None;
+                }
+            }
+        }
+        self.revalidate();
+    }
+
+    /// The branch the repository is on, or an empty string without one.
+    fn branch(&self) -> &str {
+        self.repo
+            .as_ref()
+            .map(|repo| repo.branch.as_str())
+            .unwrap_or_default()
+    }
+
+    /// Recomputes the issues the checks pane shows.
+    fn revalidate(&mut self) {
+        self.issues = validate::validate_with(&self.form.commit, &self.rules);
+    }
+
+    /// The stops the focus can reach in the current section.
+    fn stops(&self) -> &'static [Focus] {
+        match self.section {
+            Section::Commit => &COMMIT_STOPS,
+            Section::Branches | Section::History => &SIDEBAR_ONLY,
+        }
+    }
+
+    /// Moves the focus to the next (or previous) stop, wrapping around.
+    pub(crate) fn step_focus(&mut self, forward: bool) {
+        let stops = self.stops();
+        let position = stops
+            .iter()
+            .position(|stop| *stop == self.focus)
+            .unwrap_or(0);
+        let len = stops.len();
+        let next = if forward {
+            (position + 1) % len
+        } else {
+            (position + len - 1) % len
+        };
+        self.focus = stops[next];
+        if let Focus::Field(field) = self.focus {
+            self.form.focus(field);
         }
     }
 
@@ -104,13 +472,6 @@ impl App {
         let last = Section::ALL.len() - 1;
         let next = position.saturating_add_signed(delta).min(last);
         self.section = Section::ALL[next];
-    }
-}
-
-fn toggle(focus: Focus) -> Focus {
-    match focus {
-        Focus::Sidebar => Focus::Content,
-        Focus::Content => Focus::Sidebar,
     }
 }
 

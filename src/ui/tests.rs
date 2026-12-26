@@ -10,7 +10,7 @@ use crate::application::{App, Focus};
 use crate::infrastructure::config::Config;
 
 fn app() -> App {
-    App::new(Config::conventional(), None)
+    App::new(Config::conventional(), None, false)
 }
 
 fn app_in_repo() -> App {
@@ -20,6 +20,7 @@ fn app_in_repo() -> App {
             root: PathBuf::from("/tmp/example"),
             branch: "main".to_string(),
         }),
+        false,
     )
 }
 
@@ -144,7 +145,7 @@ fn the_content_panel_takes_the_focus_style() {
     let mut app = app();
     assert_eq!(app.focus(), Focus::Sidebar);
     press(&mut app, Code::Enter);
-    assert_eq!(app.focus(), Focus::Content);
+    assert_eq!(app.focus(), Focus::Field(crate::application::Field::Type));
     let before = render(&app, 80, 24);
     let buffer = before.backend().buffer();
     assert_eq!(

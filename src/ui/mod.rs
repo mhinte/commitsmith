@@ -109,7 +109,7 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
 
 /// The selected section's panel; the skeleton has nothing to put inside yet.
 fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
-    let block = panel(app.section().label(), app.focus() == Focus::Content);
+    let block = panel(app.section().label(), app.focus() != Focus::Sidebar);
     frame.render_widget(
         Paragraph::new(Line::styled(EMPTY, theme::muted()))
             .centered()
