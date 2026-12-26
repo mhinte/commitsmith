@@ -55,12 +55,14 @@ Die Allowlist kommt aus `repos = ["~/repos/a", "~/repos/b"]` in der
 User-Config (`~/.config/commitsmith/config.toml`, `~` wird expandiert) oder aus
 `--repos` für diesen Lauf; `--repo` öffnet beim Start direkt. Pfade außerhalb
 der Liste werden verglichen (kanonisch) und mit 400 `not a configured repository`
-abgelehnt.
+abgelehnt. Einträge müssen Repository-Wurzeln sein: ein Unterverzeichnis eines
+Repos wird als `not a git repository root` abgelehnt (git würde sonst das
+übergeordnete, nicht gelistete Repo öffnen).
 
 | Route | Wirkung |
 |---|---|
 | `GET /api/health` | `{"status":"ok","version":"…"}` |
-| `GET /api/repos` | Allowlist mit `name`, `path`, `branch`, `open`, `error` |
+| `GET /api/repos` | Allowlist als `{"repos": [{name, path, branch, open, error}], "message": …}`; leer: `message: "no repositories configured"` |
 | `POST /api/open` | `{"repo": "<path>"}` — öffnet/wechselt, Antwort ist der Snapshot |
 | `POST /api/close` | schließt die Session (`{"closed": true}`) |
 | `GET /api/snapshot` | aktueller Zustand; 409 `no repository open` ohne Session |
@@ -69,11 +71,13 @@ abgelehnt.
 Aktionen: `set_field` (`field`: `kind`/`scope`/`subject`/`body`/`footer`/`breaking`,
 `value`), `pick_type`, `pick_scope`, `reuse` (`id`), `repair`, `commit`, `write`,
 `history_basis` (`basis`: `auto`/`tag`/`branch`/`recent`/`next`), `history_select`
-(`id`), `export`. Der Snapshot enthält `revision` (steigt pro erfolgreicher
-Schreibaktion genau einmal), `repo`, `config`, `form`, `issues`, `fixed`,
-`history`, `plan` und `message`. Fehler sind immer `{"error": "..."}` mit 400
-(ungültige Anfrage), 409 (Zustand, z. B. Lint-Fehler beim `write`/`commit`, nichts
-zu committen) oder 500.
+(`id`), `export`. Der Snapshot enthält `revision` (steigt bei jeder
+erfolgreichen Aktion genau einmal; Lesen ändert sie nicht), `repo`, `config`,
+`form`, `issues`, `fixed`, `history`, `plan` und `message`. Fehler sind immer
+`{"error": "..."}` mit 400 (ungültige Anfrage), 409 (Zustand, z. B. Lint-Fehler
+beim `write`/`commit`, nichts zu committen), 500 — auch unbekannte Routen (404)
+und falsche Methoden (405). Aktionen laufen nacheinander auf dem Blocking-Pool:
+ein langsamer Hook hält andere Aktionen auf, `/api/health` bleibt frei.
 
 ```
 curl -s http://127.0.0.1:8787/api/health

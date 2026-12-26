@@ -20,20 +20,32 @@ pub enum CommitFailure {
     Spawn(String),
 }
 
+/// What git printed while committing, kept on the stream it printed to so a
+/// terminal keeps stdout and stderr apart; an API can join them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommitOutput {
+    /// stdout then stderr, for callers with a single message field.
+    pub fn combined(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+}
+
 /// Creates a commit with `message`. On success the return value is what git
-/// printed (stdout then stderr) — a hook may have said something worth keeping.
-pub fn commit(root: &Path, message: &str) -> Result<String, CommitFailure> {
+/// printed — a hook may have said something worth keeping.
+pub fn commit(root: &Path, message: &str) -> Result<CommitOutput, CommitFailure> {
     let output = process::run(Some(root), &["commit", "-m", message], &[])
         .map_err(|error| CommitFailure::Spawn(error.to_string()))?;
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     if output.status.success() {
-        Ok(said)
+        Ok(CommitOutput { stdout, stderr })
     } else {
-        Err(CommitFailure::Refused(said))
+        Err(CommitFailure::Refused(format!("{stdout}{stderr}")))
     }
 }
 
@@ -408,7 +420,10 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "x").unwrap();
         git(&dir, &["add", "a.txt"]).unwrap();
         let said = git_commit(&dir, "feat: add a file").expect("git commits");
-        assert!(!said.trim().is_empty(), "git's own output comes back");
+        assert!(
+            !said.combined().trim().is_empty(),
+            "git's own output comes back"
+        );
         assert_eq!(
             git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
             "feat: add a file"

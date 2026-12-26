@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use commitsmith_core::application::Field;
 use commitsmith_core::application::form::Form;
 use commitsmith_core::application::history::{self, Basis, HistoryView, build_plan};
+use commitsmith_core::application::repo::RepoInfo;
 use commitsmith_core::domain::commit as commit_domain;
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::prefill;
@@ -20,10 +21,10 @@ use commitsmith_core::infrastructure::config::Config;
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
-    Action, BasisDto, ConfigDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto,
-    Snapshot, TypeDto,
+    Action, BasisDto, BasisState, ConfigDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto,
+    PlanDto, RepoDto, Snapshot, TypeDto,
 };
-use crate::repos::AllowList;
+use crate::repos::{AllowList, root_at};
 
 /// Why an action was refused or failed: a message and the HTTP status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,21 +90,16 @@ impl Session {
     /// The form starts the way the TUI starts it: the type the branch implies
     /// (else the first of the profile) and the footer the branch suggests.
     pub fn open(path: &Path) -> Result<Self, Failure> {
-        let info = git::open(path).ok_or_else(|| {
-            Failure::bad_request(format!("`{}` is not a git repository", path.display()))
-        })?;
+        let info = open_root(path)?;
         let root = info.root;
         let (config, warnings) = Config::load(&root);
         Ok(Self::start(root, info.branch, config, warnings))
     }
 
-    /// The tests' way in: the same start, with a config they control instead of
-    /// whatever the machine's user config file happens to say.
-    #[cfg(test)]
-    fn open_with(path: &Path, config: Config) -> Result<Self, Failure> {
-        let info = git::open(path).ok_or_else(|| {
-            Failure::bad_request(format!("`{}` is not a git repository", path.display()))
-        })?;
+    /// The same start with a config the caller controls instead of whatever the
+    /// machine's user config file says: the manager's override and the tests'.
+    pub(crate) fn open_with(path: &Path, config: Config) -> Result<Self, Failure> {
+        let info = open_root(path)?;
         Ok(Self::start(info.root, info.branch, config, Vec::new()))
     }
 
@@ -172,8 +168,15 @@ impl Session {
             selected: self.history.get(self.view.selected).map(|c| c.id.clone()),
             entries,
         };
+        let basis = match self.view.basis {
+            Basis::Tag => Some(BasisState::Tag),
+            Basis::Branch => Some(BasisState::Branch),
+            Basis::Recent(count) => Some(BasisState::Recent { count }),
+            Basis::Auto => None,
+        };
         let plan = self.view.plan.as_ref().map(|plan| PlanDto {
-            basis: plan.basis.clone(),
+            basis,
+            label: plan.basis.clone(),
             last_tag: plan.last_tag.clone(),
             headline: plan.headline(),
             lines: release::render_section(plan, Some(&clock::today()))
@@ -242,6 +245,13 @@ impl Session {
                     self.form.type_touched = true;
                 }
                 self.fixed.clear();
+                // As in the TUI: emptying the footer brings the branch's
+                // suggestion back; anything else is just revalidated.
+                if field == Field::Footer && self.form.commit.footer.trim().is_empty() {
+                    self.form.footer_seed = None;
+                    self.seed_footer();
+                    return Ok(());
+                }
                 self.revalidate();
                 Ok(())
             }
@@ -264,12 +274,14 @@ impl Session {
                 Ok(())
             }
             Action::Reuse { id } => {
-                let commits = git::recent_commits(&self.root, 50);
-                let past = commits
+                // The same list the snapshot shows — not a shorter one, or ids
+                // the client just received would be refused.
+                let past = self
+                    .history
                     .iter()
                     .find(|commit| commit.id == id || commit.short_id == id)
                     .ok_or_else(|| {
-                        Failure::bad_request(format!("no commit `{id}` in the recent history"))
+                        Failure::bad_request(format!("no commit `{id}` in the history"))
                     })?;
                 let template = past.reused();
                 self.form.load(template);
@@ -297,7 +309,7 @@ impl Session {
                 let message = self.finish_message()?;
                 match git::commit(&self.root, &message) {
                     Ok(said) => {
-                        self.message = Some(said.trim().to_string());
+                        self.message = Some(said.combined().trim().to_string());
                         if let Some(info) = git::open(&self.root) {
                             self.branch = info.branch;
                         }
@@ -345,6 +357,11 @@ impl Session {
                 let Some(plan) = self.view.plan.clone() else {
                     return Err(Failure::conflict("nothing to export yet"));
                 };
+                if plan.commits.is_empty() {
+                    return Err(Failure::conflict(
+                        "nothing to export · nothing new in this window",
+                    ));
+                }
                 let base = self.base_branch();
                 let window = self
                     .view
@@ -517,16 +534,43 @@ impl Session {
     }
 }
 
+/// Opens the repository at `path`, but only when `path` is its root: git walks
+/// up to the enclosing repository otherwise, and an allowlist entry naming a
+/// subdirectory would have opened the unlisted parent.
+fn open_root(path: &Path) -> Result<RepoInfo, Failure> {
+    root_at(path).ok_or_else(|| {
+        let message = match git::open(path) {
+            Some(_) => format!("`{}` is inside a repository, not its root", path.display()),
+            None => format!("`{}` is not a git repository", path.display()),
+        };
+        Failure::bad_request(message)
+    })
+}
+
 /// One session per process: opening another repository closes the old one.
 #[derive(Debug, Default)]
 pub struct SessionManager {
     allow: AllowList,
     open: Option<Session>,
+    /// A config forced on every session (the tests use it so they do not
+    /// depend on the machine's user config).
+    config: Option<Config>,
 }
 
 impl SessionManager {
     pub fn new(allow: AllowList) -> Self {
-        Self { allow, open: None }
+        Self {
+            allow,
+            open: None,
+            config: None,
+        }
+    }
+
+    /// Every session opened by this manager uses `config` instead of the
+    /// machine's config files.
+    pub fn with_config(mut self, config: Config) -> Self {
+        self.config = Some(config);
+        self
     }
 
     pub fn allow(&self) -> &AllowList {
@@ -556,7 +600,10 @@ impl SessionManager {
         if !self.allow.allows(path) {
             return Err(Failure::bad_request("not a configured repository"));
         }
-        let session = Session::open(path)?;
+        let session = match &self.config {
+            Some(config) => Session::open_with(path, config.clone())?,
+            None => Session::open(path)?,
+        };
         self.open = Some(session);
         Ok(())
     }
@@ -574,8 +621,8 @@ mod tests {
     use commitsmith_core::infrastructure::config::Config;
     use commitsmith_core::infrastructure::process::git;
 
-    use super::{Failure, Session};
-    use crate::api::{Action, BasisDto, FieldDto};
+    use super::{AllowList, Failure, Session, SessionManager};
+    use crate::api::{Action, BasisDto, BasisState, FieldDto};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -833,6 +880,64 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_subdirectory_of_a_repository_is_refused() {
+        let dir = repository("subdir-root", "main");
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let failure = match Session::open_with(&sub, Config::conventional()) {
+            Ok(_) => panic!("a subdirectory is not a repository root"),
+            Err(failure) => failure,
+        };
+        assert_eq!(failure.status(), 400);
+        assert!(
+            failure
+                .message()
+                .contains("inside a repository, not its root"),
+            "{}",
+            failure.message()
+        );
+        // And the manager refuses it even when the subdirectory is on the list.
+        let allow = AllowList::new(&[sub.display().to_string()]);
+        let mut manager = SessionManager::new(allow).with_config(Config::conventional());
+        let failure = match manager.open(&sub) {
+            Ok(()) => panic!("the manager must refuse a subdirectory"),
+            Err(failure) => failure,
+        };
+        assert_eq!(failure.status(), 400);
+        assert!(manager.session().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_manager_keeps_one_session_and_close_reports_whether_one_was_open() {
+        let first = repository("manager-first", "main");
+        let second = repository("manager-second", "main");
+        let allow = AllowList::new(&[first.display().to_string(), second.display().to_string()]);
+        let mut manager = SessionManager::new(allow).with_config(Config::conventional());
+        assert!(!manager.close(), "nothing was open");
+        assert!(manager.open(&first).is_ok());
+        assert!(manager.open(&second).is_ok());
+        assert_eq!(
+            manager.session().unwrap().name(),
+            second.file_name().unwrap().to_str().unwrap(),
+            "switching closes the first"
+        );
+        // Opening something not on the list leaves the open session alone.
+        let elsewhere = scratch("manager-elsewhere");
+        let failure = match manager.open(&elsewhere) {
+            Ok(()) => panic!("an unlisted path is refused"),
+            Err(failure) => failure,
+        };
+        assert_eq!(failure.status(), 400);
+        assert!(manager.session().is_some());
+        assert!(manager.close());
+        assert!(manager.session().is_none());
+        let _ = std::fs::remove_dir_all(first);
+        let _ = std::fs::remove_dir_all(second);
+        let _ = std::fs::remove_dir_all(elsewhere);
+    }
+
+    #[test]
     fn the_plan_resolves_on_open_and_the_history_is_listed() {
         let dir = repository("plan-auto", "main");
         let session = Session::open_with(&dir, Config::conventional()).unwrap();
@@ -843,14 +948,15 @@ mod tests {
         assert_eq!(snapshot.history.entries.len(), 1);
         assert!(snapshot.history.entries[0].mark.is_some());
         let plan = snapshot.plan.expect("a plan is built on open");
-        assert_eq!(plan.basis.as_deref(), Some("last 20 commits"));
+        assert_eq!(plan.label.as_deref(), Some("last 20 commits"));
+        assert_eq!(plan.basis, Some(BasisState::Recent { count: 20 }));
         assert!(
             plan.lines.iter().any(|line| line.starts_with("## 0.1.0")),
             "{:?}",
             plan.lines
         );
         assert_eq!(
-            session.snapshot().plan.unwrap().basis.as_deref(),
+            session.snapshot().plan.unwrap().label.as_deref(),
             Some("last 20 commits"),
             "Auto stays resolved"
         );
@@ -888,8 +994,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            snapshot.plan.as_ref().unwrap().basis.as_deref(),
+            snapshot.plan.as_ref().unwrap().label.as_deref(),
             Some("last 20 commits")
+        );
+        assert_eq!(
+            snapshot.plan.as_ref().unwrap().basis,
+            Some(BasisState::Recent { count: 20 })
         );
         let snapshot = session
             .apply(Action::HistoryBasis {
@@ -897,18 +1007,22 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            snapshot.plan.as_ref().unwrap().basis.as_deref(),
+            snapshot.plan.as_ref().unwrap().label.as_deref(),
             Some("last 50 commits")
+        );
+        assert_eq!(
+            snapshot.plan.as_ref().unwrap().basis,
+            Some(BasisState::Recent { count: 50 })
         );
         let snapshot = session
             .apply(Action::HistoryBasis {
                 basis: BasisDto::Tag,
             })
             .unwrap();
-        assert_eq!(
-            snapshot.plan.as_ref().unwrap().last_tag.as_deref(),
-            Some("v0.1.0")
-        );
+        let plan = snapshot.plan.as_ref().unwrap();
+        assert_eq!(plan.last_tag.as_deref(), Some("v0.1.0"));
+        assert_eq!(plan.basis, Some(BasisState::Tag));
+        assert_eq!(plan.label, None, "a tag window has no extra label");
 
         let snapshot = session.apply(Action::Export).unwrap();
         let message = snapshot.message.clone().unwrap();

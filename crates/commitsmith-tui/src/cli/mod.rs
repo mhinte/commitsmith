@@ -93,9 +93,14 @@ pub fn commit_message(dir: &Path, message: &str) -> ExitCode {
     match commitsmith_core::infrastructure::git::commit(dir, message) {
         Ok(output) => {
             // git wrote its own output, but it was captured so the message
-            // survives on terminals that clear the screen on exit.
-            let _ = std::io::stdout().write_all(output.as_bytes());
-            let _ = std::io::stdout().flush();
+            // survives on terminals that clear the screen on exit. stdout and
+            // stderr keep their own streams.
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(output.stdout.as_bytes());
+            let _ = stdout.flush();
+            let mut stderr = std::io::stderr();
+            let _ = stderr.write_all(output.stderr.as_bytes());
+            let _ = stderr.flush();
             ExitCode::SUCCESS
         }
         Err(commitsmith_core::infrastructure::git::CommitFailure::Refused(said)) => {

@@ -112,7 +112,36 @@ selected, entries[] {id, short_id, summary, kind, scope, date, author, mark}}`,
 - [x] **Task 8 — Doku + Smoke.** README-Abschnitt „Server" mit curl-Flow (health,
   repos, open, set_field, commit), Beispiel-Config; echter Lauf auf
   `127.0.0.1:8787` gegen ein Temp-Repo, mit `curl` durchgespielt.
-- [ ] **Task 9 — Review** (read-only Subagent), Fixes, Gate, PR.
+- [x] **Task 9 — Review** (read-only Subagent), Fixes, Gate, PR.
+
+## Review-Fixes (26.12.)
+
+- **Critical — Allowlist-Subdir:** ein Eintrag, der nur ein Unterverzeichnis
+  eines Repos ist, ließ `git::open` das übergeordnete Repo öffnen.
+  `repos::root_at` prüft jetzt kanonisch `info.root == path`; `Session::open`,
+  `SessionManager::open` (400) und `describe` (`not a git repository root`,
+  `path does not exist`) nutzen es; Test dafür.
+- `reuse` sucht in derselben History-Liste, die der Snapshot zeigt
+  (`history_depth`, Default 500) statt in 50 Commits.
+- `SessionManager::with_config`: HTTP-Tests laufen mit `Config::conventional()`
+  statt der Maschinen-Config und prüfen exakte Werte (`feat`, `feat: add a thing`).
+- `GET /api/repos` liefert `{"repos": [...], "message": …}`; leere Allowlist:
+  `"no repositories configured"`.
+- `PlanDto.basis` ist jetzt `BasisState {tag | branch | recent{count}}` (Daten),
+  `PlanDto.label` bleibt der Anzeigetext; Aktionen nehmen weiter `BasisDto`.
+- 404/405 antworten als `{"error": "..."}` (Fallback + Method-Fallback).
+- `git::commit` liefert `CommitOutput { stdout, stderr }`: die CLI schreibt die
+  Ströme getrennt wie vorher, der Server kombiniert sie für `message`.
+- `set_field` auf den Footer übernimmt die TUI-Regel `edited()`: leeren → die
+  Branch-Empfehlung kommt zurück.
+- `export` mit leerem Fenster → 409 `nothing to export · nothing new in this
+  window` (wie die TUI).
+- `--port 0` druckt die tatsächlich gebundene Adresse (`local_addr`).
+- README: `revision`-Wortlaut (jede erfolgreiche Aktion), `/api/repos`-Form,
+  Wurzel-Regel, Hinweis dass Aktionen sequenziell laufen (`/api/health` bleibt frei).
+- Offen gelassen: der eine Lock über `git commit` (Hook-Lauf blockiert andere
+  Aktionen, nicht health), Poisoning → 500 ohne `unwrap` im Produktionscode,
+  `plan.lines` mit heutigem Datum (Export und Pane unterscheiden sich bewusst).
 
 ## Review Focus
 

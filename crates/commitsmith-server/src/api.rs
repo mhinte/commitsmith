@@ -251,13 +251,33 @@ pub struct HistoryDto {
     pub entries: Vec<HistoryEntryDto>,
 }
 
+/// The resolved basis of a plan, as data rather than a display label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BasisState {
+    Tag,
+    Branch,
+    Recent { count: usize },
+}
+
 /// The release plan as lines a client can print.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanDto {
-    pub basis: Option<String>,
+    /// The resolved window; `None` only while nothing was resolved.
+    pub basis: Option<BasisState>,
+    /// The human label of the window ("last 20 commits"), for display.
+    pub label: Option<String>,
     pub last_tag: Option<String>,
     pub headline: String,
     pub lines: Vec<String>,
+}
+
+/// The answer of `GET /api/repos`: the entries and, for an empty allowlist,
+/// the reason it is empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposDto {
+    pub repos: Vec<RepoEntryDto>,
+    pub message: Option<String>,
 }
 
 /// The whole state after an action.
@@ -423,7 +443,8 @@ mod tests {
                 }],
             },
             plan: Some(PlanDto {
-                basis: Some("last 20 commits".to_string()),
+                basis: Some(BasisState::Recent { count: 20 }),
+                label: Some("last 20 commits".to_string()),
                 last_tag: None,
                 headline: "0.3.0".to_string(),
                 lines: vec!["## 0.3.0 - 2026-12-26".to_string()],
@@ -440,6 +461,9 @@ mod tests {
         assert_eq!(value["config"]["recommended_subject"], 50);
         assert_eq!(value["history"]["entries"][0]["short_id"], "abc1234");
         assert_eq!(value["issues"][0]["severity"], "error");
+        assert_eq!(value["plan"]["basis"]["kind"], "recent");
+        assert_eq!(value["plan"]["basis"]["count"], 20);
+        assert_eq!(value["plan"]["label"], "last 20 commits");
         let back: Snapshot = serde_json::from_value(value).unwrap();
         assert_eq!(back, snapshot);
     }

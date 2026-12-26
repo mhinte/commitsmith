@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::{Action, ErrorBody, RepoEntryDto, Snapshot};
+use crate::api::{Action, ErrorBody, ReposDto, Snapshot};
 use crate::session::{Failure, SessionManager};
 
 /// The state the handlers share. git runs on the blocking pool, so the lock is
@@ -57,7 +57,20 @@ pub fn router(manager: Shared) -> Router {
         .route("/api/open", post(open))
         .route("/api/close", post(close))
         .route("/api/action", post(action))
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
         .with_state(manager)
+}
+
+async fn not_found() -> (StatusCode, Json<ErrorBody>) {
+    (StatusCode::NOT_FOUND, Json(ErrorBody::new("not found")))
+}
+
+async fn method_not_allowed() -> (StatusCode, Json<ErrorBody>) {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(ErrorBody::new("method not allowed")),
+    )
 }
 
 async fn health() -> Json<Value> {
@@ -67,16 +80,24 @@ async fn health() -> Json<Value> {
     }))
 }
 
-async fn repos(State(manager): State<Shared>) -> Result<Json<Vec<RepoEntryDto>>, Refusal> {
-    let entries = tokio::task::spawn_blocking(move || {
+async fn repos(State(manager): State<Shared>) -> Result<Json<ReposDto>, Refusal> {
+    let answer = tokio::task::spawn_blocking(move || {
         let guard = manager
             .lock()
             .map_err(|_| Failure::internal("session lock poisoned"))?;
-        Ok::<_, Failure>(guard.allow().describe(guard.open_root()))
+        let allow = guard.allow();
+        let entries = allow.describe(guard.open_root());
+        let message = allow
+            .is_empty()
+            .then(|| "no repositories configured".to_string());
+        Ok::<_, Failure>(ReposDto {
+            repos: entries,
+            message,
+        })
     })
     .await
     .map_err(join_failure)??;
-    Ok(Json(entries))
+    Ok(Json(answer))
 }
 
 async fn snapshot(State(manager): State<Shared>) -> Result<Json<Snapshot>, Refusal> {

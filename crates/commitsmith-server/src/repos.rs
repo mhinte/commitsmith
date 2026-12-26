@@ -2,9 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
+use commitsmith_core::application::repo::RepoInfo;
 use commitsmith_core::infrastructure::git;
 
 use crate::api::RepoEntryDto;
+
+/// The repository at `path` — but only when `path` is its root. A listed
+/// subdirectory of a repository must never open the enclosing repository:
+/// git would walk up and the allowlist would have been checked against the
+/// wrong directory.
+pub fn root_at(path: &Path) -> Option<RepoInfo> {
+    let target = canonical(path)?;
+    let info = git::open(path)?;
+    (canonical(&info.root)? == target).then_some(info)
+}
 
 /// A fixed list of allowed repositories. Paths are compared canonically, so
 /// `..`, symlinks and Windows spellings cannot leave the list.
@@ -51,7 +62,7 @@ impl AllowList {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| entry.display().to_string());
-                match git::open(entry) {
+                match root_at(entry) {
                     Some(info) => RepoEntryDto {
                         name,
                         path: entry.display().to_string(),
@@ -64,7 +75,16 @@ impl AllowList {
                         path: entry.display().to_string(),
                         branch: None,
                         open: false,
-                        error: Some("not a git repository".to_string()),
+                        error: Some(
+                            if !entry.exists() {
+                                "path does not exist"
+                            } else if git::open(entry).is_some() {
+                                "not a git repository root"
+                            } else {
+                                "not a git repository"
+                            }
+                            .to_string(),
+                        ),
                     },
                 }
             })
@@ -204,6 +224,19 @@ mod tests {
                 .is_some_and(|e| e.contains("not a git"))
         );
         assert!(!rows[1].open);
+
+        // A subdirectory of a repository is not a repository root.
+        let sub = good.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let nested = AllowList::new(&[sub.display().to_string()]);
+        let rows = nested.describe(None);
+        assert_eq!(rows[0].error.as_deref(), Some("not a git repository root"));
+        assert!(rows[0].branch.is_none());
+
+        // A path that does not exist says so.
+        let missing = scratch("missing").join("nope");
+        let rows = AllowList::new(&[missing.display().to_string()]).describe(None);
+        assert_eq!(rows[0].error.as_deref(), Some("path does not exist"));
         let _ = std::fs::remove_dir_all(good);
         let _ = std::fs::remove_dir_all(bad);
     }

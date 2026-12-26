@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use commitsmith_core::infrastructure::config::Config;
 use commitsmith_core::infrastructure::process::git;
 use commitsmith_server::repos::AllowList;
 use commitsmith_server::session::SessionManager;
@@ -36,7 +37,9 @@ fn repository(name: &str) -> PathBuf {
 }
 
 fn app(allow: &[String]) -> axum::Router {
-    commitsmith_server::router(shared(SessionManager::new(AllowList::new(allow))))
+    commitsmith_server::router(shared(
+        SessionManager::new(AllowList::new(allow)).with_config(Config::conventional()),
+    ))
 }
 
 async fn call(
@@ -75,13 +78,22 @@ async fn health_answers_with_status_and_version() {
 }
 
 #[tokio::test]
-async fn an_unknown_route_is_a_plain_404() {
-    let router = app(&[]);
-    let response = router
-        .oneshot(Request::builder().uri("/nope").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+async fn unknown_routes_and_wrong_methods_answer_in_the_error_shape() {
+    let (status, json) = call(&app(&[]), "GET", "/nope", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json, serde_json::json!({"error": "not found"}));
+
+    let (status, json) = call(&app(&[]), "GET", "/api/action", None).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(json, serde_json::json!({"error": "method not allowed"}));
+}
+
+#[tokio::test]
+async fn an_empty_allowlist_says_so() {
+    let (status, json) = call(&app(&[]), "GET", "/api/repos", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["repos"], serde_json::json!([]));
+    assert_eq!(json["message"], "no repositories configured");
 }
 
 #[tokio::test]
@@ -97,7 +109,8 @@ async fn without_an_open_repository_snapshot_is_a_409_and_repos_lists_the_allowl
 
     let (status, json) = call(&router, "GET", "/api/repos", None).await;
     assert_eq!(status, StatusCode::OK);
-    let rows = json.as_array().expect("an array of entries");
+    assert!(json["message"].is_null());
+    let rows = json["repos"].as_array().expect("an array of entries");
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["branch"], "main");
     assert_eq!(rows[0]["open"], false);
@@ -125,7 +138,7 @@ async fn without_an_open_repository_snapshot_is_a_409_and_repos_lists_the_allowl
     assert_eq!(json["revision"], 0);
     assert_eq!(json["form"]["kind"], "feat");
     let (_, json) = call(&router, "GET", "/api/repos", None).await;
-    assert_eq!(json[0]["open"], true);
+    assert_eq!(json["repos"][0]["open"], true);
 
     let _ = std::fs::remove_dir_all(good);
     let _ = std::fs::remove_dir_all(bad);
@@ -247,8 +260,8 @@ async fn opening_a_second_repository_closes_the_first() {
             .is_some_and(|path| path.ends_with(second.file_name().unwrap().to_str().unwrap()))
     );
     let (_, json) = call(&router, "GET", "/api/repos", None).await;
-    assert_eq!(json[0]["open"], false, "the first was closed");
-    assert_eq!(json[1]["open"], true);
+    assert_eq!(json["repos"][0]["open"], false, "the first was closed");
+    assert_eq!(json["repos"][1]["open"], true);
     let _ = std::fs::remove_dir_all(first);
     let _ = std::fs::remove_dir_all(second);
 }

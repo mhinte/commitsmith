@@ -76,8 +76,9 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        let shown = listener.local_addr().unwrap_or(address);
         println!(
-            "commitsmith-server {} listening on http://{address}",
+            "commitsmith-server {} listening on http://{shown}",
             env!("CARGO_PKG_VERSION")
         );
         match axum::serve(listener, router(shared(manager))).await {
