@@ -71,13 +71,21 @@ Repos wird als `not a git repository root` abgelehnt (git würde sonst das
 Aktionen: `set_field` (`field`: `kind`/`scope`/`subject`/`body`/`footer`/`breaking`,
 `value`), `pick_type`, `pick_scope`, `reuse` (`id`), `repair`, `commit`, `write`,
 `history_basis` (`basis`: `auto`/`tag`/`branch`/`recent`/`next`), `history_select`
-(`id`), `export`. Der Snapshot enthält `revision` (steigt bei jeder
-erfolgreichen Aktion genau einmal; Lesen ändert sie nicht), `repo`, `config`,
-`form`, `issues`, `fixed`, `history`, `plan` und `message`. Fehler sind immer
-`{"error": "..."}` mit 400 (ungültige Anfrage), 409 (Zustand, z. B. Lint-Fehler
-beim `write`/`commit`, nichts zu committen), 500 — auch unbekannte Routen (404)
-und falsche Methoden (405). Aktionen laufen nacheinander auf dem Blocking-Pool:
-ein langsamer Hook hält andere Aktionen auf, `/api/health` bleibt frei.
+(`id`), `export`, `checkout` (`name`), `create_branch` (`name`), `stage`/`unstage`
+(`paths`; bei Umbenennungen beide Pfade `origin` und `path` wie in der TUI),
+`diff` (`path`, `staged`), `refresh` (liest Branch, Dateien, History und Plan
+neu — für Änderungen außerhalb des Servers). Der Snapshot enthält `revision`
+(jede erfolgreiche Aktion erhöht sie genau einmal, auch `diff`/`history_select`/
+`refresh`; `GET /api/snapshot` ändert sie nicht), `repo`,
+`config`, `form`, `issues`, `fixed`, `history`, `plan`, `branches` (`name`,
+`head`, `remote`, `upstream`, `ahead`, `behind`), `files` (`path`, `origin`,
+`index`, `worktree`, `staged`: `staged`/`partial`/`unstaged`), `diff` (`path`,
+`staged`, `text`; jeder Schreibzugriff schließt ihn) und `message`. Fehler sind
+immer `{"error": "..."}` mit 400 (ungültige Anfrage), 409 (Zustand, z. B.
+Lint-Fehler beim `write`/`commit`, nichts zu committen, git lehnt Branch ab),
+500 — auch unbekannte Routen (404) und falsche Methoden (405). Aktionen laufen
+nacheinander auf dem Blocking-Pool: ein langsamer Hook hält andere Aktionen auf,
+`/api/health` bleibt frei.
 
 ```
 curl -s http://127.0.0.1:8787/api/health

@@ -11,18 +11,20 @@ use commitsmith_core::application::form::Form;
 use commitsmith_core::application::history::{self, Basis, HistoryView, build_plan};
 use commitsmith_core::application::repo::RepoInfo;
 use commitsmith_core::domain::commit as commit_domain;
+use commitsmith_core::domain::errors::GitError;
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::prefill;
 use commitsmith_core::domain::release;
 use commitsmith_core::domain::repair;
 use commitsmith_core::domain::validate::{self, Issue, Severity};
+use commitsmith_core::domain::workspace::{BranchOverview, ChangedFile};
 use commitsmith_core::infrastructure::clock;
 use commitsmith_core::infrastructure::config::Config;
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
-    Action, BasisDto, BasisState, ConfigDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto,
-    PlanDto, RepoDto, Snapshot, TypeDto,
+    Action, BasisDto, BasisState, BranchDto, ConfigDto, DiffDto, FileDto, FileStateDto, FormDto,
+    HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto, Snapshot, StagedStateDto, TypeDto,
 };
 use crate::repos::{AllowList, root_at};
 
@@ -82,6 +84,9 @@ pub struct Session {
     message: Option<String>,
     history: Vec<PastCommit>,
     view: HistoryView,
+    branches: BranchOverview,
+    files: Vec<ChangedFile>,
+    diff: Option<DiffDto>,
 }
 
 impl Session {
@@ -120,12 +125,16 @@ impl Session {
             message: warnings.first().cloned(),
             history: Vec::new(),
             view: HistoryView::default(),
+            branches: BranchOverview::default(),
+            files: Vec::new(),
+            diff: None,
         };
         session.seed_type();
         session.seed_footer();
         session.revalidate();
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
+        session.refresh_workspace();
         session
     }
 
@@ -212,8 +221,56 @@ impl Session {
             fixed: self.fixed.clone(),
             history,
             plan,
+            branches: self.branch_dtos(),
+            files: self.file_dtos(),
+            diff: self.diff.clone(),
             message: self.message.clone(),
         }
+    }
+
+    /// The branch list as the snapshot shows it. With an upstream the counts are
+    /// numbers — `0`/`0` when in sync, because git prints no track line then;
+    /// only a branch without an upstream has `None`/`None`.
+    fn branch_dtos(&self) -> Vec<BranchDto> {
+        self.branches
+            .branches
+            .iter()
+            .map(|branch| {
+                let (ahead, behind) = match branch.upstream {
+                    Some(_) => {
+                        let (ahead, behind) = self.branches.sync_of(&branch.name).unwrap_or((0, 0));
+                        (Some(ahead), Some(behind))
+                    }
+                    None => (None, None),
+                };
+                BranchDto {
+                    name: branch.name.clone(),
+                    head: branch.is_head,
+                    remote: branch.is_remote,
+                    upstream: branch.upstream.clone(),
+                    ahead,
+                    behind,
+                }
+            })
+            .collect()
+    }
+
+    /// The changed files as the snapshot shows them, with the TUI's staged rule.
+    fn file_dtos(&self) -> Vec<FileDto> {
+        self.files
+            .iter()
+            .map(|file| FileDto {
+                path: file.path.clone(),
+                origin: file.origin.clone(),
+                index: file.index.map(FileStateDto::from),
+                worktree: file.worktree.map(FileStateDto::from),
+                staged: match (file.index.is_some(), file.worktree.is_some()) {
+                    (true, true) => StagedStateDto::Partial,
+                    (true, false) => StagedStateDto::Staged,
+                    _ => StagedStateDto::Unstaged,
+                },
+            })
+            .collect()
     }
 
     /// Applies one action. A writing action raises `revision` exactly once; an
@@ -315,6 +372,8 @@ impl Session {
                         }
                         self.reload_history();
                         self.rebuild_plan(self.view.basis, false);
+                        self.refresh_workspace();
+                        self.diff = None;
                         Ok(())
                     }
                     Err(CommitFailure::Refused(said)) => {
@@ -377,7 +436,98 @@ impl Session {
                     Err(error) => Err(Failure::internal(format!("cannot write {name}: {error}"))),
                 }
             }
+            Action::Checkout { name } => {
+                let branch = self
+                    .branches
+                    .branches
+                    .iter()
+                    .find(|branch| branch.name == name || branch.checkout_name() == name)
+                    .ok_or_else(|| Failure::bad_request(format!("no branch `{name}`")))?;
+                let target = branch.checkout_name();
+                // A remote row (`origin/main`) resolves to its local branch; when
+                // that is HEAD, git would exit 0 with "Already on ..." and the
+                // server would report a change that did not happen.
+                if branch.is_head || target == self.branch {
+                    return Err(Failure::conflict(format!(
+                        "`{}` is already checked out",
+                        branch.name
+                    )));
+                }
+                git::checkout(&self.root, &target).map_err(git_failure)?;
+                self.after_branch_change();
+                self.message = Some(format!("checked out `{target}`"));
+                Ok(())
+            }
+            Action::CreateBranch { name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err(Failure::bad_request("branch name is empty"));
+                }
+                git::create_branch(&self.root, name).map_err(git_failure)?;
+                self.after_branch_change();
+                self.message = Some(format!("created and checked out `{name}`"));
+                Ok(())
+            }
+            Action::Stage { paths } => self.change_index(&paths, true),
+            Action::Unstage { paths } => self.change_index(&paths, false),
+            Action::Refresh => {
+                self.after_branch_change();
+                Ok(())
+            }
+            Action::Diff { path, staged } => {
+                let file = self
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .ok_or_else(|| Failure::bad_request(format!("no changed file `{path}`")))?;
+                if staged && !file.is_staged() {
+                    return Err(Failure::bad_request(format!(
+                        "`{path}` has no staged change"
+                    )));
+                }
+                if !staged && !file.is_unstaged() {
+                    return Err(Failure::bad_request(format!(
+                        "`{path}` has no unstaged change"
+                    )));
+                }
+                let text = git::diff_for(&self.root, &path, staged);
+                self.diff = Some(DiffDto { path, staged, text });
+                Ok(())
+            }
         }
+    }
+
+    /// `stage`/`unstage`: git does it, then the file list is read again and the
+    /// diff closes — a reload must not leave a stale diff open.
+    fn change_index(&mut self, paths: &[String], stage: bool) -> Result<(), Failure> {
+        if paths.is_empty() {
+            return Err(Failure::bad_request("no paths given"));
+        }
+        let result = if stage {
+            git::stage(&self.root, paths)
+        } else {
+            git::unstage(&self.root, paths)
+        };
+        result.map_err(git_failure)?;
+        self.refresh_workspace();
+        self.diff = None;
+        Ok(())
+    }
+
+    /// After HEAD moved: branch, type, footer, history, plan and workspace
+    /// follow, as the TUI's `set_branch` and reload do after a checkout.
+    fn after_branch_change(&mut self) {
+        if let Some(info) = git::open(&self.root) {
+            self.branch = info.branch;
+        }
+        self.fixed.clear();
+        self.seed_type();
+        self.seed_footer();
+        self.revalidate();
+        self.reload_history();
+        self.rebuild_plan(self.view.basis, false);
+        self.refresh_workspace();
+        self.diff = None;
     }
 
     /// The finishing path of the TUI: repair first, then refuse while an error
@@ -481,6 +631,19 @@ impl Session {
         self.revalidate();
     }
 
+    /// Reads the branch list and the changed files.
+    fn refresh_workspace(&mut self) {
+        self.branches = git::branches(&self.root);
+        self.files = git::changes(&self.root);
+        let gone = self
+            .diff
+            .as_ref()
+            .is_some_and(|diff| !self.files.iter().any(|file| file.path == diff.path));
+        if gone {
+            self.diff = None;
+        }
+    }
+
     fn revalidate(&mut self) {
         self.issues = validate::validate_with(&self.form.commit, &self.config.rules());
     }
@@ -531,6 +694,15 @@ impl Session {
             self.message = Some(plan.headline());
         }
         self.view.plan = Some(plan);
+    }
+}
+
+/// git that could not even be started is a server problem (500); everything
+/// git refused is a state conflict (409) with git's own reason.
+fn git_failure(error: GitError) -> Failure {
+    match error {
+        GitError::Io { .. } => Failure::internal(error.reason()),
+        other => Failure::conflict(other.reason()),
     }
 }
 
@@ -622,7 +794,7 @@ mod tests {
     use commitsmith_core::infrastructure::process::git;
 
     use super::{AllowList, Failure, Session, SessionManager};
-    use crate::api::{Action, BasisDto, BasisState, FieldDto};
+    use crate::api::{Action, BasisDto, BasisState, FieldDto, FileStateDto, StagedStateDto};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -935,6 +1107,307 @@ mod tests {
         let _ = std::fs::remove_dir_all(first);
         let _ = std::fs::remove_dir_all(second);
         let _ = std::fs::remove_dir_all(elsewhere);
+    }
+
+    #[test]
+    fn the_snapshot_lists_branches_and_files_and_stage_unstage_switch_the_state() {
+        let dir = repository("workspace-files", "main");
+        std::fs::write(dir.join("b.txt"), "hello\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.files.len(), 2, "{:?}", snapshot.files);
+        let b = snapshot
+            .files
+            .iter()
+            .find(|file| file.path == "b.txt")
+            .unwrap();
+        assert_eq!(b.staged, StagedStateDto::Unstaged);
+        assert_eq!(b.worktree, Some(FileStateDto::Untracked));
+        assert!(snapshot.branches.iter().any(|b| b.name == "main" && b.head));
+
+        // The unstaged diff loads; the staged side is refused while nothing is staged.
+        let snapshot = session
+            .apply(Action::Diff {
+                path: "a.txt".to_string(),
+                staged: false,
+            })
+            .unwrap();
+        let diff = snapshot.diff.expect("a diff is loaded");
+        assert!(diff.text.contains("+changed"), "{}", diff.text);
+        assert!(!diff.staged);
+        let refused = failure(session.apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: true,
+        }));
+        assert_eq!(refused.status(), 400);
+        assert!(refused.message().contains("no staged change"));
+
+        // Staging works and closes the diff.
+        let snapshot = session
+            .apply(Action::Stage {
+                paths: vec!["b.txt".to_string()],
+            })
+            .unwrap();
+        assert!(snapshot.diff.is_none(), "a write closes the diff");
+        let b = snapshot
+            .files
+            .iter()
+            .find(|file| file.path == "b.txt")
+            .unwrap();
+        assert_eq!(b.staged, StagedStateDto::Staged);
+        assert_eq!(b.index, Some(FileStateDto::Added));
+
+        // The staged diff of the new file loads.
+        let snapshot = session
+            .apply(Action::Diff {
+                path: "b.txt".to_string(),
+                staged: true,
+            })
+            .unwrap();
+        let diff = snapshot.diff.expect("a diff is loaded");
+        assert!(diff.text.contains("+hello"), "{}", diff.text);
+        assert!(diff.staged);
+
+        // Modify the staged file and refresh through another action: partial.
+        std::fs::write(dir.join("b.txt"), "hello\nmore\n").unwrap();
+        let snapshot = session
+            .apply(Action::Stage {
+                paths: vec!["a.txt".to_string()],
+            })
+            .unwrap();
+        assert!(snapshot.diff.is_none());
+        let b = snapshot
+            .files
+            .iter()
+            .find(|file| file.path == "b.txt")
+            .unwrap();
+        assert_eq!(b.index, Some(FileStateDto::Added));
+        assert_eq!(b.worktree, Some(FileStateDto::Modified));
+        assert_eq!(b.staged, StagedStateDto::Partial);
+
+        // Unstaging takes it out of the index again.
+        let snapshot = session
+            .apply(Action::Unstage {
+                paths: vec!["b.txt".to_string()],
+            })
+            .unwrap();
+        let b = snapshot
+            .files
+            .iter()
+            .find(|file| file.path == "b.txt")
+            .unwrap();
+        assert_eq!(b.index, None);
+        assert_eq!(b.staged, StagedStateDto::Unstaged);
+        assert_eq!(b.worktree, Some(FileStateDto::Untracked));
+
+        // Empty paths and unknown files are refused without a change.
+        let refused = failure(session.apply(Action::Stage { paths: vec![] }));
+        assert_eq!(refused.status(), 400);
+        let refused = failure(session.apply(Action::Diff {
+            path: "nope.txt".to_string(),
+            staged: false,
+        }));
+        assert_eq!(refused.status(), 400);
+        assert!(refused.message().contains("no changed file"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn checkout_changes_branch_reseeds_type_footer_history_and_plan() {
+        let dir = repository("workspace-checkout", "main");
+        // A branch of its own: kind `fix`, its own ticket, one commit more.
+        git(&dir, &["checkout", "-q", "-b", "fix/ABC-12"]).unwrap();
+        std::fs::write(dir.join("c.txt"), "c\n").unwrap();
+        git(&dir, &["add", "c.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "fix: the thing"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        assert_eq!(
+            session.snapshot().form.kind,
+            "feat",
+            "main seeds the first type"
+        );
+        assert_eq!(session.snapshot().history.total, 1);
+
+        let snapshot = session
+            .apply(Action::Checkout {
+                name: "fix/ABC-12".to_string(),
+            })
+            .unwrap();
+        assert_eq!(snapshot.revision, 1);
+        assert_eq!(snapshot.repo.as_ref().unwrap().branch, "fix/ABC-12");
+        assert_eq!(snapshot.form.kind, "fix", "the branch implies the type");
+        assert_eq!(snapshot.form.footer, "Refs ABC-12");
+        assert_eq!(snapshot.history.total, 2, "history reloaded for the branch");
+        assert!(
+            snapshot
+                .plan
+                .as_ref()
+                .unwrap()
+                .headline
+                .contains("2 commits"),
+            "{:?}",
+            snapshot.plan
+        );
+        let heads: Vec<_> = snapshot
+            .branches
+            .iter()
+            .filter(|branch| branch.head)
+            .collect();
+        assert_eq!(heads.len(), 1);
+        assert_eq!(heads[0].name, "fix/ABC-12");
+        assert_eq!(
+            snapshot.message.as_deref(),
+            Some("checked out `fix/ABC-12`")
+        );
+
+        let refused = failure(session.apply(Action::Checkout {
+            name: "fix/ABC-12".to_string(),
+        }));
+        assert_eq!(refused.status(), 409);
+        assert!(refused.message().contains("already checked out"));
+        let refused = failure(session.apply(Action::Checkout {
+            name: "nope".to_string(),
+        }));
+        assert_eq!(refused.status(), 400);
+        // A failed action changed nothing and did not move the revision.
+        let after = session.snapshot();
+        assert_eq!(after.branches, snapshot.branches);
+        assert_eq!(after.revision, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_remote_row_that_resolves_to_the_current_branch_is_a_conflict() {
+        let dir = repository("workspace-remote-head", "main");
+        let head = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        git(
+            &dir,
+            &["update-ref", "refs/remotes/origin/main", head.trim()],
+        )
+        .unwrap();
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        let snapshot = session.snapshot();
+        let remote = snapshot
+            .branches
+            .iter()
+            .find(|branch| branch.name == "origin/main")
+            .expect("the remote row is listed");
+        assert!(remote.remote && !remote.head);
+        let refused = failure(session.apply(Action::Checkout {
+            name: "origin/main".to_string(),
+        }));
+        assert_eq!(refused.status(), 409);
+        assert!(
+            refused.message().contains("already checked out"),
+            "{}",
+            refused.message()
+        );
+        assert_eq!(session.snapshot().revision, 0, "nothing happened");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_dirty_checkout_conflict_leaves_the_session_untouched() {
+        let dir = repository("workspace-dirty", "main");
+        git(&dir, &["checkout", "-q", "-b", "other"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "other\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "fix: other"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "local change\n").unwrap();
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        let refused = failure(session.apply(Action::Checkout {
+            name: "other".to_string(),
+        }));
+        assert_eq!(refused.status(), 409);
+        assert!(
+            refused.message().contains("overwritten")
+                || refused.message().to_lowercase().contains("local changes"),
+            "{}",
+            refused.message()
+        );
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.repo.unwrap().branch, "main");
+        assert_eq!(snapshot.revision, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refresh_picks_up_what_changed_outside() {
+        let dir = repository("workspace-refresh", "main");
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        assert!(session.snapshot().files.is_empty());
+        std::fs::write(dir.join("later.txt"), "x\n").unwrap();
+        git(&dir, &["branch", "externally-made"]).unwrap();
+        let snapshot = session.apply(Action::Refresh).unwrap();
+        assert_eq!(snapshot.revision, 1);
+        assert!(
+            snapshot
+                .files
+                .iter()
+                .any(|file| file.path == "later.txt" && file.staged == StagedStateDto::Unstaged)
+        );
+        assert!(
+            snapshot
+                .branches
+                .iter()
+                .any(|branch| branch.name == "externally-made")
+        );
+        // And the now-listed branch can be checked out without reopening.
+        let snapshot = session
+            .apply(Action::Checkout {
+                name: "externally-made".to_string(),
+            })
+            .unwrap();
+        assert_eq!(snapshot.repo.unwrap().branch, "externally-made");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn create_branch_checks_it_out_and_reseeds() {
+        let dir = repository("workspace-create", "main");
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        let snapshot = session
+            .apply(Action::CreateBranch {
+                name: "fix/TICKET-9/hot-fix".to_string(),
+            })
+            .unwrap();
+        assert_eq!(snapshot.revision, 1);
+        assert_eq!(
+            snapshot.repo.as_ref().unwrap().branch,
+            "fix/TICKET-9/hot-fix"
+        );
+        assert_eq!(
+            snapshot.form.kind, "fix",
+            "the new branch implies its type, not the old first type"
+        );
+        assert_eq!(snapshot.form.footer, "Refs TICKET-9");
+        assert!(
+            snapshot
+                .branches
+                .iter()
+                .any(|b| b.name == "fix/TICKET-9/hot-fix" && b.head)
+        );
+        assert!(
+            snapshot
+                .message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("created and checked out")),
+            "{:?}",
+            snapshot.message
+        );
+
+        let refused = failure(session.apply(Action::CreateBranch {
+            name: "  ".to_string(),
+        }));
+        assert_eq!(refused.status(), 400);
+        let refused = failure(session.apply(Action::CreateBranch {
+            name: "bad..name".to_string(),
+        }));
+        assert_eq!(refused.status(), 409);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
