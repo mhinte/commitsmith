@@ -237,11 +237,7 @@ impl App {
             .first()
             .map(|kind| kind.name.clone())
             .unwrap_or_default();
-        let rules = Rules::new(
-            config.type_names(),
-            config.max_subject,
-            config.recommended_subject,
-        );
+        let rules = config.rules();
         let mut app = Self {
             config,
             repo,
