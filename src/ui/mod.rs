@@ -22,7 +22,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
-use crate::application::{App, Field, Focus, Section};
+use crate::application::{App, Effect, Field, Focus, Section};
 use crate::domain::text;
 use crate::domain::validate::{self, Severity};
 
@@ -108,9 +108,17 @@ fn draw_overlay(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
-/// Draws and handles keys until the app says it is done.
-pub fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
+/// Draws and handles keys until the app says it is done. `executor` runs the
+/// effects the app asks for (git reads and writes) and feeds the results back.
+pub fn run(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    executor: &mut dyn FnMut(&mut App, Effect),
+) -> io::Result<()> {
     loop {
+        while let Some(effect) = app.take_effect() {
+            executor(app, effect);
+        }
         terminal.draw(|frame| draw(frame, app))?;
         if app.should_quit() {
             return Ok(());
