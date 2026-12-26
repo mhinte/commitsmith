@@ -11,6 +11,7 @@ pub mod workspace;
 
 use std::collections::VecDeque;
 
+use crate::domain::branch;
 use crate::domain::commit;
 use crate::domain::history::PastCommit;
 use crate::domain::prefill;
@@ -296,8 +297,11 @@ impl App {
             return vec![("Enter", "create"), ("Esc", "cancel")];
         }
         match self.focus {
-            Focus::Sidebar if self.section != Section::Commit => {
+            Focus::Sidebar if self.section == Section::History => {
                 vec![("↑↓", "section"), ("Esc", "quit")]
+            }
+            Focus::Sidebar if self.section != Section::Commit => {
+                vec![("↑↓", "section"), ("Enter", "open"), ("Esc", "quit")]
             }
             Focus::Sidebar => vec![
                 ("↑↓", "section"),
@@ -450,11 +454,9 @@ impl App {
                 let sync = if branch.is_remote {
                     String::new()
                 } else {
-                    match self.branch_list.sync_of(&branch.name) {
-                        Some((ahead, behind)) if ahead > 0 || behind > 0 => {
-                            format!(" ↑{ahead} ↓{behind}")
-                        }
-                        _ => String::new(),
+                    match branch::sync_label(self.branch_list.sync_of(&branch.name)) {
+                        Some(label) => format!(" {label}"),
+                        None => String::new(),
                     }
                 };
                 format!("{head}{}{sync}", branch.name)
@@ -546,8 +548,8 @@ impl App {
         }
     }
 
-    /// Enter on a branch row checks it out; the head row and remote rows that
-    /// are already checked out do nothing.
+    /// Enter on a branch row checks it out; the head row does nothing (remote
+    /// rows go out by their short name, git creates the tracking branch).
     fn checkout_selected(&mut self) {
         let Some(branch) = self.branch_list.selected() else {
             return;

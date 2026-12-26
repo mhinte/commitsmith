@@ -346,6 +346,21 @@ mod tests {
     }
 
     #[test]
+    fn branches_reports_ahead_of_its_upstream() {
+        let dir = repository("branches-sync");
+        let remote = scratch("branches-sync-remote");
+        git(&remote, &["init", "-q", "--bare"]).unwrap();
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]).unwrap();
+        git(&dir, &["push", "-q", "-u", "origin", "main"]).unwrap();
+        commit_named(&dir, "b.txt", "feat: second", "");
+        let overview = branches(&dir);
+        assert_eq!(overview.sync_of("main"), Some((1, 0)), "{overview:?}");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(remote);
+    }
+
+    #[test]
     fn changes_sees_modified_untracked_and_renamed() {
         let dir = repository("changes");
         commit_named(&dir, "a.txt", "feat: base", "");

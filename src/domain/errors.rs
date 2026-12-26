@@ -68,6 +68,21 @@ impl GitError {
         }
     }
 
+    /// The enum, plus a short form for the one-line footer: what git actually
+    /// said, without the generic lead-in the full message carries.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::NotFound { reference } => format!("`{reference}` not found"),
+            Self::InvalidState { context } => context.clone(),
+            Self::Conflict { paths } if paths.is_empty() => {
+                "the merge left unresolved conflicts".to_string()
+            }
+            Self::Conflict { paths } => format!("unresolved conflicts in {}", paths.join(", ")),
+            Self::Remote { operation, message } => format!("`{operation}` failed: {message}"),
+            Self::Io { context, source } => format!("{context}: {source}"),
+        }
+    }
+
     /// An io failure in `context`, e.g. `"reading .git/index"`.
     ///
     /// This is the only way to build the variant, so the context can never go

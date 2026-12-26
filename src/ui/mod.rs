@@ -210,15 +210,17 @@ fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
         .border_style(theme::focused_panel())
         .title(" new branch ")
         .title_style(theme::focused_label());
+    // The visible window follows the cursor so the cursor stays inside the box
+    // when the name gets longer than the box is wide.
+    let inner = width.saturating_sub(2) as usize;
+    let cursor_at = field.cursor.min(field.text.chars().count());
+    let offset = cursor_at.saturating_sub(inner.saturating_sub(1));
+    let shown: String = field.text.chars().skip(offset).take(inner).collect();
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            field.text.clone(),
-            theme::focused_value(),
-        )))
-        .block(block),
+        Paragraph::new(Line::from(Span::styled(shown, theme::focused_value()))).block(block),
         popup,
     );
-    Some((popup.x + 1 + field.cursor as u16, popup.y + 1))
+    Some((popup.x + 1 + (cursor_at - offset) as u16, popup.y + 1))
 }
 
 /// The modal list, centred over whatever the section shows; the window follows
@@ -418,8 +420,24 @@ fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// Repository on the left, keys on the right.
+/// Repository on the left, keys on the right; a message takes the whole row so
+/// the reason git gave stays readable instead of being clipped by the hints.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let repository = match app.repo() {
+        Some(repo) => Span::styled(format!(" {}", repo.branch), theme::accent()),
+        None => Span::styled(" no git repository", theme::warn()),
+    };
+    let marker: Style = theme::muted();
+    let mut spans = vec![Span::styled("⎇", marker), repository];
+    if let Some(message) = app.message() {
+        let first = message
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("");
+        spans.push(Span::styled(format!("  {first}"), theme::warn()));
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        return;
+    }
     let hints = app
         .key_hints()
         .into_iter()
@@ -429,16 +447,6 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys_width = (hints.chars().count() as u16).min(area.width);
     let [left, right] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(keys_width)]).areas(area);
-    let repository = match app.repo() {
-        Some(repo) => Span::styled(format!(" {}", repo.branch), theme::accent()),
-        None => Span::styled(" no git repository", theme::warn()),
-    };
-    let marker: Style = theme::muted();
-    let mut spans = vec![Span::styled("⎇", marker), repository];
-    if let Some(message) = app.message() {
-        let first = message.lines().next().unwrap_or("");
-        spans.push(Span::styled(format!("  {first}"), theme::warn()));
-    }
     frame.render_widget(Paragraph::new(Line::from(spans)), left);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(hints, theme::muted()))).right_aligned(),

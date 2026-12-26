@@ -806,8 +806,66 @@ fn branch_rows_mark_the_head_and_show_ahead_behind() {
     );
     assert_eq!(
         app.branch_rows(),
-        ["● main ↑2 ↓1", "  feature", "  origin/main"]
+        ["● main ↑2↓1", "  feature –", "  origin/main"]
     );
+}
+
+#[test]
+fn the_branch_list_puts_the_head_on_top_and_starts_there() {
+    let mut app = app();
+    app.set_branches(BranchOverview {
+        branches: vec![
+            local("feature", false),
+            local("zzz", false),
+            local("main", true),
+            remote("origin/main"),
+        ],
+        sync: vec![],
+    });
+    assert_eq!(
+        app.branch_rows(),
+        ["● main –", "  feature –", "  zzz –", "  origin/main"]
+    );
+    assert_eq!(
+        app.branches().selected().map(|branch| branch.name.as_str()),
+        Some("main"),
+        "a fresh list starts on the head branch"
+    );
+}
+
+#[test]
+fn a_reload_keeps_the_selected_branch() {
+    let mut app = app();
+    app.set_branches(BranchOverview {
+        branches: vec![local("main", true), local("feature", false)],
+        sync: vec![],
+    });
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Down);
+    assert_eq!(
+        app.branches().selected().map(|branch| branch.name.as_str()),
+        Some("feature")
+    );
+    app.set_branches(BranchOverview {
+        branches: vec![
+            local("main", true),
+            local("feature", false),
+            local("later", false),
+        ],
+        sync: vec![],
+    });
+    assert_eq!(
+        app.branches().selected().map(|branch| branch.name.as_str()),
+        Some("feature")
+    );
+}
+
+#[test]
+fn the_sidebar_hints_enter_for_the_branches_section() {
+    let mut app = app();
+    press(&mut app, Code::Down);
+    assert!(app.key_hints().contains(&("Enter", "open")));
 }
 
 #[test]

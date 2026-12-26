@@ -11,6 +11,7 @@ pub enum FileState {
     Modified,
     Deleted,
     Renamed,
+    Copied,
     Untracked,
     Conflicted,
 }
@@ -22,6 +23,7 @@ impl FileState {
             Self::Modified => 'M',
             Self::Deleted => 'D',
             Self::Renamed => 'R',
+            Self::Copied => 'C',
             Self::Untracked => '?',
             Self::Conflicted => 'U',
         }
@@ -183,7 +185,8 @@ pub fn file_state(code: char) -> FileState {
     match code {
         'A' => FileState::Added,
         'D' => FileState::Deleted,
-        'R' | 'C' => FileState::Renamed,
+        'R' => FileState::Renamed,
+        'C' => FileState::Copied,
         'U' => FileState::Conflicted,
         '?' => FileState::Untracked,
         _ => FileState::Modified,
@@ -276,6 +279,14 @@ mod tests {
         assert_eq!(file.label(), "old.txt → new.txt");
         assert_eq!(file.index, Some(FileState::Renamed));
         assert_eq!(file.worktree, None);
+    }
+
+    #[test]
+    fn a_copy_keeps_its_own_state() {
+        let files = parse_status("C  copy.txt\0orig.txt\0");
+        assert_eq!(files[0].index, Some(FileState::Copied));
+        assert_eq!(files[0].origin.as_deref(), Some("orig.txt"));
+        assert_eq!(files[0].index.map(FileState::code), Some('C'));
     }
 
     #[test]

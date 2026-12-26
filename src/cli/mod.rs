@@ -20,15 +20,17 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
             app.set_diff(&path, staged, &text);
             return;
         }
-        Effect::Checkout(name) => commitsmith::infrastructure::git::checkout(root, &name)
-            .map_err(|error| error.to_string()),
-        Effect::CreateBranch(name) => commitsmith::infrastructure::git::create_branch(root, &name)
-            .map_err(|error| error.to_string()),
-        Effect::Stage(paths) => {
-            commitsmith::infrastructure::git::stage(root, &paths).map_err(|error| error.to_string())
+        Effect::Checkout(name) => {
+            commitsmith::infrastructure::git::checkout(root, &name).map_err(|error| error.reason())
         }
-        Effect::Unstage(paths) => commitsmith::infrastructure::git::unstage(root, &paths)
-            .map_err(|error| error.to_string()),
+        Effect::CreateBranch(name) => commitsmith::infrastructure::git::create_branch(root, &name)
+            .map_err(|error| error.reason()),
+        Effect::Stage(paths) => {
+            commitsmith::infrastructure::git::stage(root, &paths).map_err(|error| error.reason())
+        }
+        Effect::Unstage(paths) => {
+            commitsmith::infrastructure::git::unstage(root, &paths).map_err(|error| error.reason())
+        }
     };
     if let Err(message) = outcome {
         app.set_message(message);
@@ -227,13 +229,20 @@ mod tests {
 
     #[test]
     fn performing_a_failed_stage_leaves_a_message() {
-        let dir = repository("perform-unstage");
+        let dir = repository("perform-failed-stage");
         staged(&dir, "a.txt");
         git(&dir, &["commit", "-q", "-m", "feat: base"]).unwrap();
         let mut app = app_for(&dir);
         super::perform(&mut app, Effect::Stage(vec!["nope.txt".to_string()]), &dir);
         let message = app.message().expect("git's complaint is shown");
-        assert!(!message.is_empty());
+        assert!(
+            message.contains("nope.txt"),
+            "the reason names the path: {message}"
+        );
+        assert!(
+            !message.starts_with("the repository"),
+            "the generic lead-in is left out: {message}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -256,7 +265,11 @@ mod tests {
             .into_iter()
             .filter(|row| row.starts_with('●'))
             .collect();
-        assert_eq!(heads, ["● feature/ABC-12"]);
+        assert_eq!(heads.len(), 1);
+        assert!(
+            heads[0].starts_with("● feature/ABC-12"),
+            "the new head is marked: {heads:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

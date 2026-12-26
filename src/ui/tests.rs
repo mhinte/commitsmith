@@ -304,10 +304,19 @@ fn the_checks_title_counts_one_error_in_the_singular() {
 fn the_empty_sections_do_not_advertise_dead_keys() {
     let mut app = app();
     press(&mut app, Code::Down);
-    let terminal = render(&app, 80, 24);
-    let footer = footer_row(&terminal);
+    let footer = footer_row(&render(&app, 80, 24));
+    assert!(
+        footer.contains("open"),
+        "branches can be entered: {footer:?}"
+    );
+    assert!(!footer.contains("Tab"), "{footer:?}");
+    press(&mut app, Code::Down);
+    let footer = footer_row(&render(&app, 80, 24));
     assert!(footer.contains("quit"), "{footer:?}");
-    assert!(!footer.contains("open"), "{footer:?}");
+    assert!(
+        !footer.contains("open"),
+        "history is still empty: {footer:?}"
+    );
     assert!(!footer.contains("Tab"), "{footer:?}");
 }
 
@@ -649,4 +658,39 @@ fn the_new_branch_box_shows_the_typed_name() {
         "the cursor sits after the typed name"
     );
     assert!(terminal.backend().cursor_visible());
+}
+
+#[test]
+fn a_long_error_keeps_the_git_reason_at_sixty_columns() {
+    let mut app = branches_app();
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Files);
+    app.set_message(
+        "Your local changes to the following files would be overwritten by checkout:\n\ta.txt",
+    );
+    let terminal = render(&app, 60, 20);
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("Your local changes"), "{footer:?}");
+    assert!(
+        !footer.contains("pick"),
+        "the hints step aside for the message: {footer:?}"
+    );
+}
+
+#[test]
+fn the_new_branch_box_keeps_a_long_name_inside() {
+    let mut app = branches_app();
+    press(&mut app, Code::Char('n'));
+    for _ in 0..60 {
+        press(&mut app, Code::Char('x'));
+    }
+    let terminal = render(&app, 100, 30);
+    let position = terminal.backend().cursor_position();
+    let left = (100 - 48) / 2;
+    assert_eq!(position.x, left + 1 + 45, "the cursor stays inside the box");
+    assert!(terminal.backend().cursor_visible());
+    assert!(
+        text(&terminal).contains("xxxxx"),
+        "the tail of the name is shown"
+    );
 }

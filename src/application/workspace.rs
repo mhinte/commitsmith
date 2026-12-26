@@ -19,15 +19,29 @@ impl BranchList {
         list
     }
 
-    /// Replaces the list and keeps the selection on the same branch name when
-    /// it is still there.
+    /// Replaces the list, sorted locals first with the head on top, and keeps
+    /// the selection on the same branch name when it is still there; a fresh
+    /// list starts on the head branch.
     pub fn set(&mut self, overview: BranchOverview) {
-        let current = self.selected().map(|branch| branch.name.clone());
-        self.branches = overview.branches;
+        let current = self.branches.get(self.selected).map(|b| b.name.clone());
+        let mut branches = overview.branches;
+        branches.sort_by(|a, b| {
+            (a.is_remote, !a.is_head, a.name.as_str()).cmp(&(
+                b.is_remote,
+                !b.is_head,
+                b.name.as_str(),
+            ))
+        });
+        self.branches = branches;
         self.sync = overview.sync;
+        let head = self
+            .branches
+            .iter()
+            .position(|branch| branch.is_head)
+            .unwrap_or(0);
         self.selected = current
             .and_then(|name| self.branches.iter().position(|branch| branch.name == name))
-            .unwrap_or(self.selected.min(self.last_index()));
+            .unwrap_or(head);
     }
 
     /// Moves the selection by `delta`, stopping at both ends.
