@@ -530,7 +530,7 @@ mod plan_tests {
         let path = dir.join("RELEASE-NOTES-TAG-V0-1-0.md");
         let text = std::fs::read_to_string(&path).expect("the note is written");
         assert!(
-            text.starts_with(&format!("## 0.2.0 — {}\n", clock::today())),
+            text.starts_with(&format!("## 0.2.0 - {}\n", clock::today())),
             "{text}"
         );
         assert!(text.contains("- two"), "{text}");

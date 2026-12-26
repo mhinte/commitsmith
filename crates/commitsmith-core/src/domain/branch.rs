@@ -543,95 +543,15 @@ mod tests {
     }
 }
 
-/// How a branch stands against its upstream, in the two cells the pane has.
-///
-/// `None` means there is no upstream to compare with. Shared by the footer and
-/// the branch list, which used to format this differently in two places.
+/// The short sync form for a local branch: `✓` when level, `↑n` ahead, `↓n`
+/// behind; `None` when there is nothing to show (no upstream).
 pub fn sync_label(sync: Option<(usize, usize)>) -> Option<String> {
-    Some(match sync {
-        Some((0, 0)) => "✓".to_string(),
-        Some((ahead, 0)) => format!("↑{ahead}"),
-        Some((0, behind)) => format!("↓{behind}"),
-        Some((ahead, behind)) => format!("↑{ahead}↓{behind}"),
-        None => "–".to_string(),
+    Some(match sync? {
+        (0, 0) => "✓".to_string(),
+        (ahead, 0) => format!("↑{ahead}"),
+        (0, behind) => format!("↓{behind}"),
+        (ahead, behind) => format!("↑{ahead}↓{behind}"),
     })
-}
-
-/// Whether `name` can be used as a branch name git will accept: the rules of
-/// `git check-ref-format --branch`, without calling git — the composer needs
-/// the answer before it queues anything.
-///
-/// Deliberately strict about what a person typed: a slash-separated name is
-/// meant as it is typed (`release/v1.2.0`), so it is checked, not slugged.
-pub fn valid_new_name(name: &str) -> bool {
-    if name.is_empty()
-        || name == "@"
-        || name.starts_with('-')
-        || name.ends_with('.')
-        || name.contains("..")
-        || name.contains("@{")
-        || name.contains("//")
-    {
-        return false;
-    }
-    if name
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || "~^:?*[\\".contains(c))
-    {
-        return false;
-    }
-    name.split('/').all(|segment| {
-        !segment.is_empty() && !segment.starts_with('.') && !segment.ends_with(".lock")
-    })
-}
-
-#[cfg(test)]
-mod valid_new_name_tests {
-    use super::valid_new_name;
-
-    #[test]
-    fn a_plain_name_with_its_type_prefix_is_valid() {
-        for name in [
-            "feat/add-login",
-            "fix/parser",
-            "hotfix/urgent",
-            "release/v1.2.0",
-            "chore/deps",
-            "feat/TICKET-12/add-a-thing",
-        ] {
-            assert!(valid_new_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn the_names_git_would_refuse_are_refused_here() {
-        for name in [
-            "",
-            "@",
-            "-oops",
-            "foo/",
-            "/foo",
-            "a//b",
-            "a/",
-            "foo.",
-            "a/..b",
-            "foo.lock",
-            "a/foo.lock/b",
-            "a@{b",
-            "with space",
-            "tab\tname",
-            "colon:name",
-            "star*name",
-            "question?name",
-            "bracket[name",
-            "back\\slash",
-            "tilde~1",
-            "caret^name",
-            ".hidden/x",
-        ] {
-            assert!(!valid_new_name(name), "{name:?} should be refused");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -644,6 +564,6 @@ mod sync_label_tests {
         assert_eq!(sync_label(Some((2, 0))).as_deref(), Some("↑2"));
         assert_eq!(sync_label(Some((0, 3))).as_deref(), Some("↓3"));
         assert_eq!(sync_label(Some((2, 1))).as_deref(), Some("↑2↓1"));
-        assert_eq!(sync_label(None).as_deref(), Some("–"));
+        assert_eq!(sync_label(None), None, "no upstream, nothing to show");
     }
 }

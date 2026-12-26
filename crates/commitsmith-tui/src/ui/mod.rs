@@ -24,7 +24,7 @@ use ratatui::widgets::{
     Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 
-use crate::app::{App, Focus, Section, StagedState};
+use crate::app::{App, BranchField, BranchState, Focus, Section, StagedState};
 use crate::application::window;
 use crate::application::workspace::DiffPane;
 use crate::application::{Effect, Field};
@@ -108,6 +108,15 @@ fn draw_section(frame: &mut Frame, app: &mut App, area: Rect) -> Option<(u16, u1
 /// underneath them once one is open, on the right. On a narrow terminal only
 /// the branch list; on a short one the diff is left out.
 fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
+    let branch_styles: Vec<Style> = app
+        .branch_states()
+        .into_iter()
+        .map(|state| match state {
+            BranchState::Head => theme::head(),
+            BranchState::Remote => theme::remote(),
+            BranchState::Local => theme::hint(),
+        })
+        .collect();
     if area.width < 44 {
         let viewport = app.viewport_mut();
         viewport.branches = area.height.saturating_sub(2) as usize;
@@ -126,7 +135,7 @@ fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
             offset,
             selected,
             app.focus() == Focus::Branches,
-            &[],
+            &branch_styles,
         );
         return;
     }
@@ -161,7 +170,7 @@ fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
         offset,
         selected,
         app.focus() == Focus::Branches,
-        &[],
+        &branch_styles,
     );
     let files_title = format!("files · {} staged", app.staging().staged_count());
     let rows = app.file_rows();
@@ -243,12 +252,17 @@ fn draw_list(
 
 /// A thin bar on the right border, only when the content is taller than the
 /// pane — so scrollable panes are recognisable at a glance.
+///
+/// ratatui maps `position` onto `content_length - 1 + viewport`, so the length
+/// is the number of scroll positions (`max_offset + 1`), not the number of
+/// lines: with the line count the thumb stopped short of the end.
 fn scrollbar(frame: &mut Frame, area: Rect, total: usize, offset: usize, visible: usize) {
     if visible == 0 || total <= visible {
         return;
     }
-    let mut state = ScrollbarState::new(total)
-        .position(offset)
+    let max_offset = window::max_offset(total, visible);
+    let mut state = ScrollbarState::new(max_offset + 1)
+        .position(offset.min(max_offset))
         .viewport_content_length(visible);
     frame.render_stateful_widget(
         Scrollbar::new(ScrollbarOrientation::VerticalRight)
@@ -447,8 +461,8 @@ fn draw_release(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
     let field = app.new_branch()?;
     let area = frame.area();
-    let width = area.width.saturating_sub(8).clamp(24, 60);
-    let height = 4;
+    let width = area.width.saturating_sub(8).clamp(36, 68);
+    let height = 5;
     let popup = Rect::new(
         area.x + (area.width.saturating_sub(width)) / 2,
         area.y + (area.height.saturating_sub(height)) / 2,
@@ -462,48 +476,117 @@ fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
         .title(" new branch ")
         .title_style(theme::focused_label());
     let kind = &BranchKind::ALL[field.kind % BranchKind::ALL.len()];
-    let explicit = field.is_explicit();
-    let type_line = if explicit {
-        Line::from(vec![
-            Span::styled(" type  ", theme::hint()),
-            Span::styled(format!("[ {} ]", kind.as_str()), theme::muted()),
-            Span::styled("  a name with `/` is used as typed", theme::muted()),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled(" type  ", theme::hint()),
-            Span::styled(format!("[ {} ]", kind.as_str()), theme::accent()),
+    let prefix = app.config().ticket_prefix.as_str();
+    let lead = field.lead(prefix);
+    let value_width =
+        (width.saturating_sub(2) as usize).saturating_sub(form::VALUE_OFFSET as usize);
+    let mut cursor = None;
+    let mut lines: Vec<Line> = Vec::new();
+
+    // type line
+    let active = field.focus == BranchField::Type;
+    lines.push(popup_row(
+        "type",
+        active,
+        vec![
             Span::styled(
-                format!("  {} · Tab type", kind.description()),
+                format!("[ {} ]", kind.as_str()),
+                if active {
+                    theme::bright()
+                } else {
+                    theme::accent()
+                },
+            ),
+            Span::styled(
+                format!("  {} · Tab line", kind.description()),
                 theme::muted(),
             ),
-        ])
-    };
-    // The visible window follows the cursor so the cursor stays inside the box
-    // when the name gets longer than the box is wide.
-    let inner = width.saturating_sub(2) as usize;
-    let lead = if explicit {
-        " name  ".to_string()
+        ],
+    ));
+
+    // ticket line
+    let active = field.focus == BranchField::Ticket;
+    let (shown, col) = if field.ticket.is_empty() {
+        (String::new(), active.then_some(0usize))
     } else {
-        format!(" name  {}/", kind.as_str())
+        form::window(&field.ticket, field.ticket_cursor, active, value_width)
     };
+    let mut spans = vec![Span::styled(
+        shown,
+        if active {
+            theme::bright()
+        } else {
+            theme::hint()
+        },
+    )];
+    if field.ticket.is_empty() {
+        spans.push(Span::styled(
+            format!("{prefix}-123, optional"),
+            theme::muted(),
+        ));
+    }
+    lines.push(popup_row("ticket", active, spans));
+    if active {
+        if let Some(col) = col {
+            cursor = Some((popup.x + 1 + form::VALUE_OFFSET + col as u16, popup.y + 2));
+        }
+    }
+
+    // name line: the fixed lead, then the description scrolling with its cursor
+    let active = field.focus == BranchField::Name;
     let lead_cols = lead.chars().count();
-    let room = inner.saturating_sub(lead_cols).max(1);
-    let cursor_at = field.cursor.min(field.text.chars().count());
-    let offset = cursor_at.saturating_sub(room.saturating_sub(1));
-    let shown: String = field.text.chars().skip(offset).take(room).collect();
-    let name_line = Line::from(vec![
+    let room = value_width.saturating_sub(lead_cols).max(1);
+    let (shown, col) = form::window(&field.text, field.cursor, active, room);
+    let mut spans = vec![
         Span::styled(lead, theme::accent()),
-        Span::styled(shown, theme::focused_value()),
-    ]);
-    frame.render_widget(
-        Paragraph::new(vec![type_line, name_line]).block(block),
-        popup,
-    );
-    Some((
-        popup.x + 1 + (lead_cols + cursor_at - offset) as u16,
-        popup.y + 2,
-    ))
+        Span::styled(
+            shown,
+            if active {
+                theme::bright()
+            } else {
+                theme::hint()
+            },
+        ),
+    ];
+    if field.text.is_empty() {
+        spans.push(Span::styled("short description", theme::muted()));
+    }
+    lines.push(popup_row("name", active, spans));
+    if active {
+        if let Some(col) = col {
+            cursor = Some((
+                popup.x + 1 + form::VALUE_OFFSET + (lead_cols + col) as u16,
+                popup.y + 3,
+            ));
+        }
+    }
+
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+    cursor
+}
+
+/// One row of the new-branch popup in the form's layout: padded label, focus
+/// marker, value; the active row carries the focus background.
+fn popup_row<'a>(label: &str, active: bool, spans: Vec<Span<'a>>) -> Line<'a> {
+    let marker = if active { "▌ " } else { "  " };
+    let mut row = vec![
+        Span::styled(
+            format!(" {:<w$}", label, w = form::LABEL_WIDTH),
+            if active {
+                theme::focused_label()
+            } else {
+                theme::hint()
+            },
+        ),
+        Span::styled(marker, theme::accent()),
+    ];
+    row.extend(spans);
+    let line = Line::from(row);
+    if active {
+        line.style(theme::focused_row())
+    } else {
+        line
+    }
 }
 
 /// The modal list, centred over whatever the section shows; the window follows
@@ -601,10 +684,7 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
                 theme::focused_row(),
             )));
         } else {
-            lines.push(Line::from(Span::styled(
-                format!("  {label}"),
-                theme::hint(),
-            )));
+            lines.push(Line::from(Span::styled(format!("  {label}"), theme::nav())));
         }
     }
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -612,9 +692,8 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
 
 /// The composer: the form on top, the preview and the checks underneath. On a
 /// short terminal the form takes all the rows.
-fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) -> Option<(u16, u16)> {
+fn draw_compose(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
     if area.height < COMPOSE_LOWER_FROM_HEIGHT {
-        app.viewport_mut().compose_lower_hidden = true;
         let (form_height, cap) = form::fit(app, area, area.height.max(1));
         let form_area = Rect {
             height: form_height.min(area.height),
@@ -622,7 +701,6 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) -> Option<(u16, u1
         };
         return form::draw_form(frame, app, form_area, cap);
     }
-    app.viewport_mut().compose_lower_hidden = false;
     let budget = area.height.saturating_sub(form::LOWER_MIN_ROWS).max(1);
     let (form_height, cap) = form::fit(app, area, budget);
     let [top, lower] =
@@ -651,16 +729,12 @@ fn draw_preview(frame: &mut Frame, app: &App, area: Rect) {
 /// The checks: what the repair fixed, what is wrong, and the key that finishes.
 fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
     let (errors, warnings) = validate::count(app.issues());
-    let focused = app.focus() == Focus::Checks;
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(form::border_style(focused))
-        .title(format!(
-            " checks · {} · {} ",
-            text::plural(errors, "error"),
-            text::plural(warnings, "warning")
-        ))
-        .title_style(form::title_style(focused));
+    let title = format!(
+        " checks · {} · {} ",
+        text::plural(errors, "error"),
+        text::plural(warnings, "warning")
+    );
+    let block = panel(&title, false);
     let mut lines: Vec<Line> = Vec::new();
     for fix in app.fixes() {
         lines.push(Line::from(vec![
@@ -687,15 +761,10 @@ fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
             ]));
         }
     }
-    let prompt_style = if focused {
-        theme::focused_label()
-    } else {
-        theme::muted()
-    };
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
         format!(" {}", app.prompt()),
-        prompt_style,
+        theme::muted(),
     )));
     frame.render_widget(
         Paragraph::new(lines)
@@ -726,18 +795,26 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
         return;
     }
-    let hints = app
-        .key_hints()
-        .into_iter()
-        .map(|(key, label)| format!("{key} {label}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let keys_width = (hints.chars().count() as u16).min(area.width);
+    let hints = app.key_hints();
+    let hints_width: u16 = hints
+        .iter()
+        .map(|(key, label)| (key.chars().count() + 1 + label.chars().count()) as u16)
+        .sum::<u16>()
+        .saturating_add((hints.len().saturating_sub(1) as u16).saturating_mul(3));
+    let keys_width = hints_width.min(area.width);
     let [left, right] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(keys_width)]).areas(area);
     frame.render_widget(Paragraph::new(Line::from(spans)), left);
+    let mut hint_spans: Vec<Span> = Vec::new();
+    for (index, (key, label)) in hints.iter().enumerate() {
+        if index > 0 {
+            hint_spans.push(Span::styled(" · ", theme::muted()));
+        }
+        hint_spans.push(Span::styled(*key, theme::key()));
+        hint_spans.push(Span::styled(format!(" {label}"), theme::muted()));
+    }
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(hints, theme::muted()))).right_aligned(),
+        Paragraph::new(Line::from(hint_spans)).right_aligned(),
         right,
     );
 }

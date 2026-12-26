@@ -19,6 +19,7 @@ use crate::domain::prefill;
 use crate::domain::release;
 use crate::domain::repair;
 use crate::domain::slug::BranchSlug;
+use crate::domain::ticket::TicketId;
 use crate::domain::validate::{self, Issue, Rules, Severity};
 use crate::domain::workspace::{BranchOverview, ChangedFile, FileState};
 use crate::infrastructure::config::Config;
@@ -59,7 +60,6 @@ pub enum Focus {
     Sidebar,
     Field(Field),
     Reuse,
-    Checks,
     Branches,
     Files,
     Diff,
@@ -68,13 +68,71 @@ pub enum Focus {
     Release,
 }
 
-/// The one-line input for a new branch: a type from the conventional branch
-/// list (conventionalbranch.org) and a description; `Enter` creates
-/// `<type>/<slug>`. A typed name with a slash is taken as it is.
+/// Which line of the new-branch popup takes the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchField {
+    Type,
+    Ticket,
+    Name,
+}
+
+impl BranchField {
+    fn next(self) -> Self {
+        match self {
+            Self::Type => Self::Ticket,
+            Self::Ticket => Self::Name,
+            Self::Name => Self::Type,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Type => Self::Name,
+            Self::Ticket => Self::Type,
+            Self::Name => Self::Ticket,
+        }
+    }
+}
+
+/// Why a new-branch name could not be built, and the line it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameError {
+    /// The description is empty or has nothing usable in it.
+    Description,
+    /// The ticket input does not parse; the message says why.
+    Ticket(String),
+}
+
+impl NameError {
+    /// What the footer says.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Description => "write a description for the branch name".to_string(),
+            Self::Ticket(message) => message.clone(),
+        }
+    }
+
+    /// The line `Enter` puts the keyboard back on, so the next keystrokes fix
+    /// the thing the message complains about.
+    pub fn field(&self) -> BranchField {
+        match self {
+            Self::Description => BranchField::Name,
+            Self::Ticket(_) => BranchField::Ticket,
+        }
+    }
+}
+
+/// The new-branch popup: a conventional type, an optional ticket and a
+/// description. `Enter` creates `<type>[/<TICKET-n>]/<slug>` — the description
+/// always goes through the slug, so spaces become dashes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewBranch {
     /// Index into [`branch::BranchKind::ALL`].
     pub kind: usize,
+    pub focus: BranchField,
+    /// The ticket segment, as typed; empty means no ticket segment.
+    pub ticket: String,
+    pub ticket_cursor: usize,
     pub text: String,
     /// Cursor position, counted in characters.
     pub cursor: usize,
@@ -86,25 +144,34 @@ impl NewBranch {
         branch::BranchKind::ALL[self.kind % branch::BranchKind::ALL.len()].as_str()
     }
 
-    /// True when the typed text carries a slash: it is then the whole name and
-    /// the type prefix is not applied (and not shown).
-    pub fn is_explicit(&self) -> bool {
-        self.text.trim().contains('/')
+    /// Which line the popup is typing into.
+    pub fn focus_field(&self) -> BranchField {
+        self.focus
     }
 
-    /// The branch name `Enter` would create, or `None` when the input cannot
-    /// make a valid name. Empty input is `None` as well.
-    pub fn name(&self) -> Option<String> {
-        let raw = self.text.trim();
-        if raw.is_empty() {
-            return None;
+    /// The branch name `Enter` would create, or why it cannot together with the
+    /// line the popup should put the keyboard back on.
+    pub fn name(&self, ticket_prefix: &str) -> Result<String, NameError> {
+        let slug = BranchSlug::from_text(self.text.trim()).map_err(|_| NameError::Description)?;
+        let mut parts = vec![self.prefix().to_string()];
+        let ticket = self.ticket.trim();
+        if !ticket.is_empty() {
+            let id = TicketId::parse(ticket, ticket_prefix)
+                .map_err(|error| NameError::Ticket(error.to_string()))?;
+            parts.push(id.to_string());
         }
-        if raw.contains('/') {
-            return branch::valid_new_name(raw).then(|| raw.to_string());
+        parts.push(slug.as_str().to_string());
+        Ok(parts.join("/"))
+    }
+
+    /// The `feat/` or `feat/TICKET-12/` in front of the typed description; the
+    /// ticket shows in its canonical spelling when it parses.
+    pub fn lead(&self, ticket_prefix: &str) -> String {
+        let ticket = self.ticket.trim();
+        match TicketId::parse(ticket, ticket_prefix) {
+            Ok(id) if !ticket.is_empty() => format!("{}/{id}/", self.prefix()),
+            _ => format!("{}/", self.prefix()),
         }
-        BranchSlug::from_text(raw)
-            .ok()
-            .map(|slug| format!("{}/{}", self.prefix(), slug.as_str()))
     }
 }
 
@@ -117,10 +184,10 @@ pub enum Outcome {
     Commit(String),
 }
 
-/// The stops of the `commit` section in reading order; the preview is display
-/// only and has no stop. The sidebar is not one of them: `Tab` walks the
-/// section, `Esc` goes back out.
-const COMMIT_STOPS: [Focus; 8] = [
+/// The stops of the `commit` section in reading order; the preview and the
+/// checks are display only and have no stop. The sidebar is not one of them
+/// either: `Esc` goes back out and `Enter` opens the section.
+const COMMIT_STOPS: [Focus; 7] = [
     Focus::Field(Field::Type),
     Focus::Field(Field::Scope),
     Focus::Field(Field::Subject),
@@ -128,7 +195,6 @@ const COMMIT_STOPS: [Focus; 8] = [
     Focus::Field(Field::Footer),
     Focus::Field(Field::Breaking),
     Focus::Reuse,
-    Focus::Checks,
 ];
 
 /// Everything the terminal shows and every decision it makes.
@@ -245,9 +311,18 @@ impl App {
     /// The line the checks pane shows for the finishing key.
     pub fn prompt(&self) -> &'static str {
         if self.commit_mode {
-            "Enter: commit"
+            "Ctrl+C: commit"
         } else {
-            "Enter: write"
+            "Ctrl+C: write"
+        }
+    }
+
+    /// The finishing key with its label, as the hints name it.
+    fn finish_hint(&self) -> (&'static str, &'static str) {
+        if self.commit_mode {
+            ("Ctrl+C", "commit")
+        } else {
+            ("Ctrl+C", "write")
         }
     }
 
@@ -257,16 +332,17 @@ impl App {
             return vec![("↑↓", "select"), ("Enter", "take"), ("Esc", "close")];
         }
         if self.new_branch.is_some() {
-            return vec![("Enter", "create"), ("Esc", "cancel")];
+            return vec![("Tab", "line"), ("Enter", "create"), ("Esc", "cancel")];
         }
+        let finish = self.finish_hint();
         match self.focus {
             Focus::Sidebar if self.section != Section::Commit => {
                 vec![("↑↓", "section"), ("Enter", "open"), ("Esc", "quit")]
             }
             Focus::Sidebar => vec![
                 ("↑↓", "section"),
-                ("Tab", "focus"),
                 ("Enter", "open"),
+                finish,
                 ("Esc", "quit"),
             ],
             Focus::Field(field) => match field {
@@ -274,17 +350,23 @@ impl App {
                     ("Tab", "next"),
                     ("←→", "type"),
                     ("Enter", "pick"),
+                    finish,
                     ("Esc", "back"),
                 ],
                 Field::Scope if !self.config.scopes.is_empty() => {
-                    vec![("Tab", "next"), ("Enter", "pick"), ("Esc", "back")]
+                    vec![("Tab", "next"), ("Enter", "pick"), finish, ("Esc", "back")]
                 }
                 Field::Subject | Field::Scope => {
-                    vec![("Tab", "next"), ("Enter", "next"), ("Esc", "back")]
+                    vec![("Tab", "next"), ("Enter", "next"), finish, ("Esc", "back")]
                 }
-                _ => vec![("Tab", "next"), ("Enter", "new line"), ("Esc", "back")],
+                _ => vec![
+                    ("Tab", "next"),
+                    ("Enter", "new line"),
+                    finish,
+                    ("Esc", "back"),
+                ],
             },
-            Focus::Reuse => vec![("Enter", "pick"), ("Tab", "next"), ("Esc", "back")],
+            Focus::Reuse => vec![("Enter", "pick"), ("Tab", "next"), finish, ("Esc", "back")],
             Focus::Branches => vec![
                 ("↑↓", "pick"),
                 ("Enter", "checkout"),
@@ -306,11 +388,6 @@ impl App {
             ],
             Focus::Release => vec![("↑↓", "scroll"), ("Esc", "back")],
             Focus::Details => vec![("↑↓", "scroll"), ("Esc", "back")],
-            Focus::Checks => vec![
-                ("Tab", "next"),
-                ("Enter", if self.commit_mode { "commit" } else { "write" }),
-                ("Esc", "back"),
-            ],
         }
     }
 
@@ -611,14 +688,16 @@ impl App {
         self.seed_footer();
     }
 
-    /// Rows of the branch list: head marker, name, ahead/behind.
+    /// Rows of the branch list: head marker, name, and how far a local branch
+    /// with an upstream is from it (`✓`, `↑n`, `↓n`). A branch without an
+    /// upstream shows no label — the `–` confused more than it told.
     pub fn branch_rows(&self) -> Vec<String> {
         self.branch_list
             .branches
             .iter()
             .map(|branch| {
                 let head = if branch.is_head { "● " } else { "  " };
-                let sync = if branch.is_remote {
+                let sync = if branch.is_remote || branch.upstream.is_none() {
                     String::new()
                 } else {
                     match branch::sync_label(self.branch_list.sync_of(&branch.name)) {
@@ -627,6 +706,20 @@ impl App {
                     }
                 };
                 format!("{head}{}{sync}", branch.name)
+            })
+            .collect()
+    }
+
+    /// How a branch row is coloured: the HEAD branch stands out, remotes look
+    /// different from locals.
+    pub fn branch_states(&self) -> Vec<BranchState> {
+        self.branch_list
+            .branches
+            .iter()
+            .map(|branch| match (branch.is_head, branch.is_remote) {
+                (true, _) => BranchState::Head,
+                (false, true) => BranchState::Remote,
+                (false, false) => BranchState::Local,
             })
             .collect()
     }
@@ -682,8 +775,8 @@ impl App {
         self.should_quit
     }
 
-    /// One key press. Modifiers are not consulted except to keep chords out of
-    /// the text; the grammar is Tab, Enter, arrows, Esc, typing.
+    /// One key press. Modifiers are only consulted for `Ctrl+C`, which creates
+    /// the message; every other chord stays out of the text.
     pub fn handle_key(&mut self, key: input::Key) {
         self.message = None;
         if self.overlay.is_some() {
@@ -695,8 +788,18 @@ impl App {
             return;
         }
         self.focus_visible();
+        if key.code == input::Code::Char('c')
+            && key.modifiers.contains(input::Modifiers::CONTROL)
+            && self.section == Section::Commit
+        {
+            self.finish();
+            return;
+        }
         if matches!(key.code, input::Code::Tab | input::Code::BackTab) {
-            self.step_focus(key.code == input::Code::Tab);
+            // The sidebar only opens with Enter; Tab stays where it is.
+            if self.focus != Focus::Sidebar {
+                self.step_focus(key.code == input::Code::Tab);
+            }
             return;
         }
         match self.focus {
@@ -704,15 +807,8 @@ impl App {
             Focus::Field(field) => self.handle_field_key(field, key),
             Focus::Reuse => match key.code {
                 input::Code::Enter => self.open_reuse(),
-                input::Code::Up => self.step_focus(false),
-                input::Code::Down => self.step_focus(true),
-                input::Code::Esc => self.focus = Focus::Sidebar,
-                _ => {}
-            },
-            Focus::Checks => match key.code {
-                input::Code::Enter => self.finish(),
-                input::Code::Up => self.step_focus(false),
-                input::Code::Down => self.step_focus(true),
+                input::Code::Up => self.step_focus_clamped(-1),
+                input::Code::Down => self.step_focus_clamped(1),
                 input::Code::Esc => self.focus = Focus::Sidebar,
                 _ => {}
             },
@@ -990,13 +1086,16 @@ impl App {
             .unwrap_or(0);
         self.new_branch = Some(NewBranch {
             kind,
+            focus: BranchField::Name,
+            ticket: String::new(),
+            ticket_cursor: 0,
             text: String::new(),
             cursor: 0,
         });
     }
 
-    /// The keys of the new-branch line: text, `Tab` cycles the type, Enter
-    /// creates, Esc cancels.
+    /// The keys of the new-branch popup: `Tab`/`Shift+Tab` change the line,
+    /// `←`/`→` cycle the type in its line, Enter creates, Esc cancels.
     fn handle_new_branch_key(&mut self, key: input::Key) {
         let Some(mut field) = self.new_branch.take() else {
             return;
@@ -1004,51 +1103,39 @@ impl App {
         let kinds = branch::BranchKind::ALL.len();
         match key.code {
             input::Code::Esc => return,
-            input::Code::Tab => {
-                field.kind = (field.kind + 1) % kinds;
-            }
-            input::Code::BackTab => {
-                field.kind = (field.kind + kinds - 1) % kinds;
-            }
-            input::Code::Enter => match field.name() {
-                Some(name) => {
+            input::Code::Tab => field.focus = field.focus.next(),
+            input::Code::BackTab => field.focus = field.focus.prev(),
+            input::Code::Enter => match field.name(&self.config.ticket_prefix) {
+                Ok(name) => {
                     self.effects.push_back(Effect::CreateBranch(name));
                     return;
                 }
-                None => {
-                    let raw = field.text.trim();
-                    self.message = Some(match raw.is_empty() {
-                        true => "write a description for the branch name".to_string(),
-                        false => format!("`{raw}` is not a valid branch name"),
-                    });
+                Err(error) => {
+                    field.focus = error.field();
+                    self.message = Some(error.message());
                 }
             },
-            input::Code::Backspace => {
-                if field.cursor > 0 && field.cursor <= field.text.chars().count() {
-                    let mut chars: Vec<char> = field.text.chars().collect();
-                    chars.remove(field.cursor - 1);
-                    field.text = chars.into_iter().collect();
-                    field.cursor -= 1;
-                }
+            input::Code::Left | input::Code::Right if field.focus == BranchField::Type => {
+                let right = key.code == input::Code::Right;
+                field.kind = if right {
+                    (field.kind + 1) % kinds
+                } else {
+                    (field.kind + kinds - 1) % kinds
+                };
             }
-            input::Code::Delete => {
-                let mut chars: Vec<char> = field.text.chars().collect();
-                if field.cursor < chars.len() {
-                    chars.remove(field.cursor);
-                    field.text = chars.into_iter().collect();
-                }
+            input::Code::Up | input::Code::Down if field.focus == BranchField::Type => {
+                let down = key.code == input::Code::Down;
+                field.kind = if down {
+                    (field.kind + 1) % kinds
+                } else {
+                    (field.kind + kinds - 1) % kinds
+                };
             }
-            input::Code::Left => field.cursor = field.cursor.saturating_sub(1),
-            input::Code::Right => field.cursor = (field.cursor + 1).min(field.text.chars().count()),
-            input::Code::Home => field.cursor = 0,
-            input::Code::End => field.cursor = field.text.chars().count(),
-            input::Code::Char(c) if Self::is_text_key(key, c) => {
-                let mut chars: Vec<char> = field.text.chars().collect();
-                chars.insert(field.cursor.min(chars.len()), c);
-                field.text = chars.into_iter().collect();
-                field.cursor += 1;
-            }
-            _ => {}
+            _ => match field.focus {
+                BranchField::Ticket => edit_text(&mut field.ticket, &mut field.ticket_cursor, &key),
+                BranchField::Name => edit_text(&mut field.text, &mut field.cursor, &key),
+                BranchField::Type => {}
+            },
         }
         self.new_branch = Some(field);
     }
@@ -1109,8 +1196,8 @@ impl App {
         }
     }
 
-    /// Enter on the checks pane: repair what is unambiguous, refuse while an
-    /// error is left, otherwise hand the message back to the CLI.
+    /// `Ctrl+C` finishes: repair what is unambiguous, refuse while an error is
+    /// left, otherwise hand the message back to the CLI.
     fn finish(&mut self) {
         self.fixes.clear();
         self.repair_message();
@@ -1305,7 +1392,7 @@ impl App {
     }
 
     /// Up and down: along the lines of a multiline field, else to the next stop.
-    /// Up in the first field does nothing — the sidebar is `Esc`'s business.
+    /// The arrows stop at the ends of the section — `Tab` is the one that wraps.
     fn up_down(&mut self, field: Field, delta: isize) {
         if self.form.line_move(field, delta) {
             return;
@@ -1313,7 +1400,7 @@ impl App {
         if delta < 0 && field == Field::Type {
             return;
         }
-        self.step_focus(delta > 0);
+        self.step_focus_clamped(delta);
     }
 
     /// Something in `field` changed: revalidate, and bring the footer's
@@ -1410,15 +1497,11 @@ impl App {
     }
 
     /// The stops the focus can reach in the current section; the sidebar is
-    /// where `Tab` enters from and `Esc` returns to, not a stop of its own. Panes
-    /// the last frame hid for being too small are skipped.
+    /// where `Esc` returns to and `Enter` enters from, not a stop of its own.
+    /// Panes the last frame hid for being too small are skipped.
     fn stops(&self) -> Vec<Focus> {
         match self.section {
-            Section::Commit => COMMIT_STOPS
-                .iter()
-                .copied()
-                .filter(|stop| !(self.viewport.compose_lower_hidden && *stop == Focus::Checks))
-                .collect(),
+            Section::Commit => COMMIT_STOPS.to_vec(),
             Section::Branches => {
                 let mut stops = vec![Focus::Branches];
                 if !self.viewport.files_hidden {
@@ -1444,7 +1527,6 @@ impl App {
     /// pane of the section that is still drawn.
     fn focus_visible(&mut self) {
         let hidden = match self.focus {
-            Focus::Checks => self.viewport.compose_lower_hidden,
             Focus::Files => self.viewport.files_hidden,
             Focus::Diff => {
                 self.viewport.files_hidden
@@ -1463,31 +1545,39 @@ impl App {
         }
     }
 
-    /// Moves the focus to the next (or previous) stop, wrapping around. From
-    /// the sidebar `Tab` enters the section at the first stop, `Shift+Tab` at
-    /// the last; inside the section the sidebar is never reached — that is
-    /// `Esc`.
+    /// Moves the focus to the next (or previous) stop, wrapping around: `Tab`
+    /// inside a section. On the sidebar nothing moves — `Enter` opens it.
     pub(crate) fn step_focus(&mut self, forward: bool) {
-        let stops = self.stops();
         if self.focus == Focus::Sidebar {
-            self.focus = if forward {
-                stops[0]
-            } else {
-                stops[stops.len() - 1]
-            };
-        } else {
-            let position = stops
-                .iter()
-                .position(|stop| *stop == self.focus)
-                .unwrap_or(0);
-            let len = stops.len();
-            let next = if forward {
-                (position + 1) % len
-            } else {
-                (position + len - 1) % len
-            };
-            self.focus = stops[next];
+            return;
         }
+        let stops = self.stops();
+        let position = stops
+            .iter()
+            .position(|stop| *stop == self.focus)
+            .unwrap_or(0);
+        let len = stops.len();
+        let next = if forward {
+            (position + 1) % len
+        } else {
+            (position + len - 1) % len
+        };
+        self.focus = stops[next];
+        if let Focus::Field(field) = self.focus {
+            self.form.focus(field);
+        }
+    }
+
+    /// Moves the focus by `delta` stops without wrapping: the arrows stop at
+    /// the first and the last station of the section.
+    fn step_focus_clamped(&mut self, delta: isize) {
+        let stops = self.stops();
+        let position = stops
+            .iter()
+            .position(|stop| *stop == self.focus)
+            .unwrap_or(0);
+        let next = (position as isize + delta).clamp(0, stops.len() as isize - 1) as usize;
+        self.focus = stops[next];
         if let Focus::Field(field) = self.focus {
             self.form.focus(field);
         }
@@ -1516,6 +1606,41 @@ impl App {
     }
 }
 
+/// Text editing for one of the popup's inputs: insert at the cursor, delete,
+/// move; chords never type.
+fn edit_text(text: &mut String, cursor: &mut usize, key: &input::Key) {
+    let len = text.chars().count();
+    *cursor = (*cursor).min(len);
+    match key.code {
+        input::Code::Backspace => {
+            if *cursor > 0 {
+                let mut chars: Vec<char> = text.chars().collect();
+                chars.remove(*cursor - 1);
+                *text = chars.into_iter().collect();
+                *cursor -= 1;
+            }
+        }
+        input::Code::Delete => {
+            let mut chars: Vec<char> = text.chars().collect();
+            if *cursor < chars.len() {
+                chars.remove(*cursor);
+                *text = chars.into_iter().collect();
+            }
+        }
+        input::Code::Left => *cursor = cursor.saturating_sub(1),
+        input::Code::Right => *cursor = (*cursor + 1).min(len),
+        input::Code::Home => *cursor = 0,
+        input::Code::End => *cursor = len,
+        input::Code::Char(c) if App::is_text_key(*key, c) => {
+            let mut chars: Vec<char> = text.chars().collect();
+            chars.insert(*cursor, c);
+            *text = chars.into_iter().collect();
+            *cursor += 1;
+        }
+        _ => {}
+    }
+}
+
 /// How a files row is coloured: fully staged, staged and still changed in the
 /// worktree, or only in the worktree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1523,6 +1648,15 @@ pub enum StagedState {
     Staged,
     Partial,
     Unstaged,
+}
+
+/// How a branch row is coloured: the checked-out branch, a remote-tracking
+/// branch, or a plain local one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchState {
+    Head,
+    Remote,
+    Local,
 }
 
 /// Both sides of a move, the path otherwise, as owned strings for an effect.

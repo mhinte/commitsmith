@@ -198,7 +198,7 @@ fn the_commit_section_shows_form_preview_and_checks() {
         "footer",
         "breaking",
         "reuse",
-        "Enter: write",
+        "Ctrl+C: write",
     ] {
         assert!(frame.contains(needle), "missing {needle:?} in\n{frame}");
     }
@@ -361,6 +361,13 @@ fn app_with_history(history: Vec<crate::domain::history::PastCommit>) -> App {
 
 /// Walks from the sidebar to `target` with Tab.
 fn walk_to(app: &mut App, target: Focus) {
+    // Enter opens the section from the sidebar; Tab only walks inside it.
+    if app.focus() == Focus::Sidebar && target != Focus::Sidebar {
+        press(app, Code::Enter);
+        if app.focus() == target {
+            return;
+        }
+    }
     for _ in 0..12 {
         press(app, Code::Tab);
         if app.focus() == target {
@@ -442,17 +449,18 @@ fn the_footer_names_the_keys_of_the_focused_element() {
     terminal = render(&mut app, 80, 24);
     let footer = footer_row(&terminal);
     assert!(footer.contains("pick"), "type footer: {footer:?}");
+    assert!(
+        footer.contains("Ctrl+C") && footer.contains("write"),
+        "the finishing key is named: {footer:?}"
+    );
     assert!(!footer.contains("section"), "type footer: {footer:?}");
 
-    walk_to(&mut app, Focus::Checks);
-    terminal = render(&mut app, 80, 24);
-    let footer = footer_row(&terminal);
-    assert!(footer.contains("write"), "checks footer: {footer:?}");
-
     let mut committing = App::new(Config::conventional(), None, true);
-    walk_to(&mut committing, Focus::Checks);
+    press(&mut committing, Code::Enter);
     let terminal = render(&mut committing, 80, 24);
-    assert!(footer_row(&terminal).contains("commit"));
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("commit"), "commit mode: {footer:?}");
+    assert!(!footer.contains("write"), "commit mode: {footer:?}");
 }
 
 #[test]
@@ -663,28 +671,27 @@ fn the_footer_names_the_keys_of_the_branches_and_files() {
 }
 
 #[test]
-fn the_new_branch_box_shows_the_typed_name() {
+fn the_new_branch_box_shows_three_lines_and_the_typed_name() {
     let mut app = branches_app();
     press(&mut app, Code::Char('n'));
-    for c in "feat/x".chars() {
+    for c in "add login".chars() {
         press(&mut app, Code::Char(c));
     }
     let terminal = render(&mut app, 100, 30);
     let frame = text(&terminal);
-    assert!(frame.contains("new branch"), "{frame}");
-    assert!(frame.contains("feat/x"), "{frame}");
-    assert!(
-        !frame.contains("feat/feat/x"),
-        "a typed slash name gets no second prefix:\n{frame}"
-    );
+    for wanted in [
+        "new branch",
+        "[ feat ]",
+        "TICKET-123, optional",
+        "feat/add login",
+        "ticket",
+    ] {
+        assert!(frame.contains(wanted), "missing {wanted:?}:\n{frame}");
+    }
     let position = terminal.backend().cursor_position();
-    // Box is 60 wide, so its left edge is at 20; ` name  ` is 7 columns and
-    // `feat/x` is 6 characters — the slash name is used as typed.
-    assert_eq!(
-        position.x,
-        20 + 1 + 7 + 6,
-        "the cursor sits after the typed name"
-    );
+    // Box is 68 wide at x=16; value column 12; `feat/` is 5; `add login` 9.
+    assert_eq!(position.x, 16 + 1 + 12 + 5 + 9);
+    assert_eq!(position.y, 12 + 3, "the third line carries the cursor");
     assert!(terminal.backend().cursor_visible());
 }
 
@@ -714,11 +721,9 @@ fn the_new_branch_box_keeps_a_long_name_inside() {
     }
     let terminal = render(&mut app, 100, 30);
     let position = terminal.backend().cursor_position();
-    let left = (100 - 60) / 2;
-    assert_eq!(
-        position.x,
-        left + 1 + 12 + 45,
-        "the cursor stays inside the box"
+    assert!(
+        position.x < 16 + 68 - 1,
+        "the cursor stays inside the box: {position:?}"
     );
     assert!(terminal.backend().cursor_visible());
     assert!(
@@ -891,14 +896,13 @@ fn the_footer_carries_the_version() {
 #[test]
 fn the_hints_line_up_with_the_values_and_with_reuse() {
     let terminal = render(&mut app(), 80, 24);
-    let hint = find(&terminal, "Enter: pick").expect("the scope hint is drawn");
+    let hint = find(&terminal, "optional, the part it touches").expect("the scope hint is drawn");
     let reuse = find(&terminal, "pick an earlier commit").expect("reuse is drawn");
     assert_eq!(
         hint.0, reuse.0,
         "the hint starts at the same column as the reuse text"
     );
 }
-
 #[test]
 fn staged_files_are_tinted_green_and_plain_ones_stay_grey() {
     let mut app = app();
@@ -1000,24 +1004,140 @@ fn a_partially_staged_file_is_amber() {
 }
 
 #[test]
-fn the_new_branch_box_shows_a_slash_name_without_a_double_prefix() {
+fn the_new_branch_box_shows_the_ticket_in_the_lead() {
     let mut app = branches_app();
     press(&mut app, Code::Char('n'));
-    for c in "release/v1.2.0".chars() {
+    press(&mut app, Code::Tab); // Name -> Type
+    press(&mut app, Code::Tab); // Type -> Ticket
+    for c in "1234".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Tab); // Ticket -> Name
+    for c in "add login".chars() {
         press(&mut app, Code::Char(c));
     }
     let terminal = render(&mut app, 100, 30);
     let frame = text(&terminal);
-    assert!(frame.contains("release/v1.2.0"), "{frame}");
     assert!(
-        !frame.contains("feat/release"),
-        "the type prefix is not shown when it is not used:\n{frame}"
+        frame.contains("feat/TICKET-1234/"),
+        "the lead carries the canonical ticket:\n{frame}"
     );
-    assert!(
-        frame.contains("is used as typed"),
-        "the popup says the slash name stands for itself: {frame}"
-    );
+    assert!(frame.contains("TICKET-1234"), "{frame}");
     let position = terminal.backend().cursor_position();
-    // Box left edge 20, ` name  ` is 7 columns, 14 typed characters.
-    assert_eq!(position.x, 20 + 1 + 7 + 14);
+    let lead = "feat/TICKET-1234/".chars().count();
+    assert_eq!(position.x, 16 + 1 + 12 + lead as u16 + 9);
+}
+
+#[test]
+fn branches_are_coloured_head_green_remote_blue() {
+    let mut app = app();
+    app.set_branches(BranchOverview {
+        branches: vec![
+            BranchInfo {
+                name: "main".to_string(),
+                is_head: true,
+                is_remote: false,
+                upstream: None,
+            },
+            BranchInfo {
+                name: "feature".to_string(),
+                is_head: false,
+                is_remote: false,
+                upstream: None,
+            },
+            BranchInfo {
+                name: "origin/main".to_string(),
+                is_head: false,
+                is_remote: true,
+                upstream: None,
+            },
+        ],
+        sync: vec![],
+    });
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Down); // select `feature`, so main and origin are idle
+    let terminal = render(&mut app, 100, 30);
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(&terminal, "main").expect("the head row is drawn");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::head().fg.unwrap(),
+        "the checked-out branch is green"
+    );
+    let (x, y) = find(&terminal, "origin/main").expect("the remote row is drawn");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::remote().fg.unwrap(),
+        "a remote-tracking branch is blue"
+    );
+}
+
+#[test]
+fn the_sidebar_and_footer_carry_colour() {
+    let terminal = render(&mut app(), 100, 30);
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(&terminal, "branches").expect("the sidebar entry is drawn");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::nav().fg.unwrap(),
+        "inactive sidebar entries are cyan"
+    );
+    let (x, y) = find(&terminal, "Enter open").expect("the hint is drawn");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::key().fg.unwrap(),
+        "key names in the footer are cyan"
+    );
+}
+
+#[test]
+fn the_ticket_placeholder_uses_the_configured_prefix() {
+    let mut config = Config::conventional();
+    config.ticket_prefix = "HIMA".to_string();
+    let mut app = App::new(config, None, false);
+    app.set_branches(BranchOverview {
+        branches: vec![BranchInfo {
+            name: "main".to_string(),
+            is_head: true,
+            is_remote: false,
+            upstream: None,
+        }],
+        sync: vec![],
+    });
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Char('n'));
+    let frame = text(&render(&mut app, 100, 30));
+    assert!(
+        frame.contains("HIMA-123, optional"),
+        "the hint names the configured prefix:\n{frame}"
+    );
+    assert!(!frame.contains("TICKET-123"), "{frame}");
+}
+
+#[test]
+fn the_scrollbar_thumb_reaches_the_bottom_at_the_end() {
+    let mut app = app();
+    let files: Vec<ChangedFile> = (1..=25)
+        .map(|index| ChangedFile::new(format!("f{index:02}.txt"), None, Some(FileState::Modified)))
+        .collect();
+    app.set_files(files);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Tab);
+    for _ in 0..24 {
+        press(&mut app, Code::Down);
+    }
+    let terminal = render(&mut app, 60, 20);
+    let buffer = terminal.backend().buffer();
+    let right = 60 - 1;
+    let thumb: Vec<u16> = (0..19)
+        .filter(|y| buffer[(right, *y)].symbol() == "█")
+        .collect();
+    let last = thumb.last().copied().unwrap_or(0);
+    assert!(
+        last >= 17,
+        "the thumb ends at the bottom border after scrolling to the end: {thumb:?}"
+    );
 }

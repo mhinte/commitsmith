@@ -24,6 +24,11 @@ fn press(app: &mut App, code: Code) {
     app.handle_key(Key::new(code, Modifiers::NONE));
 }
 
+/// The finishing key: Ctrl+C creates the message (commit or write).
+fn press_ctrl(app: &mut App, c: char) {
+    app.handle_key(Key::new(Code::Char(c), Modifiers::CONTROL));
+}
+
 #[test]
 fn it_starts_in_commit_with_the_sidebar_focused() {
     let app = app();
@@ -56,15 +61,20 @@ fn enter_opens_the_first_stop_of_the_commit_section() {
 #[test]
 fn tab_walks_every_stop_and_wraps() {
     let mut app = app();
+    // The sidebar does not open with Tab; Enter does.
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Sidebar, "tab is inert on the sidebar");
+    press(&mut app, Code::BackTab);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Field(Field::Type));
     let expected = [
-        Focus::Field(Field::Type),
         Focus::Field(Field::Scope),
         Focus::Field(Field::Subject),
         Focus::Field(Field::Body),
         Focus::Field(Field::Footer),
         Focus::Field(Field::Breaking),
         Focus::Reuse,
-        Focus::Checks,
         Focus::Field(Field::Type),
     ];
     for stop in expected {
@@ -76,10 +86,9 @@ fn tab_walks_every_stop_and_wraps() {
 #[test]
 fn shift_tab_walks_the_stops_backwards() {
     let mut app = app();
+    press(&mut app, Code::Enter);
     press(&mut app, Code::BackTab);
-    assert_eq!(app.focus(), Focus::Checks, "the last stop comes first");
-    press(&mut app, Code::BackTab);
-    assert_eq!(app.focus(), Focus::Reuse);
+    assert_eq!(app.focus(), Focus::Reuse, "the last stop comes first");
     press(&mut app, Code::BackTab);
     assert_eq!(app.focus(), Focus::Field(Field::Breaking));
 }
@@ -281,7 +290,7 @@ fn left_right_cycle_the_type_but_move_the_cursor_in_text() {
 #[test]
 fn enter_moves_on_in_single_line_fields_and_breaks_lines_in_multiline() {
     let mut app = app();
-    press(&mut app, Code::Tab);
+    press(&mut app, Code::Enter);
     press(&mut app, Code::Tab);
     assert_eq!(app.focus(), Focus::Field(Field::Scope));
     press(&mut app, Code::Enter);
@@ -409,6 +418,13 @@ fn app_with_scopes(scopes: &[&str]) -> App {
 
 /// Walks from the sidebar to `target` with Tab.
 fn walk_to(app: &mut App, target: Focus) {
+    // Enter opens the section from the sidebar; Tab only walks inside it.
+    if app.focus() == Focus::Sidebar && target != Focus::Sidebar {
+        press(app, Code::Enter);
+        if app.focus() == target {
+            return;
+        }
+    }
     for _ in 0..12 {
         press(app, Code::Tab);
         if app.focus() == target {
@@ -578,14 +594,17 @@ fn an_empty_history_says_so_instead_of_freezing() {
         Some("no git repository to reuse commits from"),
         "the key answers instead of doing nothing"
     );
-    // And the row is no dead end: arrows move on.
+    // And the row is no dead end: arrows move on, and stop at the ends.
     press(&mut app, Code::Up);
     assert_eq!(app.focus(), Focus::Field(Field::Breaking));
     press(&mut app, Code::Down);
-    press(&mut app, Code::Down);
-    assert_eq!(app.focus(), Focus::Checks);
-    press(&mut app, Code::Up);
     assert_eq!(app.focus(), Focus::Reuse);
+    press(&mut app, Code::Down);
+    assert_eq!(
+        app.focus(),
+        Focus::Reuse,
+        "down on the last station stays there"
+    );
 }
 
 #[test]
@@ -631,8 +650,7 @@ fn type_subject(app: &mut App, text: &str) {
 #[test]
 fn committing_with_errors_stays_open_and_focuses_the_first_error() {
     let mut app = app();
-    walk_to(&mut app, Focus::Checks);
-    press(&mut app, Code::Enter);
+    press_ctrl(&mut app, 'c');
     assert!(app.outcome().is_none());
     assert!(!app.should_quit());
     assert_eq!(app.focus(), Focus::Field(Field::Subject));
@@ -642,8 +660,7 @@ fn committing_with_errors_stays_open_and_focuses_the_first_error() {
 fn warnings_do_not_block() {
     let mut app = app();
     type_subject(&mut app, "Add the thing");
-    walk_to(&mut app, Focus::Checks);
-    press(&mut app, Code::Enter);
+    press_ctrl(&mut app, 'c');
     assert_eq!(
         app.outcome(),
         Some(&super::Outcome::Write("feat: Add the thing".to_string()))
@@ -655,8 +672,7 @@ fn warnings_do_not_block() {
 fn a_clean_commit_sets_the_outcome_and_quits() {
     let mut app = app();
     type_subject(&mut app, "add the thing");
-    walk_to(&mut app, Focus::Checks);
-    press(&mut app, Code::Enter);
+    press_ctrl(&mut app, 'c');
     assert_eq!(
         app.outcome(),
         Some(&super::Outcome::Write("feat: add the thing".to_string()))
@@ -668,8 +684,7 @@ fn a_clean_commit_sets_the_outcome_and_quits() {
 fn with_commit_mode_the_outcome_commits() {
     let mut app = App::new(Config::conventional(), None, true);
     type_subject(&mut app, "add the thing");
-    walk_to(&mut app, Focus::Checks);
-    press(&mut app, Code::Enter);
+    press_ctrl(&mut app, 'c');
     assert_eq!(
         app.outcome(),
         Some(&super::Outcome::Commit("feat: add the thing".to_string()))
@@ -680,8 +695,7 @@ fn with_commit_mode_the_outcome_commits() {
 fn the_trailing_period_is_repaired_on_commit() {
     let mut app = app();
     type_subject(&mut app, "add the thing.");
-    walk_to(&mut app, Focus::Checks);
-    press(&mut app, Code::Enter);
+    press_ctrl(&mut app, 'c');
     assert_eq!(
         app.outcome(),
         Some(&super::Outcome::Write("feat: add the thing".to_string()))
@@ -697,8 +711,7 @@ fn the_trailing_period_is_repaired_on_commit() {
 fn fixes_are_cleared_by_the_next_edit() {
     let mut app = app();
     type_subject(&mut app, &format!("{}.", "x".repeat(80)));
-    walk_to(&mut app, Focus::Checks);
-    press(&mut app, Code::Enter);
+    press_ctrl(&mut app, 'c');
     assert!(app.outcome().is_none(), "80 characters are still an error");
     assert!(!app.should_quit());
     assert_eq!(app.focus(), Focus::Field(Field::Subject));
@@ -711,12 +724,10 @@ fn fixes_are_cleared_by_the_next_edit() {
 fn a_second_attempt_does_not_show_fixes_from_the_first() {
     let mut app = app();
     type_subject(&mut app, &format!("{}.", "x".repeat(80)));
-    walk_to(&mut app, Focus::Checks);
-    press(&mut app, Code::Enter);
+    press_ctrl(&mut app, 'c');
     assert!(!app.fixes().is_empty());
     assert_eq!(app.focus(), Focus::Field(Field::Subject));
-    walk_to(&mut app, Focus::Checks);
-    press(&mut app, Code::Enter);
+    press_ctrl(&mut app, 'c');
     assert!(
         app.fixes().is_empty(),
         "nothing was repaired this time: {:?}",
@@ -774,6 +785,27 @@ fn app_in_branches(branches: Vec<BranchInfo>, files: Vec<ChangedFile>) -> App {
     press(&mut app, Code::Enter);
     assert_eq!(app.focus(), Focus::Branches);
     app
+}
+
+#[test]
+fn ctrl_c_finishes_from_the_sidebar_and_from_any_field() {
+    let mut on_sidebar = app();
+    type_subject(&mut on_sidebar, "add the thing");
+    press(&mut on_sidebar, Code::Esc);
+    assert_eq!(on_sidebar.focus(), Focus::Sidebar);
+    press_ctrl(&mut on_sidebar, 'c');
+    assert_eq!(
+        on_sidebar.outcome(),
+        Some(&super::Outcome::Write("feat: add the thing".to_string())),
+        "Ctrl+C on the sidebar of the commit section finishes"
+    );
+    assert!(on_sidebar.should_quit());
+
+    let mut in_field = app();
+    type_subject(&mut in_field, "add the thing");
+    assert!(matches!(in_field.focus(), Focus::Field(_)));
+    press_ctrl(&mut in_field, 'c');
+    assert!(in_field.outcome().is_some(), "Ctrl+C works in the field");
 }
 
 #[test]
@@ -863,17 +895,24 @@ fn set_branch_reseeds_the_form() {
 
 #[test]
 fn branch_rows_mark_the_head_and_show_ahead_behind() {
+    let mut main = local("main", true);
+    main.upstream = Some("origin/main".to_string());
     let app = app_in_branches(
-        vec![
-            local("main", true),
-            local("feature", false),
-            remote("origin/main"),
-        ],
+        vec![main, local("feature", false), remote("origin/main")],
         vec![],
     );
     assert_eq!(
         app.branch_rows(),
-        ["● main ↑2↓1", "  feature –", "  origin/main"]
+        ["● main ↑2↓1", "  feature", "  origin/main"],
+        "no upstream, no dash; remotes carry no sync label"
+    );
+    assert_eq!(
+        app.branch_states(),
+        [
+            super::BranchState::Head,
+            super::BranchState::Local,
+            super::BranchState::Remote,
+        ]
     );
 }
 
@@ -891,7 +930,7 @@ fn the_branch_list_puts_the_head_on_top_and_starts_there() {
     });
     assert_eq!(
         app.branch_rows(),
-        ["● main –", "  feature –", "  zzz –", "  origin/main"]
+        ["● main", "  feature", "  zzz", "  origin/main"]
     );
     assert_eq!(
         app.branches().selected().map(|branch| branch.name.as_str()),
@@ -1171,16 +1210,35 @@ fn n_opens_the_new_branch_field() {
     let field = app.new_branch().expect("the field is open");
     assert_eq!(field.text, "");
     assert_eq!(field.cursor, 0);
+    assert_eq!(field.ticket, "", "no ticket yet");
     assert_eq!(field.prefix(), "feat", "the first conventional type");
+    assert_eq!(
+        field.focus_field(),
+        super::BranchField::Name,
+        "typing starts in the description"
+    );
 }
 
 #[test]
 fn tab_cycles_the_branch_type_and_enter_slugs_the_description() {
     let mut app = app_in_branches(vec![local("main", true)], vec![]);
     press(&mut app, Code::Char('n'));
+    // Name -> Type; the type line takes the arrows, not the text.
     press(&mut app, Code::Tab);
-    press(&mut app, Code::Tab);
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Type
+    );
+    press(&mut app, Code::Right);
+    press(&mut app, Code::Right);
     assert_eq!(app.new_branch().unwrap().prefix(), "hotfix");
+    // Type -> Ticket -> Name
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Tab);
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Name
+    );
     for c in "Fix the Parser Crash".chars() {
         press(&mut app, Code::Char(c));
     }
@@ -1190,6 +1248,118 @@ fn tab_cycles_the_branch_type_and_enter_slugs_the_description() {
         vec![Effect::CreateBranch(
             "hotfix/fix-the-parser-crash".to_string()
         )]
+    );
+}
+
+#[test]
+fn a_ticket_enters_the_branch_name_and_the_slug_keeps_working() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    press(&mut app, Code::Tab); // Name -> Type
+    press(&mut app, Code::Tab); // Type -> Ticket
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Ticket
+    );
+    for c in "1234".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    assert_eq!(
+        app.new_branch().unwrap().lead("TICKET"),
+        "feat/TICKET-1234/",
+        "the bare number gets the configured prefix"
+    );
+    press(&mut app, Code::Tab); // Ticket -> Name
+    for c in "Add login page".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::CreateBranch(
+            "feat/TICKET-1234/add-login-page".to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_bad_ticket_keeps_the_popup_open_with_the_reason() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    for c in "a thing".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Tab); // Name -> Type
+    press(&mut app, Code::Tab); // Type -> Ticket
+    for c in "12 34".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert!(drain(&mut app).is_empty(), "nothing was created");
+    assert!(app.new_branch().is_some(), "the popup stays open");
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Ticket,
+        "the keyboard goes back to the ticket line"
+    );
+    assert!(
+        app.message()
+            .is_some_and(|m| m.starts_with("`12 34` is not a ticket")),
+        "message was {:?}",
+        app.message()
+    );
+}
+
+#[test]
+fn enter_on_the_ticket_line_without_a_description_lands_in_the_name() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    press(&mut app, Code::Tab); // Name -> Type
+    press(&mut app, Code::Tab); // Type -> Ticket
+    for c in "1234".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert!(drain(&mut app).is_empty());
+    assert_eq!(
+        app.message(),
+        Some("write a description for the branch name")
+    );
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Name,
+        "typing the description now goes to the name line"
+    );
+    for c in "add login".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::CreateBranch(
+            "feat/TICKET-1234/add-login".to_string()
+        )]
+    );
+}
+
+#[test]
+fn enter_on_the_type_line_without_a_description_lands_in_the_name() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    press(&mut app, Code::Tab); // Name -> Type
+    press(&mut app, Code::Enter);
+    assert!(drain(&mut app).is_empty());
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Name
+    );
+    for c in "x".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::CreateBranch("feat/x".to_string())]
     );
 }
 
@@ -1229,7 +1399,7 @@ fn typing_and_backspace_edit_the_name() {
 fn enter_creates_the_branch_and_closes_the_field() {
     let mut app = app_in_branches(vec![local("main", true)], vec![]);
     press(&mut app, Code::Char('n'));
-    for c in "feat/x".chars() {
+    for c in "x".chars() {
         press(&mut app, Code::Char(c));
     }
     press(&mut app, Code::Enter);
@@ -1756,23 +1926,6 @@ fn tab_skips_panes_a_small_frame_hid() {
 }
 
 #[test]
-fn tab_skips_the_checks_when_the_lower_pane_is_hidden() {
-    let mut app = app();
-    let mut viewport = app.viewport();
-    viewport.compose_lower_hidden = true;
-    *app.viewport_mut() = viewport;
-    walk_to(&mut app, Focus::Reuse);
-    press(&mut app, Code::Tab);
-    assert_eq!(
-        app.focus(),
-        Focus::Field(Field::Type),
-        "the checks are not drawn"
-    );
-    press(&mut app, Code::BackTab);
-    assert_eq!(app.focus(), Focus::Reuse);
-}
-
-#[test]
 fn history_without_room_keeps_the_focus_in_the_log() {
     let mut app = app();
     app.set_history(vec![past(Some("feat"), None, "one")]);
@@ -1794,42 +1947,18 @@ fn history_without_room_keeps_the_focus_in_the_log() {
 }
 
 #[test]
-fn a_typed_name_with_a_slash_is_taken_as_it_is() {
+fn the_description_is_slugged_even_with_a_slash() {
     let mut app = app_in_branches(vec![local("main", true)], vec![]);
     press(&mut app, Code::Char('n'));
-    for c in "release/v1.2.0".chars() {
+    for c in "foo/bar Baz".chars() {
         press(&mut app, Code::Char(c));
     }
-    assert!(app.new_branch().unwrap().is_explicit());
-    assert_eq!(
-        app.new_branch().unwrap().name().as_deref(),
-        Some("release/v1.2.0")
-    );
     press(&mut app, Code::Enter);
     assert_eq!(
         drain(&mut app),
-        vec![Effect::CreateBranch("release/v1.2.0".to_string())]
+        vec![Effect::CreateBranch("feat/foo-bar-baz".to_string())],
+        "the type comes from the type line, the description is always a slug"
     );
-    assert!(app.new_branch().is_none());
-}
-
-#[test]
-fn a_slash_name_git_would_refuse_keeps_the_popup_open() {
-    for bad in ["foo/", "a//b", "a/..b"] {
-        let mut app = app_in_branches(vec![local("main", true)], vec![]);
-        press(&mut app, Code::Char('n'));
-        for c in bad.chars() {
-            press(&mut app, Code::Char(c));
-        }
-        press(&mut app, Code::Enter);
-        assert!(drain(&mut app).is_empty(), "{bad} was queued");
-        assert!(app.new_branch().is_some(), "{bad} closed the popup");
-        assert_eq!(
-            app.message(),
-            Some(format!("`{bad}` is not a valid branch name").as_str()),
-            "{bad}"
-        );
-    }
 }
 
 #[test]
