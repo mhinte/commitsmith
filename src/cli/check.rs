@@ -25,12 +25,20 @@ pub struct Check {
 /// Reads the message, lints it and reports: findings on stderr, the summary on
 /// stdout, and the exit code says whether the message would pass.
 ///
-/// The input order is the one V1 had: `--file` wins over `--message`, both win
-/// over stdin. `--fix` repairs the file in place and reports every correction;
-/// it repairs, it never decides — the lint runs on the result, so a message
-/// that is wrong for a reason the repair cannot know is still refused. Nothing
-/// here touches the terminal, so `check` works in a hook and in a pipe alike.
+/// The input is the one V1 had: `--file` or `--message` (they exclude each
+/// other on the command line), otherwise stdin. `--fix` repairs the file in
+/// place and reports every correction; it repairs, it never decides — the lint
+/// runs on the result, so a message that is wrong for a reason the repair
+/// cannot know is still refused. Nothing here touches the terminal, so `check`
+/// works in a hook and in a pipe alike.
 pub fn run(check: Check) -> ExitCode {
+    // Clap refuses `--fix` without `--file` already; this backstop has to come
+    // before stdin is read, or the command would block on a terminal waiting
+    // for input it is going to reject anyway.
+    if check.fix && check.file.is_none() {
+        eprintln!("commitsmith: --fix needs --file");
+        return ExitCode::FAILURE;
+    }
     let mut text = match read_input(&check) {
         Ok(text) => text,
         Err(message) => {
@@ -40,7 +48,6 @@ pub fn run(check: Check) -> ExitCode {
     };
     if check.fix {
         let Some(path) = check.file.as_deref() else {
-            eprintln!("commitsmith: --fix needs --file");
             return ExitCode::FAILURE;
         };
         let repaired = repair::repair(&text);

@@ -21,9 +21,9 @@
 
 ## Review Focus
 
-1. **Exit-Codes:** 0 ohne Befunde oder nur `info`; 1 bei mindestens einem `error` oder (`--strict` und mindestens einer `warning`); unlesbare Datei/stdin, `--fix` ohne `--file` und Schreibfehler ebenfalls 1. Clap-Fehler (unbekannte Flagge) bleiben bei claps eigenem Exit-Code. (Task 2, 3, 4)
+1. **Exit-Codes:** 0 ohne Befunde oder nur `info`; 1 bei mindestens einem `error` oder (`--strict` und mindestens einer `warning`); unlesbare Datei/stdin und Schreibfehler ebenfalls 1. `--file` zusammen mit `--message` sowie `--fix` ohne `--file` weist clap mit Exit 2 und Usage-Fehler ab (wie V1); der Laufzeit-Wächter `commitsmith: --fix needs --file` in `check::run` bleibt als Rückfall und steht vor dem stdin-Lesen. (Task 2, 3, 4)
 2. **Kanäle:** Befunde `error: [field] message` auf stderr in Lint-Reihenfolge, Zusammenfassung (`commit message is fine` bzw. `N error(s), N warning(s)`) auf stdout; Config-Warnungen auf stderr als `warning: …`; `--fix`-Korrekturen auf stderr als `fixed: …`. (Task 2, 4)
-3. **Eingabereihenfolge:** `--file` schlägt `--message` schlägt stdin; fehlt die Datei: `commitsmith: cannot read <path>: <error>`; stdin-Lesefehler: `commitsmith: cannot read stdin: <error>`. (Task 3)
+3. **Eingabe:** `--file` oder `--message` (schließen sich aus, clap), ohne beide stdin; fehlt die Datei: `commitsmith: cannot read <path>: <error>`; stdin-Lesefehler: `commitsmith: cannot read stdin: <error>`. (Task 3)
 4. **`--fix` repariert, entscheidet nie:** nur mit `--file`; `domain::repair::repair` anwenden, jede Korrektur melden, Datei nur bei Korrekturen schreiben (Inhalt sonst byte-gleich), Fehler beim Schreiben `commitsmith: cannot write <path>: <error>` → Exit 1; gelintet wird der reparierte Text. (Task 4)
 5. **Composer unberührt:** `commitsmith` (TUI), `-c/--commit`, `--version`, `--help` verhalten sich wie bisher; `check --help` listet `--file`, `--message`, `--strict`, `--fix`. (Task 3)
 
@@ -77,14 +77,27 @@
 **Files:** Modify `src/cli/check.rs`, `tests/cli.rs`.
 
 **Interfaces:**
-- `--fix` ohne `--file` → stderr `commitsmith: --fix needs --file`, Exit 1.
+- `--fix` ohne `--file` weist clap ab (`requires = "file"`, Exit 2); der Laufzeit-Wächter `commitsmith: --fix needs --file` bleibt als Rückfall.
 - `repair::repair(&text)`; `fixed: {what}` auf stderr je Korrektur; bei nichtleeren `fixes` Datei schreiben (`commitsmith: cannot write …` bei Fehler, Exit 1); danach Lint des reparierten Texts.
 
-- [x] Tests: `check_fix_repairs_the_file_in_place_and_lints_the_result` (z. B. `Feat: add thing` → Datei enthält `feat: add thing.`; stderr hat `fixed:`), `check_fix_leaves_a_clean_file_untouched` (keine Korrektur → Datei byte-gleich), `check_fix_needs_a_file`.
+- [x] Tests: `check_fix_repairs_the_file_in_place_and_lints_the_result` (`Feat: Add thing` → Datei enthält `feat: Add thing`; stderr hat `fixed:`), `check_fix_leaves_a_clean_file_untouched` (keine Korrektur → Datei byte-gleich), `check_fix_needs_a_file`.
 - [x] Gate, Commit: `feat(cli): repair the message in place with --fix`.
 - [x] Plan-Häkchen in `docs:`-Commit, Push, PR, CI, Reviewer.
 
 ---
+
+## Nach dem Review (26.12.)
+
+- `fix` trägt `requires = "file", conflicts_with = "message"`, `file` trägt
+  `conflicts_with = "message"` — wie V1 in `main.rs`; `tests/cli.rs` prüft claps Exit 2
+  für `--fix` ohne `--file` und für `--file` mit `--message` (die frühere
+  „file schlägt message"-Regel war nie erreichbar, weil clap das schon in V1 abwies).
+- Der Wächter `--fix needs --file` steht in `check::run` vor `read_input`, damit
+  `check --fix` ohne `--file` nicht erst auf stdin wartet.
+- `check --help` bringt die drei Beispiele aus V1 (`after_help`), `Cli` hat eine `about`.
+- `Scratch` in `tests/cli.rs` räumt seine Verzeichnisse beim Drop ab.
+- Projekt-Config-Profile sind jetzt als Binary-Test geprüft (`check_uses_the_project_profile`,
+  TOML: `profile = "default"` + `[[profiles]] name = "default" types = [{ name = "wip" }]`).
 
 ## Out of scope
 

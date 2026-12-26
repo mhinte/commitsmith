@@ -10,7 +10,12 @@ use commitsmith::infrastructure::git;
 use commitsmith::ui;
 
 #[derive(Debug, Parser)]
-#[command(name = "commitsmith", version, disable_help_subcommand = true)]
+#[command(
+    name = "commitsmith",
+    version,
+    about = "Write Conventional Commits and lint them from the command line",
+    disable_help_subcommand = true
+)]
 struct Cli {
     /// Hand the finished message to `git commit` instead of printing it
     #[arg(short, long)]
@@ -22,9 +27,17 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Lint a commit message: from a file, from the command line or from stdin
+    ///
+    /// Without an argument the message is read from stdin, which is how a
+    /// commit-msg hook hands it over. `--file` is the path git passes to the
+    /// hook; `--message` is for trying a line out by hand.
+    #[command(after_help = "Examples:\n  \
+        commitsmith check --file .git/COMMIT_EDITMSG\n  \
+        commitsmith check --message \"feat(api): add a thing\"\n  \
+        echo \"feat: x\" | commitsmith check")]
     Check {
-        /// Read the message from this file (e.g. COMMIT_EDITMSG)
-        #[arg(long, value_name = "PATH")]
+        /// Read the message from this file (e.g. .git/COMMIT_EDITMSG)
+        #[arg(long, value_name = "PATH", conflicts_with = "message")]
         file: Option<PathBuf>,
         /// Check this text instead of reading stdin
         #[arg(long, value_name = "TEXT")]
@@ -33,7 +46,7 @@ enum Command {
         #[arg(long)]
         strict: bool,
         /// Repair the file in place before linting it (needs --file)
-        #[arg(long)]
+        #[arg(long, requires = "file", conflicts_with = "message")]
         fix: bool,
     },
 }

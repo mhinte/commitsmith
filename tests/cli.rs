@@ -10,17 +10,36 @@ fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_commitsmith"))
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "commitsmith-cli-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos())
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A throwaway directory that removes itself when the test drops it.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "commitsmith-cli-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Runs `commitsmith check <args>` in `dir`, stdin given when asked for.
@@ -78,7 +97,7 @@ fn the_version_prints_the_crate_version() {
 
 #[test]
 fn check_reads_a_file_and_passes_a_clean_message() {
-    let dir = scratch("file-clean");
+    let dir = Scratch::new("file-clean");
     let path = dir.join("COMMIT_EDITMSG");
     std::fs::write(&path, CLEAN).unwrap();
     let output = check(&dir, &["--file", path.to_str().unwrap()], None);
@@ -89,7 +108,7 @@ fn check_reads_a_file_and_passes_a_clean_message() {
 
 #[test]
 fn check_refuses_a_bad_header_and_names_the_field() {
-    let dir = scratch("bad-header");
+    let dir = Scratch::new("bad-header");
     let output = check(&dir, &["--message", "no colon here"], None);
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(stdout(&output).trim(), "1 error, 0 warnings");
@@ -102,7 +121,7 @@ fn check_refuses_a_bad_header_and_names_the_field() {
 
 #[test]
 fn check_reads_the_message_from_the_argument() {
-    let dir = scratch("argument");
+    let dir = Scratch::new("argument");
     let output = check(&dir, &["--message", CLEAN], None);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(stdout(&output).trim(), "commit message is fine");
@@ -110,7 +129,7 @@ fn check_reads_the_message_from_the_argument() {
 
 #[test]
 fn check_reads_stdin_when_no_file_or_message_is_given() {
-    let dir = scratch("stdin");
+    let dir = Scratch::new("stdin");
     let output = check(&dir, &[], Some(CLEAN));
     assert!(output.status.success(), "{output:?}");
     assert_eq!(stdout(&output).trim(), "commit message is fine");
@@ -121,7 +140,7 @@ fn check_reads_stdin_when_no_file_or_message_is_given() {
 
 #[test]
 fn check_strict_turns_a_warning_into_failure() {
-    let dir = scratch("strict");
+    let dir = Scratch::new("strict");
     let message = "feat: add a thing.";
     let loose = check(&dir, &["--message", message], None);
     assert!(loose.status.success(), "{loose:?}");
@@ -133,22 +152,47 @@ fn check_strict_turns_a_warning_into_failure() {
 }
 
 #[test]
-fn check_prefers_the_file_over_the_message() {
-    let dir = scratch("precedence");
+fn check_refuses_file_and_message_together() {
+    let dir = Scratch::new("both-inputs");
     let path = dir.join("msg");
-    std::fs::write(&path, "broken").unwrap();
+    std::fs::write(&path, CLEAN).unwrap();
     let output = check(
         &dir,
         &["--file", path.to_str().unwrap(), "--message", CLEAN],
         None,
     );
-    assert!(!output.status.success(), "the file wins: {output:?}");
-    assert!(stderr(&output).contains("error: [header]"), "{output:?}");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "clap refuses both: {output:?}"
+    );
+    let errors = stderr(&output);
+    assert!(errors.contains("--file"), "{errors}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), CLEAN);
+}
+
+#[test]
+fn check_uses_the_project_profile() {
+    let dir = Scratch::new("profile");
+    std::fs::write(
+        dir.join(".commitsmith.toml"),
+        "profile = \"default\"\n\n[[profiles]]\nname = \"default\"\ntypes = [{ name = \"wip\" }]\n",
+    )
+    .unwrap();
+    let wip = check(&dir, &["--message", "wip: try a thing"], None);
+    assert!(wip.status.success(), "{wip:?}");
+    let feat = check(&dir, &["--message", "feat: try a thing"], None);
+    assert!(!feat.status.success(), "{feat:?}");
+    let errors = stderr(&feat);
+    assert!(
+        errors.contains("is not a conventional type (wip)"),
+        "{errors}"
+    );
 }
 
 #[test]
 fn check_reports_a_missing_file() {
-    let dir = scratch("missing-file");
+    let dir = Scratch::new("missing-file");
     let output = check(&dir, &["--file", "nowhere.txt"], None);
     assert!(!output.status.success(), "{output:?}");
     let errors = stderr(&output);
@@ -161,7 +205,7 @@ fn check_reports_a_missing_file() {
 
 #[test]
 fn check_fix_repairs_the_file_in_place_and_lints_the_result() {
-    let dir = scratch("fix");
+    let dir = Scratch::new("fix");
     let path = dir.join("COMMIT_EDITMSG");
     std::fs::write(&path, "Feat: Add thing").unwrap();
     let output = check(&dir, &["--file", path.to_str().unwrap(), "--fix"], None);
@@ -178,7 +222,7 @@ fn check_fix_repairs_the_file_in_place_and_lints_the_result() {
 
 #[test]
 fn check_fix_leaves_a_clean_file_untouched() {
-    let dir = scratch("fix-clean");
+    let dir = Scratch::new("fix-clean");
     let path = dir.join("COMMIT_EDITMSG");
     std::fs::write(&path, CLEAN).unwrap();
     let output = check(
@@ -194,7 +238,7 @@ fn check_fix_leaves_a_clean_file_untouched() {
 
 #[test]
 fn check_fix_leaves_what_it_cannot_parse_alone() {
-    let dir = scratch("fix-broken");
+    let dir = Scratch::new("fix-broken");
     let path = dir.join("COMMIT_EDITMSG");
     std::fs::write(&path, "broken message").unwrap();
     let output = check(&dir, &["--file", path.to_str().unwrap(), "--fix"], None);
@@ -206,13 +250,17 @@ fn check_fix_leaves_what_it_cannot_parse_alone() {
 
 #[test]
 fn check_fix_needs_a_file() {
-    let dir = scratch("fix-no-file");
-    let output = check(&dir, &["--message", CLEAN, "--fix"], None);
-    assert!(!output.status.success(), "{output:?}");
-    assert!(
-        stderr(&output).contains("commitsmith: --fix needs --file"),
-        "{output:?}"
+    let dir = Scratch::new("fix-no-file");
+    let alone = check(&dir, &["--fix"], None);
+    assert_eq!(
+        alone.status.code(),
+        Some(2),
+        "clap asks for --file, without waiting on stdin: {alone:?}"
     );
+    assert!(stderr(&alone).contains("--file"), "{alone:?}");
+    let with_message = check(&dir, &["--message", CLEAN, "--fix"], None);
+    assert_eq!(with_message.status.code(), Some(2), "{with_message:?}");
+    assert!(stderr(&with_message).contains("--fix"), "{with_message:?}");
 }
 
 #[test]
@@ -223,4 +271,5 @@ fn check_help_lists_the_flags() {
     for flag in ["--file", "--message", "--strict", "--fix"] {
         assert!(text.contains(flag), "{flag} missing in {text}");
     }
+    assert!(text.contains("Examples:"), "{text}");
 }
