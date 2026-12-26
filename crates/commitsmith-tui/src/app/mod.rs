@@ -882,7 +882,6 @@ impl App {
             input::Code::End => self.staging.selected = clamp_index(last, self.staging.files.len()),
             input::Code::Enter | input::Code::Char('v') => self.open_diff(),
             input::Code::Char(' ') => self.toggle_stage(),
-            input::Code::Char('r') => self.unstage_selected(),
             _ => {}
         }
         self.staging.settle(self.viewport.files);
@@ -934,17 +933,6 @@ impl App {
             path: file.path.clone(),
             staged: file.is_staged(),
         });
-    }
-
-    /// Unstages the selected file, only when the index holds a change for it.
-    fn unstage_selected(&mut self) {
-        let Some(file) = self.staging.selected() else {
-            return;
-        };
-        if !file.is_staged() {
-            return;
-        }
-        self.effects.push_back(Effect::Unstage(paths_of(file)));
     }
 
     /// The keys of the diff pane: scroll and leave; `v` leaves like `Esc`.

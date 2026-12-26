@@ -43,9 +43,10 @@ PATH-Eingriff, ohne Adminrechte), `--remove` nimmt ihn wieder weg.
    → `Tab`/`Shift+Tab` bleiben innerhalb der Sektion (kein Sidebar-Stop mehr);
    wechselt die Dateiauswahl bei offenem Diff, wird der Diff für die neue Datei
    geladen, ohne den Fokus zu klauen.
-9. **Space soll stage und unstage** — bisher stage-only, `r` war unstage.
+9. **Space soll stage und unstage** — bisher stage-only, dazu ein separater
+   `r`-Key fürs Unstage.
    → `Space` schaltet um: etwas im Worktree → stage, sonst gestaged → unstage.
-   `r` bleibt als unstage-Abkürzung.
+   `r` ist **nicht** mehr gebunden — Marc will keine doppelten Belegungen.
 10. **Gestagte Dateien farblich kennzeichnen** — bisher wirkte es nur wie ein
     verschobener Modified-Anzeiger.
     → Gestagte Dateien (nur Index) grün, teilweise gestagte gelb, ungestagte
@@ -117,8 +118,9 @@ PATH-Eingriff, ohne Adminrechte), `--remove` nimmt ihn wieder weg.
 - Kleine Terminals: `< 56` Spalten Sidebar aus; `Compose < 20` Zeilen nur Formular;
   `History < 40` breit oder `< 12` hoch nur Log; `Branches < 44` breit nur
   Branch-Liste, Diff-Split nur ab 12 Zeilen; Minimum `36x10`, Meldung wrappt.
-- Dateien: `Space` toggelt (unstaged → `Stage`, sonst `Unstage`), `r` bleibt
-  unstage; gestagte Zeilen grün, teilweise gestagte gelb; offener Diff lädt bei
+- Dateien: `Space` toggelt (unstaged → `Stage`, sonst „Unstage"); `r` ist
+  ungebunden (Marc: keine doppelten Belegungen); gestagte Zeilen grün,
+  teilweise gestagte gelb; offener Diff lädt bei
   Auswahlwechsel nach, `set_diff` lässt den Fokus in der Liste.
 - Scrollbar (`Scrollbar`, VerticalRight, `█`/`│`) an jeder Liste, Details,
   Release, Diff und im Overlay, nur wenn `total > visible`.

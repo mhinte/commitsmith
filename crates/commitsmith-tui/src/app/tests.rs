@@ -1070,7 +1070,7 @@ fn space_stages_both_sides_of_a_move() {
 }
 
 #[test]
-fn r_unstages_only_a_staged_file() {
+fn r_is_not_bound_because_space_toggles() {
     let mut app = app_in_branches(
         vec![local("main", true)],
         vec![
@@ -1080,13 +1080,10 @@ fn r_unstages_only_a_staged_file() {
     );
     press(&mut app, Code::Tab);
     press(&mut app, Code::Char('r'));
-    assert_eq!(
-        drain(&mut app),
-        vec![Effect::Unstage(vec!["staged.txt".to_string()])]
+    assert!(
+        drain(&mut app).is_empty(),
+        "one key per action: space toggles, r does nothing"
     );
-    press(&mut app, Code::Down);
-    press(&mut app, Code::Char('r'));
-    assert!(drain(&mut app).is_empty(), "nothing staged here");
 }
 
 #[test]
