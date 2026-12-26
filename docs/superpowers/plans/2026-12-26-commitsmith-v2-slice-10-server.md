@@ -102,14 +102,14 @@ selected, entries[] {id, short_id, summary, kind, scope, date, author, mark}}`,
 - [ ] **Task 5 — History/Release.** `history_basis`, `history_select`, `export`
   auf denselben Kernfunktionen wie `cli::perform` (`build_plan` nach Kern ziehen
   oder aus `application::history` nutzen).
-- [ ] **Task 6 — Repo-Auswahl.** `repos` in der Config (+ `~`-Expansion),
+- [x] **Task 6 — Repo-Auswahl.** `repos` in der Config (+ `~`-Expansion),
   `GET /api/repos`, `POST /api/open`, `POST /api/close`, `SessionManager`,
   Allowlist-Prüfung kanonisch; Tests (außerhalb der Liste 400, Wechsel schließt
   alte Session, Nicht-Repo mit `error`).
-- [ ] **Task 7 — HTTP.** Router mit allen Routen, State `Arc<Mutex<SessionManager>>`,
+- [x] **Task 7 — HTTP.** Router mit allen Routen, State `Arc<Mutex<SessionManager>>`,
   git-Aufrufe in `spawn_blocking`; Fehler-JSON; `tower::ServiceExt`-Tests für
   Statuscodes und JSON-Form; `--port/--repo/--repos` in `main.rs`.
-- [ ] **Task 8 — Doku + Smoke.** README-Abschnitt „Server" mit curl-Flow (health,
+- [x] **Task 8 — Doku + Smoke.** README-Abschnitt „Server" mit curl-Flow (health,
   repos, open, set_field, commit), Beispiel-Config; echter Lauf auf
   `127.0.0.1:8787` gegen ein Temp-Repo, mit `curl` durchgespielt.
 - [ ] **Task 9 — Review** (read-only Subagent), Fixes, Gate, PR.

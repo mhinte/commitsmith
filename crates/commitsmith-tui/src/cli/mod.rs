@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use commitsmith_core::application::Effect;
-use commitsmith_core::application::history::{Basis, build_plan};
+use commitsmith_core::application::history::build_plan;
 use commitsmith_core::domain::release;
 use commitsmith_core::infrastructure::clock;
 use commitsmith_tui::app::{App, Outcome};

@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum.workspace = true
+clap.workspace = true
 commitsmith-core = { version = "0.2.1", path = "../commitsmith-core" }
 serde.workspace = true
 serde_json.workspace = true

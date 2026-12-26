@@ -1,22 +1,63 @@
 //! `commitsmith-server`: serve the action protocol on loopback.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use commitsmith_server::router;
+use clap::Parser;
+use commitsmith_core::infrastructure::config::Config;
+use commitsmith_server::repos::AllowList;
+use commitsmith_server::session::SessionManager;
+use commitsmith_server::{router, shared};
 
 /// The port of the first version; the binary always binds `127.0.0.1`.
 pub const DEFAULT_PORT: u16 = 8787;
 
+#[derive(Debug, Parser)]
+#[command(
+    name = "commitsmith-server",
+    version,
+    about = "Local HTTP action protocol over the commitsmith core"
+)]
+struct Cli {
+    /// Port on 127.0.0.1
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// Repository to open at start; it is added to the allowlist
+    #[arg(long)]
+    repo: Option<PathBuf>,
+    /// Comma-separated allowlist for this run, overriding `repos` in the config
+    #[arg(long)]
+    repos: Option<String>,
+}
+
 fn main() -> ExitCode {
-    let port = match parse_port(std::env::args().skip(1)) {
-        Ok(port) => port,
-        Err(message) => {
-            eprintln!("commitsmith-server: {message}");
+    let cli = Cli::parse();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut raw: Vec<String> = match &cli.repos {
+        Some(list) => list
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect(),
+        None => Config::load(&cwd).0.repos,
+    };
+    if let Some(repo) = &cli.repo {
+        raw.push(repo.display().to_string());
+    }
+    let mut manager = SessionManager::new(AllowList::new(&raw));
+    if let Some(repo) = &cli.repo {
+        if let Err(failure) = manager.open(repo) {
+            eprintln!(
+                "commitsmith-server: {}: {}",
+                repo.display(),
+                failure.message()
+            );
             return ExitCode::from(2);
         }
-    };
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    }
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -39,7 +80,7 @@ fn main() -> ExitCode {
             "commitsmith-server {} listening on http://{address}",
             env!("CARGO_PKG_VERSION")
         );
-        match axum::serve(listener, router()).await {
+        match axum::serve(listener, router(shared(manager))).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("commitsmith-server: {error}");
@@ -49,47 +90,34 @@ fn main() -> ExitCode {
     })
 }
 
-/// Reads `--port <n>`; anything else is an error so a typo never starts a
-/// server on the wrong address.
-fn parse_port<I: IntoIterator<Item = String>>(args: I) -> Result<u16, String> {
-    let mut args = args.into_iter();
-    let mut port = DEFAULT_PORT;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--port" => {
-                let Some(value) = args.next() else {
-                    return Err("--port needs a value".to_string());
-                };
-                port = value
-                    .parse()
-                    .map_err(|_| format!("`{value}` is not a port"))?;
-            }
-            "--help" | "-h" => {
-                println!(
-                    "commitsmith-server {}\n\nUsage: commitsmith-server [--port <n>]\n\nServes the action protocol on http://127.0.0.1:<n> (default {DEFAULT_PORT}).",
-                    env!("CARGO_PKG_VERSION")
-                );
-                std::process::exit(0);
-            }
-            other => return Err(format!("unknown argument `{other}`")),
-        }
-    }
-    Ok(port)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_PORT, parse_port};
+    use std::path::PathBuf;
+
+    use clap::Parser;
+
+    use super::{Cli, DEFAULT_PORT};
 
     #[test]
-    fn the_port_defaults_to_eight_seven_eight_seven_and_can_be_set() {
-        assert_eq!(parse_port(Vec::<String>::new()).unwrap(), DEFAULT_PORT);
-        assert_eq!(
-            parse_port(["--port".to_string(), "9000".to_string()]).unwrap(),
-            9000
-        );
-        assert!(parse_port(["--port".to_string()]).is_err());
-        assert!(parse_port(["--port".to_string(), "http".to_string()]).is_err());
-        assert!(parse_port(["--host".to_string(), "0.0.0.0".to_string()]).is_err());
+    fn the_flags_parse_and_the_port_defaults_to_eight_seven_eight_seven() {
+        let cli = Cli::try_parse_from(["commitsmith-server"]).unwrap();
+        assert_eq!(cli.port, DEFAULT_PORT);
+        assert!(cli.repo.is_none());
+        assert!(cli.repos.is_none());
+        let cli = Cli::try_parse_from([
+            "commitsmith-server",
+            "--port",
+            "9000",
+            "--repos",
+            "a,b",
+            "--repo",
+            "c",
+        ])
+        .unwrap();
+        assert_eq!(cli.port, 9000);
+        assert_eq!(cli.repos.as_deref(), Some("a,b"));
+        assert_eq!(cli.repo, Some(PathBuf::from("c")));
+        assert!(Cli::try_parse_from(["commitsmith-server", "--port", "http"]).is_err());
+        assert!(Cli::try_parse_from(["commitsmith-server", "--host", "0.0.0.0"]).is_err());
     }
 }

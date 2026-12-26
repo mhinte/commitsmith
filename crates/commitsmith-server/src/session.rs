@@ -23,6 +23,7 @@ use crate::api::{
     Action, BasisDto, ConfigDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto,
     Snapshot, TypeDto,
 };
+use crate::repos::AllowList;
 
 /// Why an action was refused or failed: a message and the HTTP status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,6 +514,56 @@ impl Session {
             self.message = Some(plan.headline());
         }
         self.view.plan = Some(plan);
+    }
+}
+
+/// One session per process: opening another repository closes the old one.
+#[derive(Debug, Default)]
+pub struct SessionManager {
+    allow: AllowList,
+    open: Option<Session>,
+}
+
+impl SessionManager {
+    pub fn new(allow: AllowList) -> Self {
+        Self { allow, open: None }
+    }
+
+    pub fn allow(&self) -> &AllowList {
+        &self.allow
+    }
+
+    pub fn session(&self) -> Option<&Session> {
+        self.open.as_ref()
+    }
+
+    pub fn session_mut(&mut self) -> Option<&mut Session> {
+        self.open.as_mut()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn open_root(&self) -> Option<&Path> {
+        self.open.as_ref().map(Session::root)
+    }
+
+    /// Opens a repository from the allowlist. Anything else is refused before
+    /// a single git command runs; a repository that cannot be opened leaves the
+    /// previous session untouched.
+    pub fn open(&mut self, path: &Path) -> Result<(), Failure> {
+        if !self.allow.allows(path) {
+            return Err(Failure::bad_request("not a configured repository"));
+        }
+        let session = Session::open(path)?;
+        self.open = Some(session);
+        Ok(())
+    }
+
+    /// Closes the session; true when one was open.
+    pub fn close(&mut self) -> bool {
+        self.open.take().is_some()
     }
 }
 
