@@ -672,19 +672,17 @@ fn the_new_branch_box_shows_the_typed_name() {
     let terminal = render(&mut app, 100, 30);
     let frame = text(&terminal);
     assert!(frame.contains("new branch"), "{frame}");
+    assert!(frame.contains("feat/x"), "{frame}");
     assert!(
-        frame.contains("feat/x"),
-        "the name line carries the type: {frame}"
-    );
-    assert!(
-        frame.contains("[ feat ]"),
-        "the type is on its own line: {frame}"
+        !frame.contains("feat/feat/x"),
+        "a typed slash name gets no second prefix:\n{frame}"
     );
     let position = terminal.backend().cursor_position();
-    // Box is 60 wide, so its left edge is at 20; ` name  feat/` is 12 columns.
+    // Box is 60 wide, so its left edge is at 20; ` name  ` is 7 columns and
+    // `feat/x` is 6 characters — the slash name is used as typed.
     assert_eq!(
         position.x,
-        20 + 1 + 12 + 6,
+        20 + 1 + 7 + 6,
         "the cursor sits after the typed name"
     );
     assert!(terminal.backend().cursor_visible());
@@ -959,4 +957,67 @@ fn a_short_terminal_keeps_the_log_and_drops_the_side_panes() {
     assert!(!frame.contains(TOO_SMALL), "{frame}");
     assert_eq!(app.viewport().details, 0);
     assert_eq!(app.viewport().release, 0);
+}
+
+#[test]
+fn the_footer_keeps_the_version_when_the_branch_name_is_long() {
+    let mut app = App::new(
+        Config::conventional(),
+        Some(RepoInfo {
+            root: PathBuf::from("/tmp/example"),
+            branch: "feature/ABC-12".to_string(),
+        }),
+        false,
+    );
+    let footer = footer_row(&render(&mut app, 60, 20));
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    assert!(footer.contains(&version), "footer was {footer:?}");
+}
+
+#[test]
+fn a_partially_staged_file_is_amber() {
+    let mut app = app();
+    app.set_files(vec![
+        ChangedFile::new(
+            "both.txt",
+            Some(FileState::Modified),
+            Some(FileState::Modified),
+        ),
+        ChangedFile::new("plain.txt", None, Some(FileState::Modified)),
+    ]);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Tab);
+    press(&mut app, Code::Down);
+    let terminal = render(&mut app, 100, 30);
+    let buffer = terminal.backend().buffer();
+    let (x, y) = find(&terminal, "both.txt").expect("the row is drawn");
+    assert_eq!(
+        buffer[(x, y)].fg,
+        super::theme::warn().fg.unwrap(),
+        "staged and still changed is amber"
+    );
+}
+
+#[test]
+fn the_new_branch_box_shows_a_slash_name_without_a_double_prefix() {
+    let mut app = branches_app();
+    press(&mut app, Code::Char('n'));
+    for c in "release/v1.2.0".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    let terminal = render(&mut app, 100, 30);
+    let frame = text(&terminal);
+    assert!(frame.contains("release/v1.2.0"), "{frame}");
+    assert!(
+        !frame.contains("feat/release"),
+        "the type prefix is not shown when it is not used:\n{frame}"
+    );
+    assert!(
+        frame.contains("is used as typed"),
+        "the popup says the slash name stands for itself: {frame}"
+    );
+    let position = terminal.backend().cursor_position();
+    // Box left edge 20, ` name  ` is 7 columns, 14 typed characters.
+    assert_eq!(position.x, 20 + 1 + 7 + 14);
 }

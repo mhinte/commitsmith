@@ -333,3 +333,42 @@ fn alias_refuses_a_name_that_is_not_a_config_key() {
     assert!(stderr(&bad).contains("not an alias name"), "{bad:?}");
     assert!(!dir.join("gitconfig").exists(), "nothing was written");
 }
+
+#[test]
+fn the_alias_runs_from_a_path_with_shell_metacharacters() {
+    let dir = Scratch::new("alias-shell");
+    let bin_dir = dir.join("a&b");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let exe_name = if cfg!(windows) {
+        "commitsmith.exe"
+    } else {
+        "commitsmith"
+    };
+    let copy = bin_dir.join(exe_name);
+    std::fs::copy(env!("CARGO_BIN_EXE_commitsmith"), &copy).unwrap();
+    let config = dir.join("gitconfig");
+    let set = Command::new(&copy)
+        .arg("alias")
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(set.status.success(), "{set:?}");
+    assert!(stdout(&set).contains("git smith -> "), "{set:?}");
+    let ran = Command::new("git")
+        .args(["smith", "--version"])
+        .current_dir(&*dir)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        ran.status.success(),
+        "git smith did not run: {}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&ran.stdout).contains("commitsmith"),
+        "{ran:?}"
+    );
+}

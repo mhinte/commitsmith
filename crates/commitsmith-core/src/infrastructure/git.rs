@@ -308,16 +308,15 @@ pub fn remove_alias_in(name: &str, global_config: Option<&Path>) -> Result<(), G
 
 /// Quote a binary path for git's `!` aliases.
 ///
-/// Windows paths become `!"C:/Program Files/commitsmith.exe"`: forward slashes
-/// because the shell strips backslashes, quotes because the path may contain
-/// spaces.
+/// Single quotes keep every shell character the alias could meet away from the
+/// shell — spaces, `&`, `;`, `$`, backticks — on Linux and in the sh that Git
+/// for Windows runs `!` aliases with. A quote inside the path is written the
+/// shell way (`'\''`), and backslashes become forward slashes because a
+/// Windows path in double quotes would still let the shell read `\U` as an
+/// escape.
 fn shell_command(binary: &str) -> String {
     let path = binary.replace('\\', "/");
-    if path.contains(' ') || path.contains('"') {
-        format!("!\"{}\"", path.replace('"', "\\\""))
-    } else {
-        format!("!{path}")
-    }
+    format!("!'{}'", path.replace('\'', "'\\''"))
 }
 
 /// The repository containing `cwd`, or `None` when there is none.
@@ -762,23 +761,26 @@ mod tests {
         let stored = std::fs::read_to_string(&config).unwrap();
         assert!(stored.contains("[alias]"), "{stored}");
         assert!(
-            stored.contains(r#"smith = !C:/Users/marc/commitsmith.exe"#)
-                || stored.contains("smith = !\"C:/Users/marc/commitsmith.exe\""),
+            stored.contains("smith = !'C:/Users/marc/commitsmith.exe'"),
             "{stored}"
         );
-        // A path with a space keeps its quotes (git escapes them when it writes
-        // the value back).
+        // A path with a space stays one word for the shell.
         set_alias_in("smith", r"C:\Program Files\commitsmith.exe", Some(&config)).unwrap();
         let stored = std::fs::read_to_string(&config).unwrap();
         assert!(
-            stored.contains(r#"!\"C:/Program Files/commitsmith.exe\""#),
+            stored.contains("!'C:/Program Files/commitsmith.exe'")
+                || stored.contains("!\\'C:/Program Files/commitsmith.exe\\'"),
             "{stored}"
         );
+        // Shell metacharacters in the path are quoted, never interpreted.
+        set_alias_in("smith", r"C:\bin\a&b\commitsmith.exe", Some(&config)).unwrap();
+        let stored = std::fs::read_to_string(&config).unwrap();
+        assert!(stored.contains("!'C:/bin/a&b/commitsmith.exe'"), "{stored}");
         // Removing takes the key out again and is fine to repeat.
         remove_alias_in("smith", Some(&config)).unwrap();
         remove_alias_in("smith", Some(&config)).unwrap();
         let gone = std::fs::read_to_string(&config).unwrap_or_default();
-        assert!(!gone.contains("smith"), "{gone}");
+        assert!(!gone.contains("smith = !"), "{gone}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

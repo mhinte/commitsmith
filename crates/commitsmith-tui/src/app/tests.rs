@@ -1723,3 +1723,125 @@ fn e_refuses_an_empty_plan() {
         app.release_lines()
     );
 }
+
+fn hide_files(app: &mut App, hidden: bool) {
+    let mut viewport = app.viewport();
+    viewport.files_hidden = hidden;
+    *app.viewport_mut() = viewport;
+}
+
+#[test]
+fn tab_skips_panes_a_small_frame_hid() {
+    let mut app = app_in_branches(
+        vec![local("main", true)],
+        vec![dirty("a.txt", None, Some(FileState::Modified))],
+    );
+    hide_files(&mut app, true);
+    press(&mut app, Code::Tab);
+    assert_eq!(
+        app.focus(),
+        Focus::Branches,
+        "the files pane is hidden, so the wrap stays here"
+    );
+    hide_files(&mut app, false);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Files);
+    hide_files(&mut app, true);
+    press(&mut app, Code::Down);
+    assert_eq!(
+        app.focus(),
+        Focus::Branches,
+        "a hidden pane does not keep the keyboard"
+    );
+}
+
+#[test]
+fn tab_skips_the_checks_when_the_lower_pane_is_hidden() {
+    let mut app = app();
+    let mut viewport = app.viewport();
+    viewport.compose_lower_hidden = true;
+    *app.viewport_mut() = viewport;
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Tab);
+    assert_eq!(
+        app.focus(),
+        Focus::Field(Field::Type),
+        "the checks are not drawn"
+    );
+    press(&mut app, Code::BackTab);
+    assert_eq!(app.focus(), Focus::Reuse);
+}
+
+#[test]
+fn history_without_room_keeps_the_focus_in_the_log() {
+    let mut app = app();
+    app.set_history(vec![past(Some("feat"), None, "one")]);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Log);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Details);
+    let mut viewport = app.viewport();
+    viewport.history_split_hidden = true;
+    *app.viewport_mut() = viewport;
+    press(&mut app, Code::Down);
+    assert_eq!(
+        app.focus(),
+        Focus::Log,
+        "the details pane vanished, so the focus falls back to the log"
+    );
+}
+
+#[test]
+fn a_typed_name_with_a_slash_is_taken_as_it_is() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    for c in "release/v1.2.0".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    assert!(app.new_branch().unwrap().is_explicit());
+    assert_eq!(
+        app.new_branch().unwrap().name().as_deref(),
+        Some("release/v1.2.0")
+    );
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::CreateBranch("release/v1.2.0".to_string())]
+    );
+    assert!(app.new_branch().is_none());
+}
+
+#[test]
+fn a_slash_name_git_would_refuse_keeps_the_popup_open() {
+    for bad in ["foo/", "a//b", "a/..b"] {
+        let mut app = app_in_branches(vec![local("main", true)], vec![]);
+        press(&mut app, Code::Char('n'));
+        for c in bad.chars() {
+            press(&mut app, Code::Char(c));
+        }
+        press(&mut app, Code::Enter);
+        assert!(drain(&mut app).is_empty(), "{bad} was queued");
+        assert!(app.new_branch().is_some(), "{bad} closed the popup");
+        assert_eq!(
+            app.message(),
+            Some(format!("`{bad}` is not a valid branch name").as_str()),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_new_branch_type_comes_from_the_current_branch() {
+    let mut app = app_in_branch("fix/ABC-1");
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Branches);
+    press(&mut app, Code::Char('n'));
+    assert_eq!(
+        app.new_branch().unwrap().prefix(),
+        "fix",
+        "the branch being fixed suggests the type"
+    );
+}

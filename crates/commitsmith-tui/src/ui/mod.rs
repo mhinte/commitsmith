@@ -113,6 +113,8 @@ fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
         viewport.branches = area.height.saturating_sub(2) as usize;
         viewport.files = 0;
         viewport.diff = 0;
+        viewport.files_hidden = true;
+        viewport.diff_hidden = true;
         let rows = app.branch_rows();
         let selected = app.branches().selected;
         let offset = window::follow(app.branches().offset, selected, app.viewport().branches);
@@ -145,6 +147,8 @@ fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
         viewport.branches = left.height.saturating_sub(2) as usize;
         viewport.files = files_area.height.saturating_sub(2) as usize;
         viewport.diff = diff_area.map_or(0, |area| area.height.saturating_sub(2) as usize);
+        viewport.files_hidden = false;
+        viewport.diff_hidden = !split_diff;
     }
     let rows = app.branch_rows();
     let selected = app.branches().selected;
@@ -303,6 +307,7 @@ fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
         viewport.log = area.height.saturating_sub(2) as usize;
         viewport.details = 0;
         viewport.release = 0;
+        viewport.history_split_hidden = true;
         draw_log(frame, app, area);
         return;
     }
@@ -315,6 +320,7 @@ fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
         viewport.log = left.height.saturating_sub(2) as usize;
         viewport.details = top.height.saturating_sub(2) as usize;
         viewport.release = bottom.height.saturating_sub(2) as usize;
+        viewport.history_split_hidden = false;
     }
     draw_log(frame, app, left);
     draw_details(frame, app, top);
@@ -456,18 +462,31 @@ fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
         .title(" new branch ")
         .title_style(theme::focused_label());
     let kind = &BranchKind::ALL[field.kind % BranchKind::ALL.len()];
-    let type_line = Line::from(vec![
-        Span::styled(" type  ", theme::hint()),
-        Span::styled(format!("[ {} ]", kind.as_str()), theme::accent()),
-        Span::styled(
-            format!("  {} · Tab type", kind.description()),
-            theme::muted(),
-        ),
-    ]);
+    let explicit = field.is_explicit();
+    let type_line = if explicit {
+        Line::from(vec![
+            Span::styled(" type  ", theme::hint()),
+            Span::styled(format!("[ {} ]", kind.as_str()), theme::muted()),
+            Span::styled("  a name with `/` is used as typed", theme::muted()),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(" type  ", theme::hint()),
+            Span::styled(format!("[ {} ]", kind.as_str()), theme::accent()),
+            Span::styled(
+                format!("  {} · Tab type", kind.description()),
+                theme::muted(),
+            ),
+        ])
+    };
     // The visible window follows the cursor so the cursor stays inside the box
     // when the name gets longer than the box is wide.
     let inner = width.saturating_sub(2) as usize;
-    let lead = format!(" name  {}/", kind.as_str());
+    let lead = if explicit {
+        " name  ".to_string()
+    } else {
+        format!(" name  {}/", kind.as_str())
+    };
     let lead_cols = lead.chars().count();
     let room = inner.saturating_sub(lead_cols).max(1);
     let cursor_at = field.cursor.min(field.text.chars().count());
@@ -593,8 +612,9 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
 
 /// The composer: the form on top, the preview and the checks underneath. On a
 /// short terminal the form takes all the rows.
-fn draw_compose(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
+fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) -> Option<(u16, u16)> {
     if area.height < COMPOSE_LOWER_FROM_HEIGHT {
+        app.viewport_mut().compose_lower_hidden = true;
         let (form_height, cap) = form::fit(app, area, area.height.max(1));
         let form_area = Rect {
             height: form_height.min(area.height),
@@ -602,6 +622,7 @@ fn draw_compose(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> 
         };
         return form::draw_form(frame, app, form_area, cap);
     }
+    app.viewport_mut().compose_lower_hidden = false;
     let budget = area.height.saturating_sub(form::LOWER_MIN_ROWS).max(1);
     let (form_height, cap) = form::fit(app, area, budget);
     let [top, lower] =
@@ -688,9 +709,11 @@ fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
 /// the reason git gave stays readable instead of being clipped by the hints.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let version = env!("CARGO_PKG_VERSION");
+    // Version first: the hints on the right can cut the branch name, but never
+    // the version.
     let repository = match app.repo() {
-        Some(repo) => Span::styled(format!(" {} · v{version}", repo.branch), theme::accent()),
-        None => Span::styled(format!(" no git repository · v{version}"), theme::warn()),
+        Some(repo) => Span::styled(format!(" v{version} · {}", repo.branch), theme::accent()),
+        None => Span::styled(format!(" v{version} · no git repository"), theme::warn()),
     };
     let marker: Style = theme::muted();
     let mut spans = vec![Span::styled("⎇", marker), repository];

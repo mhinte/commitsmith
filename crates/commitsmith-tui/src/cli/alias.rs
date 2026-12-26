@@ -1,8 +1,8 @@
 //! `commitsmith alias [NAME]`: makes `git smith` start this binary.
 //!
-//! `commitsmith alias [NAME]`: makes `git smith` start this binary. A git alias
-//! name has to be a plain config key: lower-case letters, digits and dashes,
-//! anything else would be a key git cannot read back.
+//! The alias name has to be a git config key: a lower-case letter first, then
+//! lower-case letters, digits and dashes. Anything else is refused before git
+//! sees it.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -50,16 +50,15 @@ fn remove_alias(name: &str) -> ExitCode {
 }
 
 fn check_name(name: &str) -> Result<(), String> {
-    let valid = !name.is_empty()
+    let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && name.starts_with(|c: char| c.is_ascii_alphanumeric());
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if valid {
         Ok(())
     } else {
         Err(format!(
-            "`{name}` is not an alias name: lower-case letters, digits and dashes only"
+            "`{name}` is not an alias name: a lower-case letter first, then lower-case letters, digits and dashes"
         ))
     }
 }
@@ -78,5 +77,6 @@ mod tests {
         assert!(check_name("a b").is_err());
         assert!(check_name("a.b").is_err());
         assert!(check_name("-x").is_err());
+        assert!(check_name("2foo").is_err(), "a digit cannot lead a key");
     }
 }

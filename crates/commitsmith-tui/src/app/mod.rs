@@ -85,6 +85,27 @@ impl NewBranch {
     pub fn prefix(&self) -> &'static str {
         branch::BranchKind::ALL[self.kind % branch::BranchKind::ALL.len()].as_str()
     }
+
+    /// True when the typed text carries a slash: it is then the whole name and
+    /// the type prefix is not applied (and not shown).
+    pub fn is_explicit(&self) -> bool {
+        self.text.trim().contains('/')
+    }
+
+    /// The branch name `Enter` would create, or `None` when the input cannot
+    /// make a valid name. Empty input is `None` as well.
+    pub fn name(&self) -> Option<String> {
+        let raw = self.text.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if raw.contains('/') {
+            return branch::valid_new_name(raw).then(|| raw.to_string());
+        }
+        BranchSlug::from_text(raw)
+            .ok()
+            .map(|slug| format!("{}/{}", self.prefix(), slug.as_str()))
+    }
 }
 
 /// What the composer hands back to the CLI when it closes.
@@ -673,6 +694,7 @@ impl App {
             self.handle_new_branch_key(key);
             return;
         }
+        self.focus_visible();
         if matches!(key.code, input::Code::Tab | input::Code::BackTab) {
             self.step_focus(key.code == input::Code::Tab);
             return;
@@ -988,30 +1010,19 @@ impl App {
             input::Code::BackTab => {
                 field.kind = (field.kind + kinds - 1) % kinds;
             }
-            input::Code::Enter => {
-                let raw = field.text.trim();
-                let name = if raw.contains('/') {
-                    Some(raw.to_string())
-                } else {
-                    match BranchSlug::from_text(raw) {
-                        Ok(slug) => Some(format!(
-                            "{}/{}",
-                            branch::BranchKind::ALL[field.kind].as_str(),
-                            slug.as_str()
-                        )),
-                        Err(_) => None,
-                    }
-                };
-                match name {
-                    Some(name) => {
-                        self.effects.push_back(Effect::CreateBranch(name));
-                        return;
-                    }
-                    None => {
-                        self.message = Some("write a description for the branch name".to_string());
-                    }
+            input::Code::Enter => match field.name() {
+                Some(name) => {
+                    self.effects.push_back(Effect::CreateBranch(name));
+                    return;
                 }
-            }
+                None => {
+                    let raw = field.text.trim();
+                    self.message = Some(match raw.is_empty() {
+                        true => "write a description for the branch name".to_string(),
+                        false => format!("`{raw}` is not a valid branch name"),
+                    });
+                }
+            },
             input::Code::Backspace => {
                 if field.cursor > 0 && field.cursor <= field.text.chars().count() {
                     let mut chars: Vec<char> = field.text.chars().collect();
@@ -1399,18 +1410,56 @@ impl App {
     }
 
     /// The stops the focus can reach in the current section; the sidebar is
-    /// where `Tab` enters from and `Esc` returns to, not a stop of its own.
+    /// where `Tab` enters from and `Esc` returns to, not a stop of its own. Panes
+    /// the last frame hid for being too small are skipped.
     fn stops(&self) -> Vec<Focus> {
         match self.section {
-            Section::Commit => COMMIT_STOPS.to_vec(),
+            Section::Commit => COMMIT_STOPS
+                .iter()
+                .copied()
+                .filter(|stop| !(self.viewport.compose_lower_hidden && *stop == Focus::Checks))
+                .collect(),
             Section::Branches => {
-                let mut stops = vec![Focus::Branches, Focus::Files];
-                if self.diff.is_some() {
-                    stops.push(Focus::Diff);
+                let mut stops = vec![Focus::Branches];
+                if !self.viewport.files_hidden {
+                    stops.push(Focus::Files);
+                    if self.diff.is_some() && !self.viewport.diff_hidden {
+                        stops.push(Focus::Diff);
+                    }
                 }
                 stops
             }
-            Section::History => vec![Focus::Log, Focus::Details, Focus::Release],
+            Section::History => {
+                let mut stops = vec![Focus::Log];
+                if !self.viewport.history_split_hidden {
+                    stops.push(Focus::Details);
+                    stops.push(Focus::Release);
+                }
+                stops
+            }
+        }
+    }
+
+    /// When a resize hid the pane the focus was in, the focus moves to the first
+    /// pane of the section that is still drawn.
+    fn focus_visible(&mut self) {
+        let hidden = match self.focus {
+            Focus::Checks => self.viewport.compose_lower_hidden,
+            Focus::Files => self.viewport.files_hidden,
+            Focus::Diff => {
+                self.viewport.files_hidden
+                    || self.viewport.diff_hidden
+                    || self.diff.is_none()
+                    || self.diff.as_ref().is_some_and(|diff| diff.lines.is_empty())
+            }
+            Focus::Details | Focus::Release => self.viewport.history_split_hidden,
+            _ => false,
+        };
+        if hidden {
+            self.focus = self.stops().first().copied().unwrap_or(Focus::Sidebar);
+            if let Focus::Field(field) = self.focus {
+                self.form.focus(field);
+            }
         }
     }
 

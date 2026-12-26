@@ -129,6 +129,32 @@ PATH-Eingriff, ohne Adminrechte), `--remove` nimmt ihn wieder weg.
   `Enter` bildet `<typ>/<slug>` über `BranchSlug::from_text`; ein getippter
   Name mit `/` wird unverändert genommen; leere Beschreibung → Meldung im Footer.
 
+## Nach dem Review (26.12.)
+
+Review: **request_changes**, kein Critical, 3 Important + 4 Nits — alle umgesetzt:
+
+- **Alias-Quoting:** `shell_command` setzt jetzt immer einfache Anführungszeichen
+  (`!'<pfad>'`, ein `'` im Pfad als `'\''`); Test prüft `a&b` im Pfad, und ein
+  Binärtest kopiert das Binary nach `a&b/` und ruft wirklich `git smith --version`
+  auf. Ein `&` ungequotet war vorher Exit 127.
+- **Versteckte Panes im Fokus:** `Viewport` hat `compose_lower_hidden`,
+  `files_hidden`, `history_split_hidden`, `diff_hidden` (Default false, damit
+  Tests ohne Draw alle Stops sehen); `stops()` überspringt sie, `focus_visible()`
+  holt den Fokus aus einem ausgeblendeten Pane in die erste sichtbare Station
+  der Sektion; die UI setzt die Flags beim Zeichnen.
+- **Slash-Namen:** `domain::branch::valid_new_name` prüft getippte Slash-Namen
+  (leere Segmente, `//`, `..`, `.lock`, führender Punkt, `@{`, Leerzeichen,
+  `~^:?*[\`) bevor etwas gequeued wird; `NewBranch::{is_explicit, name}` sind
+  die eine Wahrheit, das Popup zeigt ohne Typ-Präfix („a name with `/` is used
+  as typed") und ungültige Eingabe hält das Popup mit `\`foo/\` is not a valid
+  branch name` offen.
+- **Nits:** Alias-Namen müssen mit einem Kleinbuchstaben beginnen (`2foo` wird
+  abgelehnt); die Version steht vorn in der Fußzeile (`⎇ v0.1.0 · branch`),
+  damit die Hints sie nie wegschneiden (Test bei 60×20 mit langem Branch);
+  Tests für teilweise gestagte Dateien (gelb), Slash-Namen, Typ vom Branch;
+  doppelter Doc-Satz in `cli/alias.rs` entfernt.
+- `r` für Unstage ist ganz raus (Marc); `Space` ist der einzige Toggle.
+
 ## Review Focus
 
 1. Tab-Grammatik: Sidebar nur per `Esc`, nie per `Tab`; von Sidebar hinein in die
