@@ -79,24 +79,53 @@ PATH-Eingriff, ohne Adminrechte), `--remove` nimmt ihn wieder weg.
 
 ## Tasks
 
-- [ ] **Task 1 — Git-Alias.** `infrastructure::git::{set_alias, remove_alias, shell_command}`
+- [x] **Task 1 — Git-Alias.** `infrastructure::git::{set_alias, remove_alias, shell_command}`
   (Test über `GIT_CONFIG_GLOBAL`), `cli::alias` + `Command::Alias { name, remove }`
   in `main.rs`, Binärtests (Anlegen/Entfernen/Default-Name/unbekanntes Repo),
   README-Abschnitt.
-- [ ] **Task 2 — Composer-Fokus und -Felder.** reuse-Meldung bei leerer Historie;
+- [x] **Task 2 — Composer-Fokus und -Felder.** reuse-Meldung bei leerer Historie;
   `↑`/`↓` auf `reuse`/`checks`; `↑` am ersten Feld inert; Hints ohne Extra-Einrückung;
   `type`-Rückfall auf das erste Profil-Item (seed_type, reuse); Footer wahlweise
   Co-Autor oder Ticket (`prefill::footer_lines` + App).
-- [ ] **Task 3 — Sektionen und Dateien.** `Tab` bleibt in der Sektion; Diff lädt
+- [x] **Task 3 — Sektionen und Dateien.** `Tab` bleibt in der Sektion; Diff lädt
   bei Auswahlwechsel neu, ohne Fokus zu klauen; `Space` toggelt stage/unstage;
   Zeilenfarbe nach Stage-Zustand; Scrollbar in allen scrollbaren Panes.
-- [ ] **Task 4 — Kleine Terminals und Version.** Layout-Degradation (Sidebar
+- [x] **Task 4 — Kleine Terminals und Version.** Layout-Degradation (Sidebar
   unter 56 Spalten aus, untere Panes unter 20 Zeilen aus, Minimum 36×10), Version
   im Footer (`env!("CARGO_PKG_VERSION")`), UI-Tests.
-- [ ] **Task 5 — Neuer Branch.** Typ-Auswahl im Popup, Slug über
+- [x] **Task 5 — Neuer Branch.** Typ-Auswahl im Popup, Slug über
   `BranchSlug::from_text`, `NewBranch` um `kind` erweitert, Tests (Typ wechseln,
   Name gebildet, Cursor).
 - [ ] **Task 6 — Reviewer-Runde** (read-only Subagent), Fixes, Gate, PR.
+
+## Umsetzung (26.12.)
+
+- Task 1 in `bcd606c`, Task 2–5 in `41c840f`. Alias: `git::set_alias_in` /
+  `remove_alias_in` (Test über `GIT_CONFIG_GLOBAL`, `--unset` mit Exit 5 =
+  "war nicht gesetzt"), `cli::alias` prüft den Namen (`^[a-z0-9][a-z0-9-]*$`).
+- reuse: Meldung je nach Fall (`no git repository to reuse commits from` /
+  `no earlier commits to reuse`); `↑`/`↓` auf `reuse`/`checks` gehen durch die
+  Stops; `↑` am ersten Feld ist inert; `Tab` bleibt in der Sektion (Sidebar nur
+  `Esc`, von Sidebar `Tab` zur ersten, `Shift+Tab` zur letzten Station).
+- `type` fällt in `seed_type` auf das erste Profil-Item zurück, auch nach `reuse`
+  (ein `reuse` eines Commits mit fremdem Typ → erstes Item); übrige Reuse-Felder
+  unverändert.
+- Footer: `prefill::footer_lines` gibt **entweder** `Co-authored-by: <Name>`
+  (wenn `co_author` an und Name da) **oder** die Ticketreferenz zurück; `co_author
+  = false` ist damit der Schalter für die Ticketreferenz.
+- Version: Footer links `⎇ <branch> · v<version>` bzw. `no git repository · v…`.
+- Kleine Terminals: `< 56` Spalten Sidebar aus; `Compose < 20` Zeilen nur Formular;
+  `History < 40` breit oder `< 12` hoch nur Log; `Branches < 44` breit nur
+  Branch-Liste, Diff-Split nur ab 12 Zeilen; Minimum `36x10`, Meldung wrappt.
+- Dateien: `Space` toggelt (unstaged → `Stage`, sonst `Unstage`), `r` bleibt
+  unstage; gestagte Zeilen grün, teilweise gestagte gelb; offener Diff lädt bei
+  Auswahlwechsel nach, `set_diff` lässt den Fokus in der Liste.
+- Scrollbar (`Scrollbar`, VerticalRight, `█`/`│`) an jeder Liste, Details,
+  Release, Diff und im Overlay, nur wenn `total > visible`.
+- Neuer Branch: `NewBranch { kind, text, cursor }` mit `BranchKind::ALL`
+  (`feat/ fix/ hotfix/ release/ chore/ docs/`), `Tab`/`Shift+Tab` wechselt,
+  `Enter` bildet `<typ>/<slug>` über `BranchSlug::from_text`; ein getippter
+  Name mit `/` wird unverändert genommen; leere Beschreibung → Meldung im Footer.
 
 ## Review Focus
 
