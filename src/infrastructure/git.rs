@@ -95,24 +95,77 @@ pub fn unstage(root: &Path, paths: &[String]) -> Result<(), GitError> {
 
 /// The last `limit` commits of `HEAD`, newest first; empty without a `HEAD`.
 pub fn recent_commits(root: &Path, limit: usize) -> Vec<PastCommit> {
+    log(root, &[], limit)
+}
+
+/// One `git log` call; `range` holds the revision arguments (empty = `HEAD`).
+fn log(root: &Path, range: &[&str], limit: usize) -> Vec<PastCommit> {
     if limit == 0 {
         return Vec::new();
     }
     let count = limit.to_string();
-    let text = process::git(
-        root,
-        &[
-            "log",
-            "--no-color",
-            "--no-show-signature",
-            "--date=short",
-            "-n",
-            count.as_str(),
-            "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%P%x1f%b%x1e",
-        ],
-    )
-    .unwrap_or_default();
+    let mut args: Vec<&str> = vec![
+        "log",
+        "--no-color",
+        "--no-show-signature",
+        "--date=short",
+        "-n",
+        count.as_str(),
+        "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%P%x1f%b%x1e",
+    ];
+    args.extend_from_slice(range);
+    let text = process::git(root, &args).unwrap_or_default();
     parse_log(&text)
+}
+
+/// Every tag, sorted by name — the semver order is `ReleasePlan::latest_tag`'s
+/// job, not git's.
+pub fn tags(root: &Path) -> Vec<String> {
+    let text = process::git(root, &["tag", "--list"]).unwrap_or_default();
+    let mut tags: Vec<String> = text
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|tag| !tag.is_empty())
+        .collect();
+    tags.sort();
+    tags
+}
+
+/// Commits from `HEAD` back to (not including) `since`, when `since` names a
+/// commit; an unknown tag or none reads the whole window instead of nothing.
+pub fn commits_since(root: &Path, since: Option<&str>, limit: usize) -> Vec<PastCommit> {
+    let resolved = since.is_some_and(|tag| {
+        process::succeeds(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{tag}^{{commit}}"),
+            ],
+        )
+    });
+    match since {
+        Some(tag) if resolved => {
+            let range = format!("{tag}..HEAD");
+            log(root, &[range.as_str()], limit)
+        }
+        _ => log(root, &[], limit),
+    }
+}
+
+/// Only this branch's own work: everything after the merge base with `base`,
+/// handed to the walk as a hidden tip so a deep base still fits the window.
+pub fn commits_not_on(root: &Path, base: &str, limit: usize) -> Vec<PastCommit> {
+    let Ok(merge_base) = process::git(root, &["merge-base", base, "HEAD"]) else {
+        return Vec::new();
+    };
+    let sha = merge_base.trim();
+    if sha.is_empty() {
+        return Vec::new();
+    }
+    let hidden = format!("^{sha}");
+    log(root, &["HEAD", hidden.as_str()], limit)
 }
 
 /// Splits what `git log` printed into the commits the reuse list shows.
@@ -178,7 +231,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        branches, changes, checkout, create_branch, diff_for, open, recent_commits, stage, unstage,
+        branches, changes, checkout, commits_not_on, commits_since, create_branch, diff_for, open,
+        recent_commits, stage, tags, unstage,
     };
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::git;
@@ -303,6 +357,55 @@ mod tests {
                 .all(|c| c.short_id.len() == 7 && c.id.starts_with(&c.short_id))
         );
         assert!(recent_commits(&dir, 2).len() == 2, "the limit is honoured");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tags_lists_them_sorted() {
+        let dir = repository("tags");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["tag", "v0.2.0"]).unwrap();
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        assert_eq!(tags(&dir), ["v0.1.0", "v0.2.0"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commits_since_a_tag_stops_before_it() {
+        let dir = repository("since");
+        commit_named(&dir, "a.txt", "feat: one", "");
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        commit_named(&dir, "b.txt", "feat: two", "");
+        let commits = commits_since(&dir, Some("v0.1.0"), 10);
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].summary, "two");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commits_since_an_unknown_tag_reads_the_window() {
+        let dir = repository("since-unknown");
+        commit_named(&dir, "a.txt", "feat: one", "");
+        commit_named(&dir, "b.txt", "feat: two", "");
+        assert_eq!(commits_since(&dir, Some("v9.9.9"), 10).len(), 2);
+        assert_eq!(commits_since(&dir, None, 1).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commits_not_on_a_branch_lists_only_its_own_work() {
+        let dir = repository("not-on");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_named(&dir, "b.txt", "feat: side one", "");
+        commit_named(&dir, "c.txt", "feat: side two", "");
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_named(&dir, "d.txt", "feat: main one", "");
+        git(&dir, &["checkout", "-q", "side"]).unwrap();
+        let commits = commits_not_on(&dir, "main", 10);
+        let summaries: Vec<&str> = commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(summaries, ["side two", "side one"]);
+        assert!(commits_not_on(&dir, "nope", 10).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
