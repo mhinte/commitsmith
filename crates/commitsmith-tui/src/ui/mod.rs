@@ -520,7 +520,10 @@ fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
         },
     )];
     if field.ticket.is_empty() {
-        spans.push(Span::styled("TICKET-123, optional", theme::muted()));
+        spans.push(Span::styled(
+            format!("{prefix}-123, optional"),
+            theme::muted(),
+        ));
     }
     lines.push(popup_row("ticket", active, spans));
     if active {
@@ -689,9 +692,8 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
 
 /// The composer: the form on top, the preview and the checks underneath. On a
 /// short terminal the form takes all the rows.
-fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) -> Option<(u16, u16)> {
+fn draw_compose(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
     if area.height < COMPOSE_LOWER_FROM_HEIGHT {
-        app.viewport_mut().compose_lower_hidden = true;
         let (form_height, cap) = form::fit(app, area, area.height.max(1));
         let form_area = Rect {
             height: form_height.min(area.height),
@@ -699,7 +701,6 @@ fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) -> Option<(u16, u1
         };
         return form::draw_form(frame, app, form_area, cap);
     }
-    app.viewport_mut().compose_lower_hidden = false;
     let budget = area.height.saturating_sub(form::LOWER_MIN_ROWS).max(1);
     let (form_height, cap) = form::fit(app, area, budget);
     let [top, lower] =

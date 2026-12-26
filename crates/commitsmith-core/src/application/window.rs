@@ -26,7 +26,6 @@ pub struct Viewport {
     pub release: usize,
     pub diff: usize,
     pub overlay: usize,
-    pub compose_lower_hidden: bool,
     pub files_hidden: bool,
     pub history_split_hidden: bool,
     pub diff_hidden: bool,

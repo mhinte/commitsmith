@@ -1297,11 +1297,69 @@ fn a_bad_ticket_keeps_the_popup_open_with_the_reason() {
     press(&mut app, Code::Enter);
     assert!(drain(&mut app).is_empty(), "nothing was created");
     assert!(app.new_branch().is_some(), "the popup stays open");
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Ticket,
+        "the keyboard goes back to the ticket line"
+    );
     assert!(
         app.message()
             .is_some_and(|m| m.starts_with("`12 34` is not a ticket")),
         "message was {:?}",
         app.message()
+    );
+}
+
+#[test]
+fn enter_on_the_ticket_line_without_a_description_lands_in_the_name() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    press(&mut app, Code::Tab); // Name -> Type
+    press(&mut app, Code::Tab); // Type -> Ticket
+    for c in "1234".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert!(drain(&mut app).is_empty());
+    assert_eq!(
+        app.message(),
+        Some("write a description for the branch name")
+    );
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Name,
+        "typing the description now goes to the name line"
+    );
+    for c in "add login".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::CreateBranch(
+            "feat/TICKET-1234/add-login".to_string()
+        )]
+    );
+}
+
+#[test]
+fn enter_on_the_type_line_without_a_description_lands_in_the_name() {
+    let mut app = app_in_branches(vec![local("main", true)], vec![]);
+    press(&mut app, Code::Char('n'));
+    press(&mut app, Code::Tab); // Name -> Type
+    press(&mut app, Code::Enter);
+    assert!(drain(&mut app).is_empty());
+    assert_eq!(
+        app.new_branch().unwrap().focus_field(),
+        super::BranchField::Name
+    );
+    for c in "x".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    assert_eq!(
+        drain(&mut app),
+        vec![Effect::CreateBranch("feat/x".to_string())]
     );
 }
 
@@ -1865,23 +1923,6 @@ fn tab_skips_panes_a_small_frame_hid() {
         Focus::Branches,
         "a hidden pane does not keep the keyboard"
     );
-}
-
-#[test]
-fn tab_skips_the_checks_when_the_lower_pane_is_hidden() {
-    let mut app = app();
-    let mut viewport = app.viewport();
-    viewport.compose_lower_hidden = true;
-    *app.viewport_mut() = viewport;
-    walk_to(&mut app, Focus::Reuse);
-    press(&mut app, Code::Tab);
-    assert_eq!(
-        app.focus(),
-        Focus::Field(Field::Type),
-        "the checks are not drawn"
-    );
-    press(&mut app, Code::BackTab);
-    assert_eq!(app.focus(), Focus::Reuse);
 }
 
 #[test]

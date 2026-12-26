@@ -1092,6 +1092,31 @@ fn the_sidebar_and_footer_carry_colour() {
 }
 
 #[test]
+fn the_ticket_placeholder_uses_the_configured_prefix() {
+    let mut config = Config::conventional();
+    config.ticket_prefix = "HIMA".to_string();
+    let mut app = App::new(config, None, false);
+    app.set_branches(BranchOverview {
+        branches: vec![BranchInfo {
+            name: "main".to_string(),
+            is_head: true,
+            is_remote: false,
+            upstream: None,
+        }],
+        sync: vec![],
+    });
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Char('n'));
+    let frame = text(&render(&mut app, 100, 30));
+    assert!(
+        frame.contains("HIMA-123, optional"),
+        "the hint names the configured prefix:\n{frame}"
+    );
+    assert!(!frame.contains("TICKET-123"), "{frame}");
+}
+
+#[test]
 fn the_scrollbar_thumb_reaches_the_bottom_at_the_end() {
     let mut app = app();
     let files: Vec<ChangedFile> = (1..=25)

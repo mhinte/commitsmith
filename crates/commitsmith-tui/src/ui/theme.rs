@@ -20,7 +20,7 @@ pub const fn ok() -> Style {
 }
 
 /// The branch the repository is on: green and bold, also without the focus.
-pub fn head() -> Style {
+pub const fn head() -> Style {
     Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
 }
 

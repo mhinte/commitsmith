@@ -94,6 +94,34 @@ impl BranchField {
     }
 }
 
+/// Why a new-branch name could not be built, and the line it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameError {
+    /// The description is empty or has nothing usable in it.
+    Description,
+    /// The ticket input does not parse; the message says why.
+    Ticket(String),
+}
+
+impl NameError {
+    /// What the footer says.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Description => "write a description for the branch name".to_string(),
+            Self::Ticket(message) => message.clone(),
+        }
+    }
+
+    /// The line `Enter` puts the keyboard back on, so the next keystrokes fix
+    /// the thing the message complains about.
+    pub fn field(&self) -> BranchField {
+        match self {
+            Self::Description => BranchField::Name,
+            Self::Ticket(_) => BranchField::Ticket,
+        }
+    }
+}
+
 /// The new-branch popup: a conventional type, an optional ticket and a
 /// description. `Enter` creates `<type>[/<TICKET-n>]/<slug>` — the description
 /// always goes through the slug, so spaces become dashes.
@@ -121,14 +149,15 @@ impl NewBranch {
         self.focus
     }
 
-    /// The branch name `Enter` would create, or why it cannot.
-    pub fn name(&self, ticket_prefix: &str) -> Result<String, String> {
-        let slug = BranchSlug::from_text(self.text.trim())
-            .map_err(|_| "write a description for the branch name".to_string())?;
+    /// The branch name `Enter` would create, or why it cannot together with the
+    /// line the popup should put the keyboard back on.
+    pub fn name(&self, ticket_prefix: &str) -> Result<String, NameError> {
+        let slug = BranchSlug::from_text(self.text.trim()).map_err(|_| NameError::Description)?;
         let mut parts = vec![self.prefix().to_string()];
         let ticket = self.ticket.trim();
         if !ticket.is_empty() {
-            let id = TicketId::parse(ticket, ticket_prefix).map_err(|error| error.to_string())?;
+            let id = TicketId::parse(ticket, ticket_prefix)
+                .map_err(|error| NameError::Ticket(error.to_string()))?;
             parts.push(id.to_string());
         }
         parts.push(slug.as_str().to_string());
@@ -303,12 +332,7 @@ impl App {
             return vec![("↑↓", "select"), ("Enter", "take"), ("Esc", "close")];
         }
         if self.new_branch.is_some() {
-            return match self.new_branch.as_ref().map(NewBranch::focus_field) {
-                Some(BranchField::Name) => {
-                    vec![("Tab", "field"), ("Enter", "create"), ("Esc", "cancel")]
-                }
-                _ => vec![("Tab", "field"), ("Esc", "cancel")],
-            };
+            return vec![("Tab", "line"), ("Enter", "create"), ("Esc", "cancel")];
         }
         let finish = self.finish_hint();
         match self.focus {
@@ -751,8 +775,8 @@ impl App {
         self.should_quit
     }
 
-    /// One key press. Modifiers are not consulted except to keep chords out of
-    /// the text; the grammar is Tab, Enter, arrows, Esc, typing.
+    /// One key press. Modifiers are only consulted for `Ctrl+C`, which creates
+    /// the message; every other chord stays out of the text.
     pub fn handle_key(&mut self, key: input::Key) {
         self.message = None;
         if self.overlay.is_some() {
@@ -1086,7 +1110,10 @@ impl App {
                     self.effects.push_back(Effect::CreateBranch(name));
                     return;
                 }
-                Err(message) => self.message = Some(message),
+                Err(error) => {
+                    field.focus = error.field();
+                    self.message = Some(error.message());
+                }
             },
             input::Code::Left | input::Code::Right if field.focus == BranchField::Type => {
                 let right = key.code == input::Code::Right;
@@ -1169,8 +1196,8 @@ impl App {
         }
     }
 
-    /// Enter on the checks pane: repair what is unambiguous, refuse while an
-    /// error is left, otherwise hand the message back to the CLI.
+    /// `Ctrl+C` finishes: repair what is unambiguous, refuse while an error is
+    /// left, otherwise hand the message back to the CLI.
     fn finish(&mut self) {
         self.fixes.clear();
         self.repair_message();
