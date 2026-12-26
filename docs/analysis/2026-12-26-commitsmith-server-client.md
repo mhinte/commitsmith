@@ -226,3 +226,43 @@ Protokoll ein paar Wochen im Alltag gehalten hat.
   `window`, `overlay`, `input`, `repo`; `Field` und `Effect`) und `crates/commitsmith-tui`
   (`app` mit dem alten `App`, `ui`, `cli`, Binary `commitsmith`). Kern-Manifest ohne
   `ratatui`/`crossterm`/`clap`, per Architekturtest abgesichert.
+- **Server (Marc, 26.12.):** eigenes Crate `crates/commitsmith-server` (lib + bin),
+  Bindung `127.0.0.1:8787`, für den ersten MVP nur `localhost` (kein Token, kein TLS).
+- **Repo-Auswahl in der Weboberfläche (Marc, 26.12.):** ein Repo per Knopfdruck laden.
+
+## Repo-Auswahl (Entwurf, 26.12.)
+
+Der Server startet **ohne** festes Repo; die Weboberfläche zeigt eine Auswahl und
+öffnet eines per Klick. Damit der Server nicht beliebige Pfade öffnen kann, ist die
+Liste eine **Allowlist** aus der Config (`repos = [...]`, Pfade dürfen `~` enthalten):
+
+```toml
+repos = ["~/repos/commitsmith-v2", "~/repos/tools/commitsmith"]   # in der User-Config
+```
+
+Aktionen/Endpunkte:
+
+| Aktion | Antwort |
+|---|---|
+| `GET /api/repos` | `[{name, path, branch, open, error?}]` — jeder Eintrag der Allowlist mit `git::open` geprüft; was kein Repo ist, kommt mit `error` statt zu fehlen |
+| `POST /api/open` `{repo: "<path aus der Liste>"}` | öffnet (oder wechselt auf) die Session dieses Repos: Snapshot mit `revision`, Branches, Dateien, Config, Regeln. Ein Pfad, der nicht in der Allowlist steht, ist 400 (`not a configured repository`) — es gibt keinen Weg, einen freien Pfad zu öffnen |
+| `POST /api/close` | schließt die Session; die Liste bleibt |
+
+Verhalten:
+
+- Der Server hält **eine** Session (ein Repo) je Prozess; ein Wechsel schließt die alte
+  Session und öffnet die neue. Mehrere Tabs sehen dieselbe Session, unterschieden nur
+  über `revision`.
+- Die Weboberfläche merkt sich das zuletzt geöffnete Repo (`localStorage`) und fragt es
+  beim Start automatisch an; ist es weg, bleibt die Auswahl stehen.
+- `commitsmith-server --repo <path>` öffnet beim Start direkt ein Repo (für Dienst-Runs
+  mit einem festen Repo); `--repos <a>,<b>` überschreibt die Allowlist auf der
+  Kommandozeile. Ohne `--repo` startet der Server auf der Auswahl.
+- Ohne Einträge in `repos` ist die Liste leer; die Oberfläche sagt das (`no repositories
+  configured — add repos = [...] to your config`) statt eines leeren Dialogs.
+- Der Picker ist Teil der PWA (Scheibe 11); die Server-Endpunkte kommen schon in
+  Scheibe 9, damit sie per `curl` prüfbar sind (`curl localhost:8787/api/repos`).
+
+Später möglich, aber nicht in Scheibe 9: Repos unter `repo_roots` automatisch finden
+(Verzeichnis-Scan bis Tiefe X), zuletzt geöffnete Repos, Pfad hinzufügen per Oberfläche.
+Die Allowlist bleibt in jedem Fall die Grenze.
