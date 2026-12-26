@@ -75,6 +75,25 @@ crates/commitsmith-tui/
 
 ---
 
+## Nach dem Review (26.12.)
+
+Der Reviewer gab **„Clean"** (kein Critical/Important, 8 Nits); die Nits sind umgesetzt:
+
+- Die Dateiscans in `crates/commitsmith-core/tests/architecture.rs` laufen jetzt rekursiv,
+  über `CARGO_MANIFEST_DIR` (nicht mehr cwd-relativ) und prüfen, dass sie überhaupt etwas
+  finden. Der Manifest-Wächter überliest Kommentarzeilen (`# …`), damit `# no ratatui`
+  nicht fälschlich rot wird.
+- Neuer Wächter `crates/commitsmith-tui/tests/architecture.rs`: `src/app` nennt weder
+  `ratatui` noch `crossterm` noch `clap`.
+- `cli` und `main` importieren Kern-Teile direkt über `commitsmith_core::…`; die
+  Re-Exporte in `commitsmith-tui/src/lib.rs` bleiben für `crate::…`-Pfade in `ui`/`app`.
+- `commitsmith-core = { version = "0.1.0", path = "../commitsmith-core" }`.
+- Die 415-Test-Summe: durch den Umzug heißen 87 Tests `application::tests::*` →
+  `app::tests::*` (Inhalte unverändert), dazu die drei Architekturtests neu → 418.
+- `pub` an `Form`-Methoden/Feldern und `Field::index` bleibt: der Server-Composer
+  (Scheibe 7) braucht genau diese Bearbeitungsprimitive; ein schmaleres Fenster kommt,
+  wenn der Server seinen Bedarf gezeigt hat.
+
 ## Out of scope
 
 - Der Server (`crates/commitsmith-server`) und die PWA (`web/`): Scheiben 7+.

@@ -6,12 +6,12 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
+use commitsmith_core::application::Effect;
+use commitsmith_core::application::history::Basis;
+use commitsmith_core::domain::release::{self, ReleasePlan};
+use commitsmith_core::infrastructure::clock;
+use commitsmith_core::infrastructure::process;
 use commitsmith_tui::app::{App, Outcome};
-use commitsmith_tui::application::Effect;
-use commitsmith_tui::application::history::Basis;
-use commitsmith_tui::domain::release::{self, ReleasePlan};
-use commitsmith_tui::infrastructure::clock;
-use commitsmith_tui::infrastructure::process;
 
 /// Runs one effect the app asked for and feeds the fresh state back.
 ///
@@ -21,7 +21,7 @@ use commitsmith_tui::infrastructure::process;
 /// diff open.
 pub fn perform(app: &mut App, effect: Effect, root: &Path) {
     if let Effect::LoadDiff { path, staged } = &effect {
-        let text = commitsmith_tui::infrastructure::git::diff_for(root, path, *staged);
+        let text = commitsmith_core::infrastructure::git::diff_for(root, path, *staged);
         app.set_diff(path, *staged, &text);
         return;
     }
@@ -49,15 +49,15 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
             app.set_plan(plan, resolved, note);
             return;
         }
-        Effect::Checkout(name) => commitsmith_tui::infrastructure::git::checkout(root, &name)
+        Effect::Checkout(name) => commitsmith_core::infrastructure::git::checkout(root, &name)
             .map_err(|error| error.reason()),
         Effect::CreateBranch(name) => {
-            commitsmith_tui::infrastructure::git::create_branch(root, &name)
+            commitsmith_core::infrastructure::git::create_branch(root, &name)
                 .map_err(|error| error.reason())
         }
-        Effect::Stage(paths) => commitsmith_tui::infrastructure::git::stage(root, &paths)
+        Effect::Stage(paths) => commitsmith_core::infrastructure::git::stage(root, &paths)
             .map_err(|error| error.reason()),
-        Effect::Unstage(paths) => commitsmith_tui::infrastructure::git::unstage(root, &paths)
+        Effect::Unstage(paths) => commitsmith_core::infrastructure::git::unstage(root, &paths)
             .map_err(|error| error.reason()),
         Effect::LoadDiff { .. } | Effect::Export { .. } => unreachable!("handled above"),
     };
@@ -65,9 +65,9 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
         app.set_message(message);
     }
     app.close_diff();
-    app.set_branches(commitsmith_tui::infrastructure::git::branches(root));
-    app.set_files(commitsmith_tui::infrastructure::git::changes(root));
-    if let Some(info) = commitsmith_tui::infrastructure::git::open(root) {
+    app.set_branches(commitsmith_core::infrastructure::git::branches(root));
+    app.set_files(commitsmith_core::infrastructure::git::changes(root));
+    if let Some(info) = commitsmith_core::infrastructure::git::open(root) {
         app.set_branch(info.branch);
     }
 }
@@ -86,10 +86,11 @@ fn build_plan(
     base: Option<&str>,
     tag_prefix: &str,
 ) -> (ReleasePlan, Option<Basis>) {
-    let tags = commitsmith_tui::infrastructure::git::version_tags(root, tag_prefix);
+    let tags = commitsmith_core::infrastructure::git::version_tags(root, tag_prefix);
     let last = ReleasePlan::latest_tag(&tags);
-    let has_branch_window = base
-        .is_some_and(|base| commitsmith_tui::infrastructure::git::branch_window_exists(root, base));
+    let has_branch_window = base.is_some_and(|base| {
+        commitsmith_core::infrastructure::git::branch_window_exists(root, base)
+    });
     let (resolved, explicit) = match basis {
         Basis::Auto => {
             let resolved = if last.is_some() {
@@ -105,16 +106,16 @@ fn build_plan(
     };
     let commits = match resolved {
         Basis::Tag => {
-            commitsmith_tui::infrastructure::git::commits_since(root, last.as_deref(), None)
+            commitsmith_core::infrastructure::git::commits_since(root, last.as_deref(), None)
         }
         Basis::Recent(count) => {
-            commitsmith_tui::infrastructure::git::commits_since(root, None, Some(count))
+            commitsmith_core::infrastructure::git::commits_since(root, None, Some(count))
         }
         Basis::Branch => match base {
-            Some(base) => commitsmith_tui::infrastructure::git::commits_not_on(root, base, None),
-            None => commitsmith_tui::infrastructure::git::commits_since(root, None, None),
+            Some(base) => commitsmith_core::infrastructure::git::commits_not_on(root, base, None),
+            None => commitsmith_core::infrastructure::git::commits_since(root, None, None),
         },
-        Basis::Auto => commitsmith_tui::infrastructure::git::commits_since(root, None, None),
+        Basis::Auto => commitsmith_core::infrastructure::git::commits_since(root, None, None),
     };
     let mut plan = ReleasePlan::build(last.as_deref(), commits);
     plan.basis = resolved.label_for(base);
@@ -185,12 +186,12 @@ mod tests {
     use std::process::ExitCode;
 
     use super::{commit_message, failure_text, finish};
+    use commitsmith_core::application::repo::RepoInfo;
+    use commitsmith_core::application::{Effect, Field};
+    use commitsmith_core::infrastructure::config::Config;
+    use commitsmith_core::infrastructure::process::git;
     use commitsmith_tui::app::Focus;
     use commitsmith_tui::app::{App, Outcome};
-    use commitsmith_tui::application::repo::RepoInfo;
-    use commitsmith_tui::application::{Effect, Field};
-    use commitsmith_tui::infrastructure::config::Config;
-    use commitsmith_tui::infrastructure::process::git;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -289,8 +290,8 @@ mod tests {
             }),
             false,
         );
-        app.set_branches(commitsmith_tui::infrastructure::git::branches(dir));
-        app.set_files(commitsmith_tui::infrastructure::git::changes(dir));
+        app.set_branches(commitsmith_core::infrastructure::git::branches(dir));
+        app.set_files(commitsmith_core::infrastructure::git::changes(dir));
         app
     }
 
@@ -381,14 +382,14 @@ mod tests {
 #[cfg(test)]
 mod plan_tests {
     use super::perform;
+    use commitsmith_core::application::Effect;
+    use commitsmith_core::application::history::Basis;
+    use commitsmith_core::application::repo::RepoInfo;
+    use commitsmith_core::domain::release::{ReleasePlan, render_section};
+    use commitsmith_core::infrastructure::clock;
+    use commitsmith_core::infrastructure::config::Config;
+    use commitsmith_core::infrastructure::process::git;
     use commitsmith_tui::app::App;
-    use commitsmith_tui::application::Effect;
-    use commitsmith_tui::application::history::Basis;
-    use commitsmith_tui::application::repo::RepoInfo;
-    use commitsmith_tui::domain::release::{ReleasePlan, render_section};
-    use commitsmith_tui::infrastructure::clock;
-    use commitsmith_tui::infrastructure::config::Config;
-    use commitsmith_tui::infrastructure::process::git;
     use std::path::{Path, PathBuf};
 
     fn scratch(name: &str) -> PathBuf {
@@ -427,7 +428,7 @@ mod plan_tests {
             }),
             false,
         );
-        app.set_branches(commitsmith_tui::infrastructure::git::branches(dir));
+        app.set_branches(commitsmith_core::infrastructure::git::branches(dir));
         app
     }
 

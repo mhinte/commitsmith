@@ -4,10 +4,10 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use commitsmith_tui::domain::repair;
-use commitsmith_tui::domain::text;
-use commitsmith_tui::domain::validate::{self, Issue, Severity};
-use commitsmith_tui::infrastructure::config::Config;
+use commitsmith_core::domain::repair;
+use commitsmith_core::domain::text;
+use commitsmith_core::domain::validate::{self, Issue, Severity};
+use commitsmith_core::infrastructure::config::Config;
 
 /// What the command line asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
