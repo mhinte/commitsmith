@@ -8,7 +8,8 @@ Terminal UI for writing and linting Conventional Commits. V2 in progress — see
 Cargo-Workspace mit drei Crates und der Weboberfläche:
 
 - `crates/commitsmith-core` — Domain (Regeln), Git-Adapter und die terminalfreien
-  Application-Teile (Formularzustand, Listen, Fensterlogik, Effekte). Kennt weder
+  Application-Teile (Formularzustand, gemeinsamer `Composer` mit den Regeln für
+  Type/Footer, Repair und Abschluss, Listen, Fensterlogik, Effekte). Kennt weder
   `ratatui` noch `crossterm` noch `clap`; ein Architekturtest wacht darüber.
 - `crates/commitsmith-tui` — die Tasten-Grammatik (`app`), die Darstellung (`ui`), die
   CLI und das Binary `commitsmith` (Composer + `check`).
