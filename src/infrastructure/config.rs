@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::errors::ConfigError;
 use crate::domain::ports::{ConfigDocument, ConfigStore};
+use crate::domain::validate::Rules;
 
 /// A commit type: the short name and the one-line explanation shown next to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +243,15 @@ impl Config {
 
     pub fn types(&self) -> &[CommitType] {
         &self.active().types
+    }
+
+    /// The lint rules the composer and `check` both use.
+    pub fn rules(&self) -> Rules {
+        Rules::new(
+            self.type_names(),
+            self.max_subject,
+            self.recommended_subject,
+        )
     }
 
     /// Type names in picker order.
@@ -677,6 +687,19 @@ mod tests {
         config.apply(toml::from_str("user = \"Marc Hinte\"\nco_author = false\n").unwrap());
         assert!(!config.co_author, "false in the file must stay false");
         assert_eq!(config.prefix.as_deref(), Some("himar"));
+    }
+
+    #[test]
+    fn the_rules_come_from_the_config() {
+        let config = Config::conventional();
+        let rules = config.rules();
+        assert!(rules.types.contains("feat"), "{:?}", rules.types);
+        let issues = crate::domain::validate::lint_with("note: run it.", &rules);
+        assert!(
+            issues.iter().any(|issue| issue.field == "type"
+                && issue.severity == crate::domain::validate::Severity::Error),
+            "an unknown type is refused with the config's types: {issues:?}"
+        );
     }
 
     #[test]
