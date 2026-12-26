@@ -5,6 +5,7 @@
 
 pub mod form;
 pub mod input;
+pub mod overlay;
 pub mod repo;
 
 use crate::domain::history::PastCommit;
@@ -12,6 +13,7 @@ use crate::domain::prefill;
 use crate::domain::validate::{self, Issue, Rules};
 use crate::infrastructure::config::Config;
 use form::Form;
+use overlay::Overlay;
 
 /// The three places the sidebar leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +156,7 @@ pub struct App {
     rules: Rules,
     issues: Vec<Issue>,
     history: Vec<PastCommit>,
+    overlay: Option<Overlay>,
     outcome: Option<Outcome>,
     should_quit: bool,
 }
@@ -180,6 +183,7 @@ impl App {
             rules,
             issues: Vec::new(),
             history: Vec::new(),
+            overlay: None,
             outcome: None,
             should_quit: false,
         };
@@ -243,6 +247,19 @@ impl App {
         self.history = commits;
     }
 
+    /// The open list, when one is.
+    pub fn overlay(&self) -> Option<&Overlay> {
+        self.overlay.as_ref()
+    }
+
+    /// The rows of the open list, as the box shows them.
+    pub fn overlay_rows(&self) -> Vec<String> {
+        self.overlay
+            .as_ref()
+            .map(|overlay| overlay.rows(self.config.emoji, 48))
+            .unwrap_or_default()
+    }
+
     pub fn should_quit(&self) -> bool {
         self.should_quit
     }
@@ -250,6 +267,10 @@ impl App {
     /// One key press. Modifiers are not consulted except to keep chords out of
     /// the text; the grammar is Tab, Enter, arrows, Esc, typing.
     pub fn handle_key(&mut self, key: input::Key) {
+        if self.overlay.is_some() {
+            self.handle_overlay_key(key);
+            return;
+        }
         if matches!(key.code, input::Code::Tab | input::Code::BackTab) {
             self.step_focus(key.code == input::Code::Tab);
             return;
@@ -257,9 +278,14 @@ impl App {
         match self.focus {
             Focus::Sidebar => self.handle_sidebar_key(key),
             Focus::Field(field) => self.handle_field_key(field, key),
-            Focus::Reuse | Focus::Checks => {
-                // Enter on `reuse` and on the checks pane arrives with the
-                // following tasks; Esc already goes back to the sidebar.
+            Focus::Reuse => match key.code {
+                input::Code::Enter => self.open_reuse(),
+                input::Code::Esc => self.focus = Focus::Sidebar,
+                _ => {}
+            },
+            Focus::Checks => {
+                // Enter on the checks pane arrives with the next task; Esc
+                // already goes back to the sidebar.
                 if key.code == input::Code::Esc {
                     self.focus = Focus::Sidebar;
                 }
@@ -326,14 +352,122 @@ impl App {
     /// field, the next stop everywhere else.
     fn enter_field(&mut self, field: Field) {
         match field {
+            Field::Type => self.open_type_picker(),
+            Field::Scope if !self.config.scopes.is_empty() => self.open_scope_picker(),
             Field::Subject | Field::Scope => self.step_focus(true),
             Field::Body | Field::Footer | Field::Breaking => {
                 if self.form.insert(field, '\n') {
                     self.edited(field);
                 }
             }
-            Field::Type => {}
         }
+    }
+
+    /// The type picker, with the marker on the current type.
+    fn open_type_picker(&mut self) {
+        let items = self.config.types().to_vec();
+        if items.is_empty() {
+            return;
+        }
+        let selected = items
+            .iter()
+            .position(|item| item.name == self.form.commit.kind)
+            .unwrap_or(0);
+        self.overlay = Some(Overlay::Type { items, selected });
+    }
+
+    /// The scope picker; only offered when the config names scopes.
+    fn open_scope_picker(&mut self) {
+        let items = self.config.scopes.clone();
+        if items.is_empty() {
+            return;
+        }
+        let current = self.form.commit.scope.trim();
+        let selected = items.iter().position(|scope| scope == current).unwrap_or(0);
+        self.overlay = Some(Overlay::Scope { items, selected });
+    }
+
+    /// The reuse list; empty history opens nothing.
+    fn open_reuse(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        self.overlay = Some(Overlay::Reuse {
+            commits: self.history.clone(),
+            selected: 0,
+        });
+    }
+
+    /// The keys of an open overlay: arrows, Enter, Esc and the digits 1–9,
+    /// which pick their row directly.
+    fn handle_overlay_key(&mut self, key: input::Key) {
+        match key.code {
+            input::Code::Up => self.step_overlay(-1),
+            input::Code::Down => self.step_overlay(1),
+            input::Code::Enter => self.take_overlay(),
+            input::Code::Esc => self.overlay = None,
+            input::Code::Char(c) if ('1'..='9').contains(&c) => {
+                let index = (c as u8 - b'1') as usize;
+                let present = self
+                    .overlay
+                    .as_ref()
+                    .is_some_and(|overlay| index < overlay.len());
+                if present {
+                    if let Some(overlay) = self.overlay.as_mut() {
+                        overlay.select(index);
+                    }
+                    self.take_overlay();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn step_overlay(&mut self, delta: isize) {
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.step(delta);
+        }
+    }
+
+    /// Applies the highlighted entry and closes the list.
+    fn take_overlay(&mut self) {
+        let Some(overlay) = self.overlay.take() else {
+            return;
+        };
+        match overlay {
+            Overlay::Type { items, selected } => {
+                if let Some(item) = items.get(selected) {
+                    self.form.set(Field::Type, item.name.clone());
+                    self.focus_on(Field::Scope);
+                    self.revalidate();
+                }
+            }
+            Overlay::Scope { items, selected } => {
+                if let Some(scope) = items.get(selected) {
+                    self.form.set(Field::Scope, scope.clone());
+                    self.focus_on(Field::Subject);
+                    self.revalidate();
+                }
+            }
+            Overlay::Reuse { commits, selected } => {
+                if let Some(past) = commits.get(selected) {
+                    let commit = past.reused();
+                    self.form.load(commit);
+                    self.form.footer_seed = None;
+                    self.form.set(Field::Footer, String::new());
+                    self.seed_footer();
+                    self.form.type_touched = true;
+                    self.focus_on(Field::Subject);
+                    self.revalidate();
+                }
+            }
+        }
+    }
+
+    /// Moves the focus into a field, with that field's cursor clamped to its text.
+    fn focus_on(&mut self, field: Field) {
+        self.focus = Focus::Field(field);
+        self.form.focus(field);
     }
 
     /// Left and right: the cursor in text, the next type in the type field.

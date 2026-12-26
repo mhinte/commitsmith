@@ -342,3 +342,223 @@ fn a_typed_footer_is_not_overwritten() {
     }
     assert_eq!(app.value(Field::Footer), "Refs ABC-12 and more");
 }
+
+fn past(
+    kind: Option<&str>,
+    scope: Option<&str>,
+    summary: &str,
+) -> crate::domain::history::PastCommit {
+    crate::domain::history::PastCommit {
+        short_id: "abc1234".to_string(),
+        id: "abc1234deadbeef".to_string(),
+        author: "P".to_string(),
+        date: "2026-12-26".to_string(),
+        summary: summary.to_string(),
+        kind: kind.map(str::to_string),
+        scope: scope.map(str::to_string),
+        ..crate::domain::history::PastCommit::default()
+    }
+}
+
+fn app_with_history(history: Vec<crate::domain::history::PastCommit>) -> App {
+    let mut app = app();
+    app.set_history(history);
+    app
+}
+
+fn app_with_scopes(scopes: &[&str]) -> App {
+    let mut config = Config::conventional();
+    config.scopes = scopes.iter().map(|scope| (*scope).to_string()).collect();
+    App::new(config, None, false)
+}
+
+/// Walks from the sidebar to `target` with Tab.
+fn walk_to(app: &mut App, target: Focus) {
+    for _ in 0..12 {
+        press(app, Code::Tab);
+        if app.focus() == target {
+            return;
+        }
+    }
+    panic!("did not reach {target:?}, stopped at {:?}", app.focus());
+}
+
+fn open_type_picker(app: &mut App) {
+    press(app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Field(Field::Type));
+    press(app, Code::Enter);
+}
+
+#[test]
+fn enter_on_type_opens_the_picker() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    let overlay = app.overlay().expect("the picker is open");
+    assert_eq!(overlay.title(), "type");
+    assert_eq!(overlay.selected(), 0, "the marker sits on the current type");
+    assert_eq!(overlay.len(), app.config().types().len());
+}
+
+#[test]
+fn picking_a_type_sets_it_and_moves_on() {
+    let mut app = app();
+    let names = app.config().type_names();
+    open_type_picker(&mut app);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.value(Field::Type), names[1]);
+    assert_eq!(app.focus(), Focus::Field(Field::Scope));
+    assert!(app.overlay().is_none());
+}
+
+#[test]
+fn digits_pick_directly_in_the_picker() {
+    let mut app = app();
+    let names = app.config().type_names();
+    open_type_picker(&mut app);
+    press(&mut app, Code::Char('2'));
+    assert_eq!(app.value(Field::Type), names[1]);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.focus(), Focus::Field(Field::Scope));
+}
+
+#[test]
+fn esc_closes_the_overlay_and_keeps_the_focus() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    press(&mut app, Code::Esc);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.focus(), Focus::Field(Field::Type));
+    assert!(!app.should_quit());
+    press(&mut app, Code::Esc);
+    assert_eq!(app.focus(), Focus::Sidebar);
+    assert!(!app.should_quit());
+}
+
+#[test]
+fn tab_does_nothing_while_an_overlay_is_open() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Field(Field::Type));
+    assert!(app.overlay().is_some());
+}
+
+#[test]
+fn the_overlay_selection_clamps_at_both_ends() {
+    let mut app = app();
+    let last = app.config().types().len() - 1;
+    open_type_picker(&mut app);
+    press(&mut app, Code::Up);
+    assert_eq!(app.overlay().unwrap().selected(), 0);
+    for _ in 0..last + 5 {
+        press(&mut app, Code::Down);
+    }
+    assert_eq!(app.overlay().unwrap().selected(), last);
+}
+
+#[test]
+fn scope_picker_opens_only_with_configured_scopes() {
+    let mut plain = app();
+    walk_to(&mut plain, Focus::Field(Field::Scope));
+    press(&mut plain, Code::Enter);
+    assert!(plain.overlay().is_none());
+    assert_eq!(plain.focus(), Focus::Field(Field::Subject));
+
+    let mut with_scopes = app_with_scopes(&["api", "ui"]);
+    walk_to(&mut with_scopes, Focus::Field(Field::Scope));
+    press(&mut with_scopes, Code::Enter);
+    assert_eq!(with_scopes.overlay().unwrap().title(), "scope");
+    press(&mut with_scopes, Code::Down);
+    press(&mut with_scopes, Code::Enter);
+    assert_eq!(with_scopes.value(Field::Scope), "ui");
+    assert_eq!(with_scopes.focus(), Focus::Field(Field::Subject));
+}
+
+#[test]
+fn enter_on_reuse_lists_the_history_and_fills_the_form() {
+    let mut app = app_with_history(vec![past(Some("fix"), Some("api"), "repair the route")]);
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.overlay().unwrap().title(), "reuse");
+    press(&mut app, Code::Enter);
+    assert_eq!(app.value(Field::Type), "fix");
+    assert_eq!(app.value(Field::Scope), "api");
+    assert_eq!(app.value(Field::Subject), "repair the route");
+    assert_eq!(app.focus(), Focus::Field(Field::Subject));
+    assert!(app.overlay().is_none());
+}
+
+#[test]
+fn reusing_a_plain_commit_empties_type_and_keeps_subject() {
+    let mut app = app_with_history(vec![past(None, None, "wip")]);
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.value(Field::Type), "");
+    assert_eq!(app.value(Field::Scope), "");
+    assert_eq!(app.value(Field::Subject), "wip");
+    assert!(
+        app.issues().iter().any(|issue| issue.field == "type"
+            && issue.severity == crate::domain::validate::Severity::Error),
+        "the checks ask for a type: {:?}",
+        app.issues()
+    );
+}
+
+#[test]
+fn reuse_reseeds_the_footer_and_clears_breaking() {
+    let mut app = app_in_branch("feature/ABC-12");
+    app.set_history(vec![past(Some("feat"), Some("api"), "speed it up")]);
+    walk_to(&mut app, Focus::Field(Field::Breaking));
+    for c in "hooks changed".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.value(Field::Breaking), "");
+    assert_eq!(app.value(Field::Footer), "Refs ABC-12");
+}
+
+#[test]
+fn an_empty_history_opens_no_overlay() {
+    let mut app = app();
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.focus(), Focus::Reuse);
+}
+
+#[test]
+fn the_overlay_rows_carry_numbers_emoji_and_labels() {
+    use super::overlay::Overlay;
+    let items = Config::conventional().types().to_vec();
+    let with_emoji = Overlay::Type {
+        items: items.clone(),
+        selected: 0,
+    }
+    .rows(true, 40);
+    assert!(with_emoji[0].starts_with("1 "), "{:?}", with_emoji[0]);
+    assert!(with_emoji[0].contains("feat"));
+    assert!(with_emoji[0].contains('✨'), "{:?}", with_emoji[0]);
+    let plain = Overlay::Type { items, selected: 0 }.rows(false, 40);
+    assert!(!plain[0].contains('✨'));
+    assert!(plain[0].contains("a new feature"));
+
+    let scopes = Overlay::Scope {
+        items: vec!["api".to_string(), "ui".to_string()],
+        selected: 0,
+    }
+    .rows(true, 40);
+    assert_eq!(scopes, ["1 api", "2 ui"]);
+
+    let reuse = Overlay::Reuse {
+        commits: vec![past(Some("feat"), Some("api"), "speed it up")],
+        selected: 0,
+    }
+    .rows(false, 60);
+    assert!(reuse[0].contains("abc1234"), "{:?}", reuse[0]);
+    assert!(reuse[0].contains("feat(api)"), "{:?}", reuse[0]);
+    assert!(reuse[0].contains("speed it up"), "{:?}", reuse[0]);
+}
