@@ -210,3 +210,13 @@ Server/Client ist die richtige Richtung, und der Schnitt „Core+Server | TUI+PW
 richtige Naht — aber erst als **Cargo-Workspace im bestehenden Repo** (R1, Schritt A),
 dann Server (B), dann PWA (C), und die physische Repotrennung (R2/E) erst, wenn das
 Protokoll ein paar Wochen im Alltag gehalten hat.
+
+## Entscheidungen von Marc (26.12.)
+
+- **Repo-Struktur: R1** — Cargo-Workspace im jetzigen Repo; Split in eigene Repos erst
+  nach stabilem Protokoll.
+- **Erster Server-Umfang (schmal):** Composer + Lint/Commit + History/Release. Branches,
+  Staging und Diff kommen später.
+- **Frontend: TypeScript mit Vite**, schlank.
+- Offen und beim Bauen zu klären: wo der Dienst läuft (lokal vs. Unraid) und der Zugang
+  (`localhost`/Tunnel vs. LAN mit TLS).
