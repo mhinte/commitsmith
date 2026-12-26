@@ -105,7 +105,7 @@ geprüft, und alles mit `SHA256SUMS` veröffentlicht:
 - `commitsmith-<version>-x86_64-unknown-linux-musl.tar.gz` (statisch, läuft überall)
 - `commitsmith-<version>-x86_64-pc-windows-msvc.zip`
 
-Jedes Paket enthält das Binary, README und LICENSE. Ein manueller Lauf
+Jedes Paket enthält beide Binaries (`commitsmith` und `commitsmith-server`), README und LICENSE. Ein manueller Lauf
 (`workflow_dispatch` mit Tag-Eingabe) baut und verpackt nur — er veröffentlicht
 nichts. Entpacken, `sha256sum -c SHA256SUMS`, das Binary in ein eigenes
 Verzeichnis auf dem `PATH` legen (`~/bin` bzw. `%USERPROFILE%\bin`): es gibt
