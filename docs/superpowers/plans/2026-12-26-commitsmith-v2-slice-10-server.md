@@ -91,11 +91,11 @@ selected, entries[] {id, short_id, summary, kind, scope, date, author, mark}}`,
   axum/tokio), `cargo test` unverändert grün.
 - [x] **Task 2 — DTOs (`api.rs`).** Serde-DTOs für Snapshot/Action/Error;
   Roundtrip-Tests, unbekannte Aktion/ungültiges Feld → 400.
-- [ ] **Task 3 — Session (`session.rs`).** `Session::open`, `snapshot`, `apply`
+- [x] **Task 3 — Session (`session.rs`).** `Session::open`, `snapshot`, `apply`
   für alle Composer-Aktionen inkl. revision; Type/Slice: `Form` aus dem Kern,
   `validate_with`, `repair`, `prefill`-Regeln wie in `App` (Footer wahlweise).
   Tests gegen Temp-Repos.
-- [ ] **Task 4 — Commit-Pfad teilen.** Commit-Logik aus `crates/commitsmith-tui/src/cli/mod.rs`
+- [x] **Task 4 — Commit-Pfad teilen.** Commit-Logik aus `crates/commitsmith-tui/src/cli/mod.rs`
   (`commit_message`) in den Kern ziehen (`infrastructure::git::commit(root,
   message) -> Result<String, GitError>`, git-Ausgabe auch bei Fehler), CLI ruft
   die Kernfunktion; Tests (Erfolg, Hook-Fehler mit Ausgabe).

@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 
 pub mod api;
+pub mod session;
 
 /// The router the binary serves.
 pub fn router() -> Router {

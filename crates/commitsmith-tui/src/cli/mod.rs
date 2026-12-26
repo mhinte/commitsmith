@@ -11,7 +11,6 @@ use commitsmith_core::application::Effect;
 use commitsmith_core::application::history::Basis;
 use commitsmith_core::domain::release::{self, ReleasePlan};
 use commitsmith_core::infrastructure::clock;
-use commitsmith_core::infrastructure::process;
 use commitsmith_tui::app::{App, Outcome};
 
 /// Runs one effect the app asked for and feeds the fresh state back.
@@ -141,25 +140,19 @@ pub fn write_message(message: &str) -> ExitCode {
 
 /// Runs `git commit -m <message>` in `dir`, passing git's output through.
 pub fn commit_message(dir: &Path, message: &str) -> ExitCode {
-    match process::run(Some(dir), &["commit", "-m", message], &[]) {
-        Ok(output) if output.status.success() => {
-            // git wrote its own output, but stdout/stderr were captured so the
-            // message survives on terminals that clear the screen on exit.
-            let _ = std::io::stdout().write_all(&output.stdout);
+    match commitsmith_core::infrastructure::git::commit(dir, message) {
+        Ok(output) => {
+            // git wrote its own output, but it was captured so the message
+            // survives on terminals that clear the screen on exit.
+            let _ = std::io::stdout().write_all(output.as_bytes());
             let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().write_all(&output.stderr);
             ExitCode::SUCCESS
         }
-        Ok(output) => {
-            let said = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+        Err(commitsmith_core::infrastructure::git::CommitFailure::Refused(said)) => {
             eprintln!("{}", failure_text(&said, message));
             ExitCode::FAILURE
         }
-        Err(error) => {
+        Err(commitsmith_core::infrastructure::git::CommitFailure::Spawn(error)) => {
             eprintln!("commitsmith: cannot run git: {error}");
             eprintln!("is git installed and on PATH?");
             ExitCode::FAILURE
