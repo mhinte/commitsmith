@@ -57,14 +57,14 @@ eine zweite Implementierung.
 
 ## Tasks
 
-- [ ] **Task 1 — DTOs.** `BranchDto`, `FileDto`, `FileStateDto`,
+- [x] **Task 1 — DTOs.** `BranchDto`, `FileDto`, `FileStateDto`,
   `StagedStateDto`, `DiffDto`, neue `Action`-Varianten, `Snapshot`-Felder;
   Parse-Tests für die neuen Aktionen, Snapshot-Roundtrip erweitert.
-- [ ] **Task 2 — Session.** Felder `branches`, `files`, `diff`; Laden beim
+- [x] **Task 2 — Session.** Felder `branches`, `files`, `diff`; Laden beim
   Start und nach Schreibern; die fünf Aktionen + Helfer, Tests gegen Temp-Repos
   (Branches wechseln/neu/reseed, stage/unstage-Stati, diff beider Seiten,
   400/409-Fälle, Diff schließt nach Schreibzugriff).
-- [ ] **Task 3 — HTTP + README.** Ein `tests/http.rs`-Durchlauf über
+- [x] **Task 3 — HTTP + README.** Ein `tests/http.rs`-Durchlauf über
   Branches/Staging/Diff; README-Aktionen und Snapshot-Felder ergänzen.
 - [ ] **Task 4 — Review** (read-only Subagent), Fixes, Gate, PR.
 

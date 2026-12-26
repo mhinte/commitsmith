@@ -9,6 +9,7 @@ use commitsmith_core::domain::commit::Commit;
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::repair::Fix;
 use commitsmith_core::domain::validate::{Issue, Severity};
+use commitsmith_core::domain::workspace::FileState;
 use serde::{Deserialize, Serialize};
 
 /// What every error answer carries: `{"error": "..."}`.
@@ -152,6 +153,16 @@ pub enum Action {
     HistorySelect { id: String },
     /// Write the release note into the repository root.
     Export,
+    /// Check out a branch by name (remote rows by their short name).
+    Checkout { name: String },
+    /// Create a branch and check it out.
+    CreateBranch { name: String },
+    /// Stage the given paths.
+    Stage { paths: Vec<String> },
+    /// Take the given paths back out of the index.
+    Unstage { paths: Vec<String> },
+    /// Load the diff of a changed file into the snapshot.
+    Diff { path: String, staged: bool },
 }
 
 /// One entry of the repository allowlist.
@@ -280,6 +291,79 @@ pub struct ReposDto {
     pub message: Option<String>,
 }
 
+/// A branch as the list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchDto {
+    pub name: String,
+    /// True for the branch `HEAD` points at.
+    pub head: bool,
+    /// True for a remote-tracking branch.
+    pub remote: bool,
+    pub upstream: Option<String>,
+    /// Ahead of / behind the upstream; both `None` without an upstream.
+    pub ahead: Option<usize>,
+    pub behind: Option<usize>,
+}
+
+/// What happened to a file, in git's vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStateDto {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    Untracked,
+    Conflicted,
+}
+
+impl From<FileState> for FileStateDto {
+    fn from(state: FileState) -> Self {
+        match state {
+            FileState::Added => Self::Added,
+            FileState::Modified => Self::Modified,
+            FileState::Deleted => Self::Deleted,
+            FileState::Renamed => Self::Renamed,
+            FileState::Copied => Self::Copied,
+            FileState::Untracked => Self::Untracked,
+            FileState::Conflicted => Self::Conflicted,
+        }
+    }
+}
+
+/// How much of a file's change sits in the index — the rule the TUI colours by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StagedStateDto {
+    /// Everything is staged.
+    Staged,
+    /// Something is staged and something is still in the work tree.
+    Partial,
+    /// Nothing is staged.
+    Unstaged,
+}
+
+/// One changed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDto {
+    pub path: String,
+    /// The path a rename or copy came from.
+    pub origin: Option<String>,
+    pub index: Option<FileStateDto>,
+    pub worktree: Option<FileStateDto>,
+    pub staged: StagedStateDto,
+}
+
+/// A loaded diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffDto {
+    pub path: String,
+    pub staged: bool,
+    /// The raw `git diff` output.
+    pub text: String,
+}
+
 /// The whole state after an action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -292,6 +376,10 @@ pub struct Snapshot {
     pub fixed: Vec<String>,
     pub history: HistoryDto,
     pub plan: Option<PlanDto>,
+    pub branches: Vec<BranchDto>,
+    pub files: Vec<FileDto>,
+    /// The diff the last `diff` action loaded; closed by any write.
+    pub diff: Option<DiffDto>,
     /// The last message, if any.
     pub message: Option<String>,
 }
@@ -354,6 +442,37 @@ mod tests {
                 },
             ),
             (r#"{"action":"export"}"#, Action::Export),
+            (
+                r#"{"action":"checkout","name":"feature/x"}"#,
+                Action::Checkout {
+                    name: "feature/x".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"create_branch","name":"feat/TICKET-1/add-a-thing"}"#,
+                Action::CreateBranch {
+                    name: "feat/TICKET-1/add-a-thing".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"stage","paths":["a.txt","b.txt"]}"#,
+                Action::Stage {
+                    paths: vec!["a.txt".to_string(), "b.txt".to_string()],
+                },
+            ),
+            (
+                r#"{"action":"unstage","paths":["a.txt"]}"#,
+                Action::Unstage {
+                    paths: vec!["a.txt".to_string()],
+                },
+            ),
+            (
+                r#"{"action":"diff","path":"a.txt","staged":true}"#,
+                Action::Diff {
+                    path: "a.txt".to_string(),
+                    staged: true,
+                },
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(parse(text).unwrap(), expected, "{text}");
@@ -449,11 +568,32 @@ mod tests {
                 headline: "0.3.0".to_string(),
                 lines: vec!["## 0.3.0 - 2026-12-26".to_string()],
             }),
+            branches: vec![BranchDto {
+                name: "main".to_string(),
+                head: true,
+                remote: false,
+                upstream: Some("origin/main".to_string()),
+                ahead: Some(0),
+                behind: Some(0),
+            }],
+            files: vec![FileDto {
+                path: "a.txt".to_string(),
+                origin: None,
+                index: Some(FileStateDto::Modified),
+                worktree: Some(FileStateDto::Modified),
+                staged: StagedStateDto::Partial,
+            }],
+            diff: Some(DiffDto {
+                path: "a.txt".to_string(),
+                staged: false,
+                text: "diff --git a/a.txt b/a.txt\n".to_string(),
+            }),
             message: Some("written".to_string()),
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
-            "revision", "repo", "config", "form", "issues", "fixed", "history", "plan", "message",
+            "revision", "repo", "config", "form", "issues", "fixed", "history", "plan", "branches",
+            "files", "diff", "message",
         ] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
@@ -464,6 +604,11 @@ mod tests {
         assert_eq!(value["plan"]["basis"]["kind"], "recent");
         assert_eq!(value["plan"]["basis"]["count"], 20);
         assert_eq!(value["plan"]["label"], "last 20 commits");
+        assert_eq!(value["branches"][0]["head"], true);
+        assert_eq!(value["branches"][0]["ahead"], 0);
+        assert_eq!(value["files"][0]["staged"], "partial");
+        assert_eq!(value["files"][0]["index"], "modified");
+        assert_eq!(value["diff"]["path"], "a.txt");
         let back: Snapshot = serde_json::from_value(value).unwrap();
         assert_eq!(back, snapshot);
     }

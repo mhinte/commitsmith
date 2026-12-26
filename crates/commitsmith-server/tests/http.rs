@@ -239,6 +239,115 @@ async fn the_action_flow_changes_the_snapshot_and_answers_with_errors_as_json() 
 }
 
 #[tokio::test]
+async fn branches_staging_and_diff_work_over_http() {
+    let dir = repository("workspace");
+    git(&dir, &["branch", "feature/ABC-12"]).unwrap();
+    std::fs::write(dir.join("new.txt"), "hello\n").unwrap();
+    let router = app(&[dir.display().to_string()]);
+    let open = serde_json::json!({"repo": dir.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+    let branches = json["branches"].as_array().expect("branches are listed");
+    assert!(
+        branches
+            .iter()
+            .any(|b| b["name"] == "main" && b["head"] == true)
+    );
+    let files = json["files"].as_array().expect("files are listed");
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "new.txt" && f["staged"] == "unstaged")
+    );
+    assert!(json["diff"].is_null());
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"stage","paths":["new.txt"]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "new.txt" && f["staged"] == "staged")
+    );
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"diff","path":"new.txt","staged":true}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        json["diff"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("+hello"))
+    );
+    assert_eq!(json["diff"]["staged"], true);
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"checkout","name":"feature/ABC-12"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["repo"]["branch"], "feature/ABC-12");
+    assert_eq!(json["form"]["footer"], "Refs ABC-12");
+    assert!(json["diff"].is_null(), "a write closes the diff");
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"create_branch","name":"feat/TICKET-5/add-a-thing"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["repo"]["branch"], "feat/TICKET-5/add-a-thing");
+    assert_eq!(json["form"]["footer"], "Refs TICKET-5");
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"checkout","name":"feat/TICKET-5/add-a-thing"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("already checked out"))
+    );
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"unstage","paths":["new.txt"]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "new.txt" && f["staged"] == "unstaged")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn opening_a_second_repository_closes_the_first() {
     let first = repository("first");
     let second = repository("second");
