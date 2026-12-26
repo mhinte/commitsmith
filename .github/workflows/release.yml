@@ -6,15 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to build, e.g. v0.1.0 (a dry run publishes nothing)"
+        description: "Tag to build, e.g. v0.1.0 (must match Cargo.toml; nothing is published)"
         required: true
-      dry_run:
-        description: "Build and package only; do not publish a release"
-        type: boolean
-        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 # One release run per tag. A second push of the same tag must not cancel the
 # jobs of the run that is already building.
@@ -33,13 +29,16 @@ jobs:
     permissions:
       contents: read
 
-  # Work out the version once, so every target names its files identically.
+  # Work out the version once, so every target names its files identically, and
+  # refuse a tag that does not name the version the crate actually has.
   version:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
+      - uses: actions/checkout@v7
+
       - id: v
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -47,14 +46,26 @@ jobs:
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-$REF_NAME}"
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "the tag must look like v1.2.3, got: $tag" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          crate="$(awk -F'"' '/^\[workspace.package\]/{f=1} f && /^version = /{print $2; exit}' Cargo.toml)"
+          if [ "$crate" != "$version" ]; then
+            echo "tag $tag does not match the workspace version $crate in Cargo.toml" >&2
+            exit 1
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   # One job per target, so a broken target does not hide the others. Only the
   # three targets that are actually installed and tried: x86_64 Linux (glibc and
   # static musl) and Windows. No macOS, no ARM — nobody here could try them.
   build:
     needs: [verify, version]
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -91,18 +102,23 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      # The binary that goes into the archive is the one that runs here: the
-      # two host targets (glibc Linux, Windows) are started and asked to lint.
+      # Every archive is run on the runner that built it: the two Linux builds
+      # (glibc and static musl) and the Windows one. The binary must name the
+      # tag's version, refuse a plain message and take a conventional one.
       - name: Smoke the built binary
-        if: runner.os == 'Windows' || matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           bin="target/${TARGET}/release/commitsmith"
           [ -f "$bin" ] || bin="$bin.exe"
-          "$bin" --version
+          said="$("$bin" --version)"
+          if [ "$said" != "commitsmith ${VERSION}" ]; then
+            echo "the binary answers '$said', expected 'commitsmith ${VERSION}'" >&2
+            exit 1
+          fi
           if "$bin" check --message "no colon here" >/dev/null 2>&1; then
             echo "the linter accepted a non-conventional message" >&2
             exit 1
@@ -170,10 +186,12 @@ jobs:
           retention-days: 7
 
   # Collect every archive and publish one release with a single checksum file.
-  # A dry run stops after the artifacts: nothing is published.
+  # Only a tag push publishes; a manual run stops after the artifacts.
   publish:
     needs: [build, version]
-    if: ${{ github.event_name == 'push' || !inputs.dry_run }}
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -208,7 +226,8 @@ jobs:
           body: |
             Built by the release workflow from `${{ needs.version.outputs.tag }}`.
             Every target passed the same checks as `main` on Linux and Windows:
-            formatting, clippy, unit tests and the tests against the release build.
+            formatting, clippy, unit tests, the tests against the release build,
+            and the built binary itself was run on its runner.
 
             Each `commitsmith-<version>-<target>.tar.gz` (Linux) or `.zip`
             (Windows) contains the binary, README and LICENSE. Verify with
