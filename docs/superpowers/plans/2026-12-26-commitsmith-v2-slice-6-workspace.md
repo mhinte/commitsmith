@@ -55,11 +55,11 @@ crates/commitsmith-tui/
 **Files:** Create `crates/commitsmith-core/{Cargo.toml,src/…,tests/architecture.rs}`, `crates/commitsmith-tui/{Cargo.toml,src/…,tests/cli.rs}`; Rewrite root `Cargo.toml`; Delete old `src/` (per `git mv`); Modify `README.md` später (Task 2).
 
 **Schritte:**
-- [ ] `git mv` der Dateien in die Zielbäume; `src/application/mod.rs` aufteilen: `Field` (Impl inkl. `index`, `from_name`, `label`, `hint`, `multiline`) und `Effect` nach `crates/commitsmith-core/src/application/mod.rs`; `Section`, `Focus`, `NewBranch`, `Outcome`, `COMMIT_STOPS`, `App` nach `crates/commitsmith-tui/src/app/mod.rs`; Submodul-Deklarationen ersetzt der Kern durch `pub mod form; …` und `use history::Basis;`; `app/mod.rs` importiert `form`, `history::{HistoryView, LogMark}`, `overlay::Overlay`, `window::Viewport`, `workspace::{BranchList, DiffPane, Staging}` aus `crate::application::…`.
-- [ ] Importe in `app/tests.rs` (`use super::{App, Focus, Section};` + `use crate::application::{Effect, Field};`), `ui/*` (`crate::app::{App, Focus, Section}` + `crate::application::{Effect, Field}`), `cli/*` und `main.rs` (`commitsmith_tui::{app, ui}`, `commitsmith_core::{application, domain, infrastructure}`) umstellen.
-- [ ] Wurzel-`Cargo.toml` → Workspace (`members = ["crates/*"]`, `resolver = "3"`, `[workspace.package]` version 0.1.0, edition 2024, rust-version 1.85, license MIT; `[workspace.dependencies]` für die sieben benutzten Crates); die beiden Mitglieder erben (`…workspace = true`).
-- [ ] Gate: fmt, clippy, `cargo test --quiet` (Summe 415; Verteilung notieren), `cargo run -q -- --version`.
-- [ ] Commit: `refactor: split the crate into core and tui`.
+- [x] `git mv` der Dateien in die Zielbäume; `src/application/mod.rs` aufteilen: `Field` (Impl inkl. `index`, `from_name`, `label`, `hint`, `multiline`) und `Effect` nach `crates/commitsmith-core/src/application/mod.rs`; `Section`, `Focus`, `NewBranch`, `Outcome`, `COMMIT_STOPS`, `App` nach `crates/commitsmith-tui/src/app/mod.rs`; Submodul-Deklarationen ersetzt der Kern durch `pub mod form; …` und `use history::Basis;`; `app/mod.rs` importiert `form`, `history::{HistoryView, LogMark}`, `overlay::Overlay`, `window::Viewport`, `workspace::{BranchList, DiffPane, Staging}` aus `crate::application::…`.
+- [x] Importe in `app/tests.rs` (`use super::{App, Focus, Section};` + `use crate::application::{Effect, Field};`), `ui/*` (`crate::app::{App, Focus, Section}` + `crate::application::{Effect, Field}`), `cli/*` und `main.rs` (`commitsmith_tui::{app, ui}`, `commitsmith_core::{application, domain, infrastructure}`) umstellen.
+- [x] Wurzel-`Cargo.toml` → Workspace (`members = ["crates/*"]`, `resolver = "3"`, `[workspace.package]` version 0.1.0, edition 2024, rust-version 1.85, license MIT; `[workspace.dependencies]` für die sieben benutzten Crates); die beiden Mitglieder erben (`…workspace = true`).
+- [x] Gate: fmt, clippy, `cargo test --quiet` (Summe 415; Verteilung notieren), `cargo run -q -- --version`.
+- [x] Commit: `refactor: split the crate into core and tui`.
 
 ---
 
@@ -67,11 +67,11 @@ crates/commitsmith-tui/
 
 **Files:** Modify `crates/commitsmith-core/tests/architecture.rs`, `README.md`, `docs/analysis/2026-12-26-commitsmith-server-client.md`, this plan.
 
-- [ ] Test `the_core_manifest_names_no_terminal_crates` in `crates/commitsmith-core/tests/architecture.rs`: liest `concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")` und prüft, dass `[dependencies]` weder `ratatui`, `crossterm` noch `clap` nennt; die Pfad-Abhängigkeit darf sein. Zusätzlich als Falle: `src/application` enthält kein `ratatui`/`crossterm` (der bestehende Domain-Test bleibt).
-- [ ] `README.md`: kurzer Abschnitt „Aufbau" (`crates/commitsmith-core` = Domain + Infra + terminalfreie Application; `crates/commitsmith-tui` = App, UI, CLI, Binary; Server/PWA folgen im eigenen Crate bzw. `web/`).
-- [ ] Analyse-Doc: ein Satz unter den Entscheidungen, dass R1 als Scheibe 6 umgesetzt ist (Stand-Datum).
-- [ ] Gate, Commit: `test: guard the core manifest against terminal deps`.
-- [ ] Plan-Häkchen in `docs:`-Commit, Push, PR, CI, Reviewer.
+- [x] Test `the_core_manifest_names_no_terminal_crates` in `crates/commitsmith-core/tests/architecture.rs`: liest `concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")` und prüft, dass `[dependencies]` weder `ratatui`, `crossterm` noch `clap` nennt; die Pfad-Abhängigkeit darf sein. Zusätzlich als Falle: `src/application` enthält kein `ratatui`/`crossterm` (der bestehende Domain-Test bleibt).
+- [x] `README.md`: kurzer Abschnitt „Aufbau" (`crates/commitsmith-core` = Domain + Infra + terminalfreie Application; `crates/commitsmith-tui` = App, UI, CLI, Binary; Server/PWA folgen im eigenen Crate bzw. `web/`).
+- [x] Analyse-Doc: ein Satz unter den Entscheidungen, dass R1 als Scheibe 6 umgesetzt ist (Stand-Datum).
+- [x] Gate, Commit: `test: guard the core manifest against terminal deps`.
+- [x] Plan-Häkchen in `docs:`-Commit, Push, PR, CI, Reviewer.
 
 ---
 
