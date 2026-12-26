@@ -694,3 +694,98 @@ fn the_new_branch_box_keeps_a_long_name_inside() {
         "the tail of the name is shown"
     );
 }
+
+// --- slice 4: history, details, release ------------------------------------------------
+
+use crate::domain::history::PastCommit;
+use crate::domain::release::ReleasePlan;
+
+fn log_entry(n: u32, kind: &str, summary: &str) -> PastCommit {
+    PastCommit {
+        short_id: format!("{n:07x}"),
+        id: format!("{n:07x}deadbeef"),
+        author: "Marc".to_string(),
+        date: "2026-12-26".to_string(),
+        summary: summary.to_string(),
+        body: String::new(),
+        kind: Some(kind.to_string()),
+        ..PastCommit::default()
+    }
+}
+
+fn history_app(commits: Vec<PastCommit>) -> App {
+    let mut app = app();
+    app.set_history(commits.clone());
+    app.set_plan(ReleasePlan::build(None, commits), false);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Log);
+    app
+}
+
+#[test]
+fn the_history_section_shows_the_log_details_and_the_release() {
+    let commits = vec![
+        log_entry(1, "feat", "add a thing"),
+        log_entry(2, "fix", "repair the thing"),
+    ];
+    let terminal = render(&history_app(commits), 120, 34);
+    let frame = text(&terminal);
+    for wanted in [
+        "log · 2",
+        "feat add a thing",
+        "details",
+        "feat: add a thing",
+        "release",
+        "0.1.0",
+        "- add a thing",
+    ] {
+        assert!(frame.contains(wanted), "missing {wanted:?}:\n{frame}");
+    }
+}
+
+#[test]
+fn a_long_log_scrolls_to_keep_the_selection() {
+    let commits: Vec<PastCommit> = (1..=30)
+        .map(|n| log_entry(n, "feat", &format!("change {n}")))
+        .collect();
+    let mut app = history_app(commits);
+    press(&mut app, Code::End);
+    let terminal = render(&app, 60, 20);
+    let frame = text(&terminal);
+    assert!(
+        frame.contains("000001e"),
+        "the last row is visible:\n{frame}"
+    );
+    assert!(
+        frame.contains("feat: change 30"),
+        "details show it:\n{frame}"
+    );
+    assert!(
+        !frame.contains("0000001"),
+        "the top scrolled away:\n{frame}"
+    );
+}
+
+#[test]
+fn the_release_pane_takes_the_focus_style() {
+    let mut app = history_app(vec![log_entry(1, "feat", "add a thing")]);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Release);
+    let footer = footer_row(&render(&app, 100, 30));
+    assert!(footer.contains("scroll"), "{footer:?}");
+    assert!(footer.contains("back"), "{footer:?}");
+}
+
+#[test]
+fn an_empty_history_says_so() {
+    let mut app = app();
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    let frame = text(&render(&app, 100, 30));
+    for wanted in ["no commits yet", "nothing selected", "no plan yet"] {
+        assert!(frame.contains(wanted), "missing {wanted:?}:\n{frame}");
+    }
+}

@@ -59,7 +59,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             None
         }
         Section::History => {
-            draw_content(frame, app, content);
+            draw_history(frame, app, content);
             None
         }
     };
@@ -189,6 +189,111 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect, diff: &DiffPane) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The history section: the log on the left; the selected commit's details and
+/// the release text on the right.
+fn draw_history(frame: &mut Frame, app: &App, area: Rect) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(44), Constraint::Min(0)]).areas(area);
+    let title = format!("log · {}", app.history().len());
+    let rows = app.log_rows();
+    if rows.is_empty() {
+        let block = panel(&title, app.focus() == Focus::Log);
+        frame.render_widget(
+            Paragraph::new(Line::styled("no commits yet", theme::muted())).block(block),
+            left,
+        );
+    } else {
+        draw_list(
+            frame,
+            left,
+            &title,
+            &rows,
+            app.history_view().selected,
+            app.focus() == Focus::Log,
+        );
+    }
+    let [top, bottom] =
+        Layout::vertical([Constraint::Percentage(42), Constraint::Min(0)]).areas(right);
+    draw_details(frame, app, top);
+    draw_release(frame, app, bottom);
+}
+
+/// The selected commit: header, body, author and what the rules say about it.
+fn draw_details(frame: &mut Frame, app: &App, area: Rect) {
+    let lines = app.detail_lines();
+    if lines.is_empty() {
+        let block = panel("details", false);
+        frame.render_widget(
+            Paragraph::new(Line::styled("nothing selected", theme::muted())).block(block),
+            area,
+        );
+        return;
+    }
+    let findings = lines
+        .iter()
+        .filter(|line| line.starts_with('✗') || line.starts_with('▲'))
+        .count();
+    let title = if findings == 0 {
+        "details".to_string()
+    } else {
+        format!("details · {}", text::plural(findings, "issue"))
+    };
+    let block = panel(&title, false);
+    let rendered: Vec<Line> = lines
+        .iter()
+        .map(|line| {
+            let style = if line.starts_with('✗') {
+                theme::bad()
+            } else if line.starts_with('▲') {
+                theme::warn()
+            } else if line.starts_with('✓') {
+                theme::ok()
+            } else {
+                theme::hint()
+            };
+            Line::from(Span::styled(line.clone(), style))
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(rendered)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        area,
+    );
+}
+
+/// The release text: the headline first, then the section the plan would write.
+fn draw_release(frame: &mut Frame, app: &App, area: Rect) {
+    let block = panel("release", app.focus() == Focus::Release);
+    let lines = app.release_lines();
+    if lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::styled("no plan yet", theme::muted())).block(block),
+            area,
+        );
+        return;
+    }
+    let visible = area.height.saturating_sub(2) as usize;
+    let scroll = app.history_view().scroll.min(lines.len().saturating_sub(1));
+    let rendered: Vec<Line> = lines
+        .iter()
+        .skip(scroll)
+        .take(visible)
+        .enumerate()
+        .map(|(index, line)| {
+            let style = if scroll + index == 0 {
+                theme::accent()
+            } else if line.starts_with('#') {
+                theme::bright()
+            } else {
+                theme::hint()
+            };
+            Line::from(Span::styled(line.clone(), style))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(rendered).block(block), area);
 }
 
 /// The new-branch line, centred; returns where the cursor sits in the typed
@@ -323,17 +428,6 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
         }
     }
     frame.render_widget(Paragraph::new(lines).block(block), area);
-}
-
-/// The selected section's panel; the skeleton has nothing to put inside yet.
-fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
-    let block = panel(app.section().label(), app.focus() != Focus::Sidebar);
-    frame.render_widget(
-        Paragraph::new(Line::styled(EMPTY, theme::muted()))
-            .centered()
-            .block(block),
-        area,
-    );
 }
 
 /// The composer: the form on top, the preview and the checks underneath.
