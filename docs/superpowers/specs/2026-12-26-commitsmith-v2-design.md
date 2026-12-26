@@ -250,3 +250,8 @@ Antworten stehen oben im Text, hier die Kurzform:
 - **Slice-Reihenfolge:** beim Bauenden (hier: 1 → 5), TDD/DDD — jede Scheibe beginnt mit
   Domain-Tests.
 - **Sidebar-Labels:** kurz und prägnant, für den Anfang die V1-Namen.
+- **Abschluss im Composer (bestätigt 26.12.):** `Enter` im Prüf-Pane committet nur mit
+  `--commit`/`-c`; ohne Flag geht die Nachricht auf stdout, der Prüf-Pane sagt
+  `Enter: write` statt `Enter: commit`. Vor der Validierung läuft `domain::repair` über
+  die gerenderte Nachricht (Punkt am Ende, Typ/Scope klein, Abstände), die Korrekturen
+  stehen als `fixed: …` im Prüf-Pane.

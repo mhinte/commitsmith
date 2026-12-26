@@ -6,11 +6,11 @@ use ratatui::backend::TestBackend;
 use super::{MIN_HEIGHT, MIN_WIDTH, SIDEBAR_WIDTH, TOO_SMALL, draw};
 use crate::application::input::{Code, Key, Modifiers};
 use crate::application::repo::RepoInfo;
-use crate::application::{App, Focus};
+use crate::application::{App, Field, Focus};
 use crate::infrastructure::config::Config;
 
 fn app() -> App {
-    App::new(Config::conventional(), None)
+    App::new(Config::conventional(), None, false)
 }
 
 fn app_in_repo() -> App {
@@ -20,6 +20,7 @@ fn app_in_repo() -> App {
             root: PathBuf::from("/tmp/example"),
             branch: "main".to_string(),
         }),
+        false,
     )
 }
 
@@ -106,7 +107,7 @@ fn the_content_block_is_titled_with_the_section() {
 #[test]
 fn the_footer_names_the_branch() {
     let terminal = render(&app_in_repo(), 80, 24);
-    let footer = row(&terminal, 23);
+    let footer = footer_row(&terminal);
     assert!(footer.contains("main"), "footer was {footer:?}");
     assert!(footer.contains("Esc"), "footer was {footer:?}");
 }
@@ -114,7 +115,7 @@ fn the_footer_names_the_branch() {
 #[test]
 fn the_footer_says_no_git_repository_without_a_repo() {
     let terminal = render(&app(), 80, 24);
-    assert!(row(&terminal, 23).contains("no git repository"));
+    assert!(footer_row(&terminal).contains("no git repository"));
 }
 
 #[test]
@@ -144,7 +145,7 @@ fn the_content_panel_takes_the_focus_style() {
     let mut app = app();
     assert_eq!(app.focus(), Focus::Sidebar);
     press(&mut app, Code::Enter);
-    assert_eq!(app.focus(), Focus::Content);
+    assert_eq!(app.focus(), Focus::Field(crate::application::Field::Type));
     let before = render(&app, 80, 24);
     let buffer = before.backend().buffer();
     assert_eq!(
@@ -156,5 +157,340 @@ fn the_content_panel_takes_the_focus_style() {
         buffer[(0, 0)].style().fg,
         super::theme::idle_panel().fg,
         "the sidebar border goes idle"
+    );
+}
+
+fn type_subject(app: &mut App, text: &str) {
+    press(app, Code::Enter);
+    press(app, Code::Tab);
+    press(app, Code::Tab);
+    for c in text.chars() {
+        press(app, Code::Char(c));
+    }
+}
+
+#[test]
+fn the_commit_section_shows_form_preview_and_checks() {
+    let terminal = render(&app(), 80, 24);
+    let frame = text(&terminal);
+    for needle in [
+        "compose",
+        "preview",
+        "checks",
+        "type",
+        "scope",
+        "subject",
+        "body",
+        "footer",
+        "breaking",
+        "reuse",
+        "Enter: write",
+    ] {
+        assert!(frame.contains(needle), "missing {needle:?} in\n{frame}");
+    }
+}
+
+#[test]
+fn the_focused_field_is_marked() {
+    let mut app = app();
+    press(&mut app, Code::Enter);
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(
+        frame.contains("▌ [ feat ]"),
+        "the type row is lit:\n{frame}"
+    );
+}
+
+#[test]
+fn the_subject_counter_sits_on_the_subject_row() {
+    let mut app = app();
+    type_subject(&mut app, "add");
+    let terminal = render(&app, 80, 24);
+    let counter_row = (0..24)
+        .map(|y| row(&terminal, y))
+        .find(|line| line.contains("3/72"))
+        .expect("the counter is drawn");
+    assert!(counter_row.contains("subject"), "row was {counter_row:?}");
+}
+
+#[test]
+fn the_preview_shows_the_rendered_message() {
+    let mut app = app();
+    type_subject(&mut app, "add the thing");
+    let terminal = render(&app, 80, 24);
+    let preview = find(&terminal, "preview").expect("preview is drawn");
+    let message = find(&terminal, "feat: add the thing").expect("the message is rendered");
+    assert!(
+        message.1 > preview.1,
+        "the message sits below the preview title"
+    );
+}
+
+#[test]
+fn the_checks_list_names_the_field_and_the_problem() {
+    let terminal = render(&app(), 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains("✗"), "{frame}");
+    assert!(frame.contains("empty: say what changes"), "{frame}");
+}
+
+#[test]
+fn the_cursor_is_placed_in_the_focused_text_field() {
+    let mut app = app();
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Tab);
+    let terminal = render(&app, 80, 24);
+    let position = terminal.backend().cursor_position();
+    assert_eq!(
+        (position.x, position.y),
+        (SIDEBAR_WIDTH + 1 + super::form::VALUE_OFFSET, 2),
+        "the cursor sits at the value column of the scope row"
+    );
+    assert!(terminal.backend().cursor_visible());
+    assert_eq!(app.focus(), Focus::Field(Field::Scope));
+}
+
+#[test]
+fn the_type_field_has_no_terminal_cursor() {
+    let mut app = app();
+    press(&mut app, Code::Enter);
+    let terminal = render(&app, 80, 24);
+    assert!(!terminal.backend().cursor_visible());
+}
+
+#[test]
+fn an_open_overlay_leaves_no_field_lit() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    let terminal = render(&app, 80, 24);
+    assert!(!terminal.backend().cursor_visible());
+    let frame = text(&terminal);
+    assert!(
+        !frame.contains("▌ ["),
+        "no field marker behind the picker:\n{frame}"
+    );
+}
+
+#[test]
+fn the_multiline_window_follows_the_cursor() {
+    let mut app = app();
+    walk_to(&mut app, Focus::Field(Field::Body));
+    for line in ["alpha", "beta", "gamma", "delta"] {
+        for c in line.chars() {
+            press(&mut app, Code::Char(c));
+        }
+        press(&mut app, Code::Enter);
+    }
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(
+        frame.contains("delta"),
+        "the line being written is shown:\n{frame}"
+    );
+    assert!(!frame.contains("alpha"), "the window scrolled:\n{frame}");
+    assert!(terminal.backend().cursor_visible());
+}
+
+#[test]
+fn the_checks_title_counts_one_error_in_the_singular() {
+    let terminal = render(&app(), 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains("checks · 1 error · 0 warnings"), "{frame}");
+}
+
+#[test]
+fn the_empty_sections_do_not_advertise_dead_keys() {
+    let mut app = app();
+    press(&mut app, Code::Down);
+    let terminal = render(&app, 80, 24);
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("quit"), "{footer:?}");
+    assert!(!footer.contains("open"), "{footer:?}");
+    assert!(!footer.contains("Tab"), "{footer:?}");
+}
+
+fn footer_row(terminal: &Terminal<TestBackend>) -> String {
+    row(terminal, terminal.backend().buffer().area.height - 1)
+}
+
+#[test]
+fn an_empty_composer_shows_the_placeholder() {
+    let terminal = render(&app(), 80, 24);
+    assert!(text(&terminal).contains("start with a subject"));
+}
+
+fn past(short: &str, query: &str, summary: &str) -> crate::domain::history::PastCommit {
+    crate::domain::history::PastCommit {
+        short_id: short.to_string(),
+        id: format!("{short}0000000000000000000000000000000000000000"),
+        summary: summary.to_string(),
+        kind: Some(query.to_string()),
+        ..crate::domain::history::PastCommit::default()
+    }
+}
+
+fn app_with_history(history: Vec<crate::domain::history::PastCommit>) -> App {
+    let mut app = app();
+    app.set_history(history);
+    app
+}
+
+/// Walks from the sidebar to `target` with Tab.
+fn walk_to(app: &mut App, target: Focus) {
+    for _ in 0..12 {
+        press(app, Code::Tab);
+        if app.focus() == target {
+            return;
+        }
+    }
+    panic!("did not reach {target:?}, stopped at {:?}", app.focus());
+}
+
+fn open_type_picker(app: &mut App) {
+    press(app, Code::Enter);
+    press(app, Code::Enter);
+}
+
+#[test]
+fn the_type_picker_lists_types_with_emoji() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains(" type "), "{frame}");
+    assert!(frame.contains("▸ 1 feat"), "{frame}");
+    assert!(frame.contains('✨'), "{frame}");
+    assert!(frame.contains("a new feature"), "{frame}");
+}
+
+#[test]
+fn the_reuse_list_shows_commit_labels_and_marks_the_selection() {
+    let mut app = app_with_history(vec![
+        past("abc0001", "feat", "speed it up"),
+        past("abc0002", "fix", "repair the route"),
+    ]);
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains(" reuse "), "{frame}");
+    assert!(frame.contains("▸ abc0001"), "{frame}");
+    assert!(frame.contains("abc0002"), "{frame}");
+    assert!(frame.contains("repair the route"), "{frame}");
+}
+
+#[test]
+fn the_reuse_list_scrolls_to_keep_the_selection_visible() {
+    let history: Vec<_> = (0..50)
+        .map(|index| {
+            past(
+                &format!("abc{index:04}"),
+                "feat",
+                &format!("item-{index:02}"),
+            )
+        })
+        .collect();
+    let mut app = app_with_history(history);
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    for _ in 0..40 {
+        press(&mut app, Code::Down);
+    }
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains("item-40"), "{frame}");
+    assert!(
+        !frame.contains("item-00"),
+        "the top scrolled away:\n{frame}"
+    );
+    assert!(frame.contains("▸ abc0040"), "{frame}");
+}
+
+#[test]
+fn the_footer_names_the_keys_of_the_focused_element() {
+    let mut app = app();
+    let mut terminal = render(&app, 80, 24);
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("section"), "sidebar footer: {footer:?}");
+    assert!(footer.contains("quit"), "sidebar footer: {footer:?}");
+
+    press(&mut app, Code::Enter);
+    terminal = render(&app, 80, 24);
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("pick"), "type footer: {footer:?}");
+    assert!(!footer.contains("section"), "type footer: {footer:?}");
+
+    walk_to(&mut app, Focus::Checks);
+    terminal = render(&app, 80, 24);
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("write"), "checks footer: {footer:?}");
+
+    let mut committing = App::new(Config::conventional(), None, true);
+    walk_to(&mut committing, Focus::Checks);
+    let terminal = render(&committing, 80, 24);
+    assert!(footer_row(&terminal).contains("commit"));
+}
+
+#[test]
+fn a_picker_over_a_tiny_terminal_does_not_panic() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    let terminal = render(&app, 40, 10);
+    let frame = text(&terminal);
+    assert!(frame.contains(TOO_SMALL));
+}
+
+/// A commit that fills the form: three body rows, a two-line footer and a
+/// breaking change that wraps to three rows.
+fn filled_app() -> App {
+    let mut config = Config::conventional();
+    config.co_author_name = Some("Marc Hinte".to_string());
+    let mut app = App::new(
+        config,
+        Some(RepoInfo {
+            root: PathBuf::from("/tmp/example"),
+            branch: "feature/ABC-12".to_string(),
+        }),
+        false,
+    );
+    walk_to(&mut app, Focus::Field(Field::Body));
+    for c in "one".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    for c in "two".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    press(&mut app, Code::Enter);
+    for c in "three".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    walk_to(&mut app, Focus::Field(Field::Breaking));
+    for c in "hooks now receive the raw list and the old shape is gone, please migrate scripts to the new one today for sure".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    app
+}
+
+#[test]
+fn the_focused_row_stays_visible_at_the_smallest_terminal() {
+    let mut app = filled_app();
+    assert!(
+        app.value(Field::Breaking).chars().count() > 104,
+        "wraps to three rows"
+    );
+    walk_to(&mut app, Focus::Reuse);
+    assert_eq!(app.focus(), Focus::Reuse);
+    let terminal = render(&app, MIN_WIDTH, MIN_HEIGHT);
+    let frame = text(&terminal);
+    assert!(
+        frame.contains("reuse"),
+        "the focused row is drawn:\n{frame}"
+    );
+    assert!(frame.contains("pick an earlier commit"), "{frame}");
+    assert!(
+        frame.contains("Enter: write"),
+        "the prompt is on screen:\n{frame}"
     );
 }

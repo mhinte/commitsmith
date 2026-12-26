@@ -4,6 +4,7 @@
 //! belongs to the selected one, and the footer carries the repository and the
 //! keys that work right now.
 
+pub mod form;
 pub mod input;
 pub mod theme;
 
@@ -16,12 +17,14 @@ use std::time::Duration;
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
-use crate::application::{App, Focus, Section};
+use crate::application::{App, Field, Focus, Section};
+use crate::domain::text;
+use crate::domain::validate::{self, Severity};
 
 /// Width of the sidebar; wide enough for the longest label plus its marker.
 pub const SIDEBAR_WIDTH: u16 = 14;
@@ -31,8 +34,6 @@ pub const MIN_WIDTH: u16 = 60;
 pub const MIN_HEIGHT: u16 = 20;
 /// What a terminal below the minimum gets.
 pub const TOO_SMALL: &str = "terminal too small (60x20 needed)";
-/// The keys that work in the sidebar.
-const KEYS: &str = "Tab focus · Enter open · Esc back/quit";
 /// The marker in front of the selected section.
 const MARKER: &str = "▸ ";
 
@@ -50,8 +51,61 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let [sidebar, content] =
         Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(0)]).areas(main);
     draw_sidebar(frame, app, sidebar);
-    draw_content(frame, app, content);
+    let cursor = match app.section() {
+        Section::Commit => draw_compose(frame, app, content),
+        Section::Branches | Section::History => {
+            draw_content(frame, app, content);
+            None
+        }
+    };
     draw_footer(frame, app, footer);
+    draw_overlay(frame, app);
+    if app.overlay().is_none() {
+        if let Some((x, y)) = cursor {
+            frame.set_cursor_position(Position::new(x, y));
+        }
+    }
+}
+
+/// The modal list, centred over whatever the section shows; the window follows
+/// the selection so the marked row stays visible.
+fn draw_overlay(frame: &mut Frame, app: &App) {
+    let Some(overlay) = app.overlay() else {
+        return;
+    };
+    let rows = app.overlay_rows();
+    let area = frame.area();
+    let width = area.width.saturating_sub(8).min(56);
+    let height = (rows.len() as u16 + 2).min(area.height.saturating_sub(2));
+    let popup = Rect::new(
+        area.x + (area.width.saturating_sub(width)) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::focused_panel())
+        .title(format!(" {} ", overlay.title()))
+        .title_style(theme::focused_label());
+    let visible = height.saturating_sub(2) as usize;
+    let selected = overlay.selected();
+    let offset = selected.saturating_sub(visible.saturating_sub(1));
+    let lines: Vec<Line> = rows
+        .iter()
+        .skip(offset)
+        .take(visible)
+        .enumerate()
+        .map(|(index, row)| {
+            if offset + index == selected {
+                Line::from(Span::styled(format!("▸ {row}"), theme::focused_row()))
+            } else {
+                Line::from(Span::styled(format!("  {row}"), theme::hint()))
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 /// Draws and handles keys until the app says it is done.
@@ -109,7 +163,7 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
 
 /// The selected section's panel; the skeleton has nothing to put inside yet.
 fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
-    let block = panel(app.section().label(), app.focus() == Focus::Content);
+    let block = panel(app.section().label(), app.focus() != Focus::Sidebar);
     frame.render_widget(
         Paragraph::new(Line::styled(EMPTY, theme::muted()))
             .centered()
@@ -118,9 +172,99 @@ fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+/// The composer: the form on top, the preview and the checks underneath.
+fn draw_compose(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
+    let budget = area.height.saturating_sub(form::LOWER_MIN_ROWS).max(1);
+    let (form_height, cap) = form::fit(app, area, budget);
+    let [top, lower] =
+        Layout::vertical([Constraint::Length(form_height), Constraint::Min(0)]).areas(area);
+    let [preview_area, checks_area] =
+        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(lower);
+    let cursor = form::draw_form(frame, app, top, cap);
+    draw_preview(frame, app, preview_area);
+    draw_checks(frame, app, checks_area);
+    cursor
+}
+
+/// What the message will look like.
+fn draw_preview(frame: &mut Frame, app: &App, area: Rect) {
+    let block = panel("preview", false);
+    let empty =
+        app.value(Field::Subject).trim().is_empty() && app.value(Field::Scope).trim().is_empty();
+    let paragraph = if empty {
+        Paragraph::new(Line::styled("start with a subject", theme::muted()))
+    } else {
+        Paragraph::new(app.form().commit().render()).wrap(Wrap { trim: false })
+    };
+    frame.render_widget(paragraph.block(block), area);
+}
+
+/// The checks: what the repair fixed, what is wrong, and the key that finishes.
+fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
+    let (errors, warnings) = validate::count(app.issues());
+    let focused = app.focus() == Focus::Checks;
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(form::border_style(focused))
+        .title(format!(
+            " checks · {} · {} ",
+            text::plural(errors, "error"),
+            text::plural(warnings, "warning")
+        ))
+        .title_style(form::title_style(focused));
+    let mut lines: Vec<Line> = Vec::new();
+    for fix in app.fixes() {
+        lines.push(Line::from(vec![
+            Span::styled(" ✓ ", theme::ok()),
+            Span::styled(format!("fixed: {fix}"), theme::hint()),
+        ]));
+    }
+    if app.issues().is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled(" ✓ ", theme::ok()),
+            Span::styled("ready to commit", theme::ok()),
+        ]));
+    } else {
+        for issue in app.issues() {
+            let (symbol, style) = match issue.severity {
+                Severity::Error => ("✗", theme::bad()),
+                Severity::Warning => ("!", theme::warn()),
+                Severity::Info => ("·", theme::hint()),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!(" {symbol} "), style),
+                Span::styled(format!("{:<8}", issue.field), theme::muted()),
+                Span::styled(issue.message.clone(), theme::hint()),
+            ]));
+        }
+    }
+    let prompt_style = if focused {
+        theme::focused_label()
+    } else {
+        theme::muted()
+    };
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        format!(" {}", app.prompt()),
+        prompt_style,
+    )));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        area,
+    );
+}
+
 /// Repository on the left, keys on the right.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let keys_width = KEYS.chars().count() as u16;
+    let hints = app
+        .key_hints()
+        .into_iter()
+        .map(|(key, label)| format!("{key} {label}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let keys_width = (hints.chars().count() as u16).min(area.width);
     let [left, right] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(keys_width)]).areas(area);
     let repository = match app.repo() {
@@ -133,7 +277,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         left,
     );
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(KEYS, theme::muted()))).right_aligned(),
+        Paragraph::new(Line::from(Span::styled(hints, theme::muted()))).right_aligned(),
         right,
     );
 }
