@@ -1,0 +1,15 @@
+[package]
+name = "commitsmith"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Terminal UI for writing and linting Conventional Commits"
+license = "MIT"
+repository = "https://github.com/mhinte/commitsmith-v2"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+strip = true

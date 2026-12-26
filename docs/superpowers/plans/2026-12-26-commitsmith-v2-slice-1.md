@@ -64,17 +64,15 @@ repository = "https://github.com/mhinte/commitsmith-v2"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-conventional_commit_parser = "0.9"
-indexmap = "2"
-ratatui = "0.30"
-serde = { version = "1", features = ["derive"] }
-toml = "1"
-unicode-width = "0.2"
 
 [profile.release]
 lto = "thin"
 strip = true
 ```
+
+Weitere Abhängigkeiten kommen erst mit dem Task, der sie braucht (`rustc 1.100` warnt
+sonst bei jedem Build über unbenutzte Dependencies): Task 2 `conventional_commit_parser`,
+`indexmap`, `unicode-width`; Task 3 `serde`, `toml`; Task 6 `ratatui`.
 
 `cp ../commitsmith/LICENSE LICENSE`. `README.md`: Überschrift `# commitsmith`, ein Satz
 („Terminal UI for writing and linting Conventional Commits. V2 in progress — see
