@@ -13,9 +13,9 @@ use ratatui::crossterm::event::{
 use crate::application::input::{Code, Key, Modifiers};
 
 /// Translate a terminal key event. `None` means "the rules do not handle this".
-pub fn translate(event: KeyEvent) -> Option<Key> {
+pub(crate) fn translate(event: KeyEvent) -> Option<Key> {
     // Terminals report press, repeat and release; only the press is a decision.
-    if event.kind == KeyEventKind::Release {
+    if event.kind != KeyEventKind::Press {
         return None;
     }
     let code = match event.code {
@@ -84,6 +84,13 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_is_not_a_decision_either() {
+        let mut event = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+        event.kind = KeyEventKind::Repeat;
+        assert_eq!(translate(event), None, "holding a key does not repeat it");
+    }
+
+    #[test]
     fn keys_the_rules_never_see_are_dropped_here() {
         for code in [
             KeyCode::F(5),
@@ -103,6 +110,7 @@ mod tests {
         // The list mirrors `input::Code`; a new variant there without a line
         // here would be a key that silently does nothing.
         for (terminal, own) in [
+            (KeyCode::Char('x'), Code::Char('x')),
             (KeyCode::Enter, Code::Enter),
             (KeyCode::Tab, Code::Tab),
             (KeyCode::BackTab, Code::BackTab),

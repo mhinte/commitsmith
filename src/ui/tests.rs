@@ -34,9 +34,13 @@ fn render(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
 }
 
 fn row(terminal: &Terminal<TestBackend>, y: u16) -> String {
+    row_cells(terminal, y).concat()
+}
+
+fn row_cells(terminal: &Terminal<TestBackend>, y: u16) -> Vec<String> {
     let buffer = terminal.backend().buffer();
     (0..buffer.area.width)
-        .map(|x| buffer[(x, y)].symbol())
+        .map(|x| buffer[(x, y)].symbol().to_string())
         .collect()
 }
 
@@ -85,9 +89,18 @@ fn the_content_block_is_titled_with_the_section() {
     let mut app = app();
     press(&mut app, Code::Down);
     let terminal = render(&app, 80, 24);
-    let top = row(&terminal, 0);
-    assert!(top[..SIDEBAR_WIDTH as usize].contains("commitsmith"));
-    assert!(top[SIDEBAR_WIDTH as usize..].contains("branches"));
+    let cells = row_cells(&terminal, 0);
+    let split = SIDEBAR_WIDTH as usize;
+    let sidebar: String = cells[..split].concat();
+    let content: String = cells[split..].concat();
+    assert!(
+        sidebar.contains("commitsmith"),
+        "sidebar title was {sidebar:?}"
+    );
+    assert!(
+        content.contains("branches"),
+        "content title was {content:?}"
+    );
 }
 
 #[test]
@@ -134,6 +147,14 @@ fn the_content_panel_takes_the_focus_style() {
     assert_eq!(app.focus(), Focus::Content);
     let before = render(&app, 80, 24);
     let buffer = before.backend().buffer();
-    let border = buffer[(SIDEBAR_WIDTH, 0)].style().fg;
-    assert_eq!(border, Some(ratatui::style::Color::Cyan));
+    assert_eq!(
+        buffer[(SIDEBAR_WIDTH, 0)].style().fg,
+        super::theme::focused_panel().fg,
+        "the content border takes the focus colour"
+    );
+    assert_eq!(
+        buffer[(0, 0)].style().fg,
+        super::theme::idle_panel().fg,
+        "the sidebar border goes idle"
+    );
 }

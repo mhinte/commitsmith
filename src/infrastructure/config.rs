@@ -73,7 +73,6 @@ pub struct Config {
     pub branch_template: String,
     /// Add `Co-authored-by: <name>` to a new message's footer.
     pub co_author: bool,
-    /// Which keys the footer leads with: `default` or `ide`.
     /// Text after `Co-authored-by: `; falls back to the handle from setup.
     pub co_author_name: Option<String>,
     /// Where the values came from, for `commitsmith config`.
@@ -249,8 +248,13 @@ impl Config {
         let mut warnings = Vec::new();
 
         for path in Self::candidate_paths(cwd) {
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    warnings.push(format!("ignoring {}: {error}", path.display()));
+                    continue;
+                }
             };
             match toml::from_str::<ConfigFile>(&text) {
                 Ok(file) => {
@@ -911,6 +915,19 @@ mod tests {
             .iter()
             .any(|warning| warning.contains(".commitsmith.toml"));
         assert!(reported, "the broken file is named: {warnings:?}");
+        assert!(!config.types().is_empty(), "the defaults still apply");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_project_file_that_is_not_utf8_is_reported_and_ignored() {
+        let dir = temp("not-utf8");
+        std::fs::write(dir.join(".commitsmith.toml"), [0xff, 0xfe, 0x00]).unwrap();
+        let (config, warnings) = Config::load(&dir);
+        let reported = warnings
+            .iter()
+            .any(|warning| warning.contains(".commitsmith.toml"));
+        assert!(reported, "the unreadable file is named: {warnings:?}");
         assert!(!config.types().is_empty(), "the defaults still apply");
         std::fs::remove_dir_all(&dir).ok();
     }
