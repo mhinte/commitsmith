@@ -110,7 +110,7 @@ async fn without_an_open_repository_snapshot_is_a_409_and_repos_lists_the_allowl
 
     // A path outside the allowlist is refused.
     let elsewhere = repository("elsewhere");
-    let body = format!("{{\"repo\": \"{}\"}}", elsewhere.display());
+    let body = serde_json::json!({"repo": elsewhere.display().to_string()}).to_string();
     let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -119,7 +119,7 @@ async fn without_an_open_repository_snapshot_is_a_409_and_repos_lists_the_allowl
     );
 
     // Opening the listed one works and marks it in the list.
-    let body = format!("{{\"repo\": \"{}\"}}", good.display());
+    let body = serde_json::json!({"repo": good.display().to_string()}).to_string();
     let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["revision"], 0);
@@ -136,7 +136,7 @@ async fn without_an_open_repository_snapshot_is_a_409_and_repos_lists_the_allowl
 async fn the_action_flow_changes_the_snapshot_and_answers_with_errors_as_json() {
     let dir = repository("actions");
     let router = app(&[dir.display().to_string()]);
-    let open = format!("{{\"repo\": \"{}\"}}", dir.display());
+    let open = serde_json::json!({"repo": dir.display().to_string()}).to_string();
     let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
     assert_eq!(status, StatusCode::OK);
 
@@ -231,7 +231,7 @@ async fn opening_a_second_repository_closes_the_first() {
     let second = repository("second");
     let router = app(&[first.display().to_string(), second.display().to_string()]);
     for dir in [&first, &second] {
-        let body = format!("{{\"repo\": \"{}\"}}", dir.display());
+        let body = serde_json::json!({"repo": dir.display().to_string()}).to_string();
         let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
