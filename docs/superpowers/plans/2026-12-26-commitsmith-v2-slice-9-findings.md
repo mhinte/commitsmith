@@ -90,26 +90,54 @@ Export ohne Mojibake und etwas mehr Farbe.
 
 ## Tasks
 
-- [ ] **Task 1 — Kommando-Modell.** `Focus::Checks` entfernen; `Ctrl+C` →
+- [x] **Task 1 — Kommando-Modell.** `Focus::Checks` entfernen; `Ctrl+C` →
   `finish()` (Sektion Commit, ohne Overlay/NewBranch); Pfeile klemmen, Tab
   wrappt; Sidebar-Tab inert; `Field::hint(Scope)` neutral; `prompt()` „Ctrl+C
   commit/write"; `key_hints` in jedem Feld mit Ctrl+C, ohne Checks; Tests
   (`walk_to` beginnt mit Enter).
-- [ ] **Task 2 — Branches.** `theme::{head, remote, nav}`; `StagedState`-analog
+- [x] **Task 2 — Branches.** `theme::{head, remote, nav}`; `StagedState`-analog
   `BranchState { Head, Remote, Local }` + `App::branch_states()`; `branch_rows`
   nur mit Sync-Label, wenn `upstream.is_some()`; `draw_list` nutzt die Styles
   für die Branches.
-- [ ] **Task 3 — New-Branch-Popup mit Ticket.** `NewBranch { kind, focus,
+- [x] **Task 3 — New-Branch-Popup mit Ticket.** `NewBranch { kind, focus,
   ticket, ticket_cursor, text, cursor }`, `focused_name(ticket_prefix) ->
   Result<String, String>`; Tab/Shift+Tab über die drei Felder, ←/→ Typ im
   type-Feld; Popup 5 Zeilen mit Vorschau-Prefix; Tests (Name mit Ticket, ohne
   Ticket, Slug mit Leerzeichen, ungültiges Ticket hält das Popup offen).
-- [ ] **Task 4 — Scrollbar + Release-Export.** `scrollbar()` mit
+- [x] **Task 4 — Scrollbar + Release-Export.** `scrollbar()` mit
   `max_offset + 1`; `render_section` ASCII-Trenner + Test; Test: Scrollbar-
   Daumen sitzt am unteren Ende, wenn `offset == max_offset`.
-- [ ] **Task 5 — Farbe.** Sidebar `nav()`, Fußzeilen-Spans (Taste/Label),
+- [x] **Task 5 — Farbe.** Sidebar `nav()`, Fußzeilen-Spans (Taste/Label),
   evtl. Titel; UI-Tests prüfen Farben (Sidebar, Head-Zeile, Hints).
 - [ ] **Task 6 — Review** (read-only Subagent), Fixes, Gate, PR.
+
+## Umsetzung (26.12.)
+
+- **Kommando-Modell:** `Focus::Checks` ist entfernt; `COMMIT_STOPS` = Type,
+  Scope, Subject, Body, Footer, Breaking, Reuse (7). `Ctrl+C` ruft `finish()`
+  (nur Sektion Commit, nicht bei offenem Overlay/Popup); `prompt()` heißt
+  `Ctrl+C: write|commit`; `key_hints` nennen `Ctrl+C` in jedem Feld und auf der
+  Sidebar. `Tab`/`Shift+Tab` auf der Sidebar sind inert (nur `Enter` öffnet);
+  `step_focus` wrappt innerhalb der Sektion, `step_focus_clamped` ist der Weg
+  der Pfeile (↑ im Type-Feld inert, ↓ auf Reuse bleibt). `Field::hint(Scope)` =
+  `optional, the part it touches`; Picker-Hinweis nur in der Fußzeile, wenn
+  `config.scopes` gesetzt ist.
+- **Branches:** `BranchState {Head, Remote, Local}` + `App::branch_states`;
+  `theme::{head (grün bold), remote (blau), nav (cyan), key (cyan)}`. Sync-Label
+  nur noch bei `upstream.is_some()` und lokalen Branches (kein `–` mehr).
+- **New-Branch-Popup:** `NewBranch { kind, focus: BranchField{Type,Ticket,Name},
+  ticket, ticket_cursor, text, cursor }`, Start im Name-Feld, `Tab`/`Shift+Tab`
+  wechseln die Zeile, `←/→/↑/↓` wechseln den Typ in der type-Zeile; `Enter`
+  erzeugt `<type>[/<TicketId>]/<BranchSlug>` via `name(ticket_prefix)`; `lead()`
+  zeigt den kanonischen Ticket-Präfix (`1234` → `TICKET-1234`). Ungültiges
+  Ticket/Slug: Meldung, Popup bleibt. Der frühere Sonderweg „Name mit `/` roh"
+  ist entfernt (Ursache des Findings); `valid_new_name` bleibt in der Domain.
+  Popup 5 Zeilen (type/ticket/name), label+marker im Form-Layout.
+- **Scrollbar:** `ScrollbarState::new(max_offset + 1)` + `position.min(max_offset)`
+  + `viewport_content_length = visible`.
+- **Export:** `render_section` nutzt `## 0.2.0 - 2026-12-26` (ASCII-Hyphen).
+- **Farbe:** Sidebar-Fremdeinträge cyan; Footer-Hinweise als Spans (Taste cyan,
+  Label grau); Checks-Titel bleibt idle (kein Fokus mehr).
 
 ## Review Focus
 
