@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use commitsmith::application::{App, Effect};
-use commitsmith::infrastructure::config::Config;
-use commitsmith::infrastructure::git;
-use commitsmith::ui;
+use commitsmith_tui::app::App;
+use commitsmith_tui::application::Effect;
+use commitsmith_tui::infrastructure::config::Config;
+use commitsmith_tui::infrastructure::git;
+use commitsmith_tui::ui;
 
 #[derive(Debug, Parser)]
 #[command(

@@ -1,0 +1,18 @@
+[package]
+name = "commitsmith-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Terminal UI for writing and linting Conventional Commits"
+
+[[bin]]
+name = "commitsmith"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ratatui.workspace = true
+unicode-width.workspace = true
+commitsmith-core = { path = "../commitsmith-core" }

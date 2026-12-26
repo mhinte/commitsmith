@@ -1,13 +1,15 @@
-[package]
-name = "commitsmith"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Terminal UI for writing and linting Conventional Commits"
 license = "MIT"
 repository = "https://github.com/mhinte/commitsmith-v2"
 
-[dependencies]
+[workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
 conventional_commit_parser = "0.9"
 indexmap = "2"

@@ -535,7 +535,7 @@ fn an_empty_history_opens_no_overlay() {
 
 #[test]
 fn the_overlay_rows_carry_numbers_emoji_and_labels() {
-    use super::overlay::Overlay;
+    use crate::application::overlay::Overlay;
     let items = Config::conventional().types().to_vec();
     let with_emoji = Overlay::Type {
         items: items.clone(),

@@ -11,7 +11,8 @@ use ratatui::widgets::{Block, BorderType, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use super::theme;
-use crate::application::{App, Field, Focus};
+use crate::app::{App, Focus};
+use crate::application::Field;
 
 /// Width of the label column, wide enough for `breaking`.
 pub(crate) const LABEL_WIDTH: usize = 9;

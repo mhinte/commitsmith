@@ -4,9 +4,10 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::{MIN_HEIGHT, MIN_WIDTH, SIDEBAR_WIDTH, TOO_SMALL, draw};
+use crate::app::{App, Focus};
+use crate::application::Field;
 use crate::application::input::{Code, Key, Modifiers};
 use crate::application::repo::RepoInfo;
-use crate::application::{App, Field, Focus};
 use crate::domain::workspace::{BranchInfo, BranchOverview, ChangedFile, FileState};
 use crate::infrastructure::config::Config;
 
