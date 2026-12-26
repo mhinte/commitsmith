@@ -22,6 +22,7 @@ pub mod text;
 pub mod ticket;
 pub mod update;
 pub mod validate;
+pub mod workspace;
 
 pub use author::{AuthorSlug, AuthorSlugError};
 pub use branch::{BranchError, BranchKind, BranchTemplate, ConventionalBranchName};
