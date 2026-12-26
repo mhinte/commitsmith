@@ -17,10 +17,10 @@ pub struct Form {
     /// Cursor position per field, counted in characters, not bytes.
     cursors: [usize; Field::ALL.len()],
     /// True once the user chose a type; the branch must not override it.
-    pub(crate) type_touched: bool,
+    pub type_touched: bool,
     /// What the footer seeding last wrote, so a later suggestion may replace its
     /// own text but never what the user typed.
-    pub(crate) footer_seed: Option<String>,
+    pub footer_seed: Option<String>,
 }
 
 impl Form {
@@ -75,7 +75,7 @@ impl Form {
     }
 
     /// Write a picked value into a field and put the cursor behind it.
-    pub(crate) fn set(&mut self, field: Field, text: String) {
+    pub fn set(&mut self, field: Field, text: String) {
         *self.value_mut(field) = text;
         let len = self.value(field).chars().count();
         self.cursors[field.index()] = len;
@@ -92,13 +92,13 @@ impl Form {
     }
 
     /// Move to another field, keeping that field's cursor inside its text.
-    pub(crate) fn focus(&mut self, field: Field) {
+    pub fn focus(&mut self, field: Field) {
         self.clamp_cursor(field);
     }
 
     /// The type is a choice from a list that belongs to the config: the caller
     /// hands it in, the form only moves through it.
-    pub(crate) fn cycle_type(&mut self, types: &[String], forward: bool) -> bool {
+    pub fn cycle_type(&mut self, types: &[String], forward: bool) -> bool {
         if types.is_empty() {
             return false;
         }
@@ -112,7 +112,7 @@ impl Form {
         true
     }
 
-    pub(crate) fn move_cursor(&mut self, field: Field, delta: isize) {
+    pub fn move_cursor(&mut self, field: Field, delta: isize) {
         if field == Field::Type {
             return;
         }
@@ -126,7 +126,7 @@ impl Form {
     }
 
     /// Start of the line the cursor is on.
-    pub(crate) fn home(&mut self, field: Field) {
+    pub fn home(&mut self, field: Field) {
         if field == Field::Type {
             return;
         }
@@ -141,7 +141,7 @@ impl Form {
     }
 
     /// End of the line the cursor is on.
-    pub(crate) fn end(&mut self, field: Field) {
+    pub fn end(&mut self, field: Field) {
         if field == Field::Type {
             return;
         }
@@ -160,7 +160,7 @@ impl Form {
     /// Answers `false` when the move would leave the text (a one-line field, the
     /// first line upwards, the last line downwards): moving to another stop is
     /// the caller's decision, because only it knows the stops on screen.
-    pub(crate) fn line_move(&mut self, field: Field, delta: isize) -> bool {
+    pub fn line_move(&mut self, field: Field, delta: isize) -> bool {
         if !field.multiline() {
             return false;
         }
@@ -206,7 +206,7 @@ impl Form {
     }
 
     /// Insert one character at the cursor. `false` when the field takes no text.
-    pub(crate) fn insert(&mut self, field: Field, c: char) -> bool {
+    pub fn insert(&mut self, field: Field, c: char) -> bool {
         if field == Field::Type {
             return false;
         }
@@ -220,7 +220,7 @@ impl Form {
     }
 
     /// Remove the character before the cursor. `false` when there is none.
-    pub(crate) fn backspace(&mut self, field: Field) -> bool {
+    pub fn backspace(&mut self, field: Field) -> bool {
         if field == Field::Type {
             return false;
         }
@@ -237,7 +237,7 @@ impl Form {
     }
 
     /// Remove the character at the cursor. `false` when there is none.
-    pub(crate) fn delete(&mut self, field: Field) -> bool {
+    pub fn delete(&mut self, field: Field) -> bool {
         if field == Field::Type {
             return false;
         }

@@ -219,4 +219,10 @@ Protokoll ein paar Wochen im Alltag gehalten hat.
   Staging und Diff kommen später.
 - **Frontend: TypeScript mit Vite**, schlank.
 - Offen und beim Bauen zu klären: wo der Dienst läuft (lokal vs. Unraid) und der Zugang
-  (`localhost`/Tunnel vs. LAN mit TLS).
+  (`localhost`/Tunnel vs. LAN mit TLS). **Nachtrag:** Zugang für den Anfang `localhost`
+  (Marc, 26.12.), also kein TLS/Reverse-Proxy in der ersten Ausbaustufe.
+- **Umgesetzt (26.12., Scheibe 6):** R1 als Cargo-Workspace — `crates/commitsmith-core`
+  (Domain, Infrastruktur, terminalfreie Application: `form`, `history`, `workspace`,
+  `window`, `overlay`, `input`, `repo`; `Field` und `Effect`) und `crates/commitsmith-tui`
+  (`app` mit dem alten `App`, `ui`, `cli`, Binary `commitsmith`). Kern-Manifest ohne
+  `ratatui`/`crossterm`/`clap`, per Architekturtest abgesichert.

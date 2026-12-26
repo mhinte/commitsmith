@@ -22,9 +22,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
+use crate::app::{App, Focus, Section};
 use crate::application::window;
 use crate::application::workspace::DiffPane;
-use crate::application::{App, Effect, Field, Focus, Section};
+use crate::application::{Effect, Field};
 use crate::domain::text;
 use crate::domain::validate::{self, Severity};
 

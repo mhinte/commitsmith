@@ -1,6 +1,6 @@
 //! The keys the application understands, in its own words.
 //!
-//! The application used to import `ratatui::crossterm::event` directly: the core
+//! The application used to import the terminal's event types directly: the core
 //! logic knew the UI framework, and swapping the terminal backend would have
 //! touched the rules as well as the drawing. It also meant the rules saw things
 //! they have no opinion about — key release events, media keys, focus changes.
