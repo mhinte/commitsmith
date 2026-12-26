@@ -3,6 +3,8 @@
 
 use crate::domain::workspace::{BranchInfo, BranchOverview, ChangedFile};
 
+use super::window;
+
 /// The branches the list shows, with the selection.
 #[derive(Debug, Default, Clone)]
 pub struct BranchList {
@@ -10,6 +12,8 @@ pub struct BranchList {
     /// `(name, ahead, behind)` per branch with an upstream that exists.
     pub sync: Vec<(String, usize, usize)>,
     pub selected: usize,
+    /// The first row the pane shows; the selection drags it when it leaves.
+    pub offset: usize,
 }
 
 impl BranchList {
@@ -50,6 +54,13 @@ impl BranchList {
         self.selected = (self.selected as isize + delta).clamp(0, last) as usize;
     }
 
+    /// Brings the window along so the selection stays in view, and never past
+    /// the end of the list.
+    pub fn settle(&mut self, height: usize) {
+        self.offset = window::follow(self.offset, self.selected, height)
+            .min(window::max_offset(self.branches.len(), height));
+    }
+
     pub fn selected(&self) -> Option<&BranchInfo> {
         self.branches.get(self.selected)
     }
@@ -72,6 +83,8 @@ impl BranchList {
 pub struct Staging {
     pub files: Vec<ChangedFile>,
     pub selected: usize,
+    /// The first row the pane shows; the selection drags it when it leaves.
+    pub offset: usize,
 }
 
 impl Staging {
@@ -89,6 +102,13 @@ impl Staging {
     pub fn step(&mut self, delta: isize) {
         let last = self.last_index() as isize;
         self.selected = (self.selected as isize + delta).clamp(0, last) as usize;
+    }
+
+    /// Brings the window along so the selection stays in view, and never past
+    /// the end of the list.
+    pub fn settle(&mut self, height: usize) {
+        self.offset = window::follow(self.offset, self.selected, height)
+            .min(window::max_offset(self.files.len(), height));
     }
 
     pub fn selected(&self) -> Option<&ChangedFile> {
@@ -122,11 +142,5 @@ impl DiffPane {
             lines: text.lines().map(str::to_string).collect(),
             offset: 0,
         }
-    }
-
-    /// Scrolls by `delta` lines, stopping at both ends.
-    pub fn scroll(&mut self, delta: isize) {
-        let last = self.lines.len().saturating_sub(1) as isize;
-        self.offset = (self.offset as isize + delta).clamp(0, last.max(0)) as usize;
     }
 }

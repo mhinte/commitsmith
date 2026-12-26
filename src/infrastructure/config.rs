@@ -77,6 +77,12 @@ pub struct Config {
     pub co_author_name: Option<String>,
     /// Where the values came from, for `commitsmith config`.
     pub sources: Vec<PathBuf>,
+    /// Tag family the release notes count from, e.g. `tool-a-` for tags like
+    /// `tool-a-v1.2.0`; empty means every version tag counts.
+    pub release_tag_prefix: String,
+    /// Branch the `Branch` basis measures against; `None` means the first of
+    /// `main`, `master`, `origin/main`, `origin/master` that exists.
+    pub release_base_branch: Option<String>,
 }
 
 /// Handle from a full name: first two letters of the surname, first three of
@@ -221,6 +227,8 @@ impl Config {
             co_author_name: None,
             branch_template: "{type}/{author}/{ticket}/{slug}".to_string(),
             sources: Vec::new(),
+            release_tag_prefix: String::new(),
+            release_base_branch: None,
         }
     }
 
@@ -354,6 +362,13 @@ impl Config {
             // An empty string is a deliberate "no text beyond the keyword".
             self.co_author_name = Some(name.trim().to_string()).filter(|value| !value.is_empty());
         }
+        if let Some(prefix) = file.release_tag_prefix {
+            self.release_tag_prefix = prefix.trim().to_string();
+        }
+        if let Some(base) = file.release_base_branch {
+            self.release_base_branch =
+                Some(base.trim().to_string()).filter(|value| !value.is_empty());
+        }
         if let Some(prefix) = explicit_prefix {
             self.prefix = Some(prefix);
         } else if named_user.is_some() {
@@ -433,6 +448,8 @@ impl Config {
             branch_template: Some(self.branch_template.clone()),
             co_author: Some(self.co_author),
             co_author_name: self.co_author_name.clone(),
+            release_tag_prefix: Some(self.release_tag_prefix.clone()),
+            release_base_branch: self.release_base_branch.clone(),
         };
         toml::to_string_pretty(&file).unwrap_or_default()
     }
@@ -462,6 +479,8 @@ struct ConfigFile {
     branch_template: Option<String>,
     co_author: Option<bool>,
     co_author_name: Option<String>,
+    release_tag_prefix: Option<String>,
+    release_base_branch: Option<String>,
     scopes: Option<Vec<String>>,
     emoji: Option<bool>,
     history_depth: Option<usize>,
@@ -658,6 +677,20 @@ mod tests {
         config.apply(toml::from_str("user = \"Marc Hinte\"\nco_author = false\n").unwrap());
         assert!(!config.co_author, "false in the file must stay false");
         assert_eq!(config.prefix.as_deref(), Some("himar"));
+    }
+
+    #[test]
+    fn the_release_window_keys_are_read_and_written_back() {
+        let mut config = Config::conventional();
+        config.apply(
+            toml::from_str("release_tag_prefix = \"tool-a-\"\nrelease_base_branch = \"develop\"\n")
+                .unwrap(),
+        );
+        assert_eq!(config.release_tag_prefix, "tool-a-");
+        assert_eq!(config.release_base_branch.as_deref(), Some("develop"));
+        let text = config.to_toml();
+        assert!(text.contains("release_tag_prefix = \"tool-a-\""), "{text}");
+        assert!(text.contains("release_base_branch = \"develop\""), "{text}");
     }
 
     #[test]

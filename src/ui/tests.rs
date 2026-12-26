@@ -29,7 +29,7 @@ fn press(app: &mut App, code: Code) {
     app.handle_key(Key::new(code, Modifiers::NONE));
 }
 
-fn render(app: &App, width: u16, height: u16) -> Terminal<TestBackend> {
+fn render(app: &mut App, width: u16, height: u16) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| draw(frame, app)).unwrap();
     terminal
@@ -69,7 +69,7 @@ fn find(terminal: &Terminal<TestBackend>, needle: &str) -> Option<(u16, u16)> {
 
 #[test]
 fn the_frame_shows_three_sections_in_the_sidebar() {
-    let terminal = render(&app(), 80, 24);
+    let terminal = render(&mut app(), 80, 24);
     let frame = text(&terminal);
     assert!(frame.contains("▸ commit"));
     assert!(frame.contains("branches"));
@@ -80,7 +80,7 @@ fn the_frame_shows_three_sections_in_the_sidebar() {
 fn the_sidebar_marks_the_selected_section() {
     let mut app = app();
     press(&mut app, Code::Down);
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let frame = text(&terminal);
     assert!(frame.contains("▸ branches"));
     assert!(!frame.contains("▸ commit"));
@@ -90,7 +90,7 @@ fn the_sidebar_marks_the_selected_section() {
 fn the_content_block_is_titled_with_the_section() {
     let mut app = app();
     press(&mut app, Code::Down);
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let cells = row_cells(&terminal, 0);
     let split = SIDEBAR_WIDTH as usize;
     let sidebar: String = cells[..split].concat();
@@ -107,7 +107,7 @@ fn the_content_block_is_titled_with_the_section() {
 
 #[test]
 fn the_footer_names_the_branch() {
-    let terminal = render(&app_in_repo(), 80, 24);
+    let terminal = render(&mut app_in_repo(), 80, 24);
     let footer = footer_row(&terminal);
     assert!(footer.contains("main"), "footer was {footer:?}");
     assert!(footer.contains("Esc"), "footer was {footer:?}");
@@ -115,29 +115,29 @@ fn the_footer_names_the_branch() {
 
 #[test]
 fn the_footer_says_no_git_repository_without_a_repo() {
-    let terminal = render(&app(), 80, 24);
+    let terminal = render(&mut app(), 80, 24);
     assert!(footer_row(&terminal).contains("no git repository"));
 }
 
 #[test]
 fn the_sidebar_sits_on_the_left() {
-    let terminal = render(&app(), 80, 24);
+    let terminal = render(&mut app(), 80, 24);
     let (x, _) = find(&terminal, "▸ commit").expect("the section is drawn");
     assert!(x < SIDEBAR_WIDTH, "found at {x}");
 }
 
 #[test]
 fn a_tiny_terminal_shows_the_size_message() {
-    let tiny = render(&app(), 50, 15);
+    let tiny = render(&mut app(), 50, 15);
     assert!(text(&tiny).contains(TOO_SMALL));
-    let exact = render(&app(), MIN_WIDTH, MIN_HEIGHT);
+    let exact = render(&mut app(), MIN_WIDTH, MIN_HEIGHT);
     assert!(!text(&exact).contains(TOO_SMALL));
 }
 
 #[test]
 fn a_zero_area_does_not_panic() {
-    let before = app();
-    let terminal = render(&before, 0, 0);
+    let mut before = app();
+    let terminal = render(&mut before, 0, 0);
     assert_eq!(terminal.backend().buffer().area.width, 0);
 }
 
@@ -147,7 +147,7 @@ fn the_content_panel_takes_the_focus_style() {
     assert_eq!(app.focus(), Focus::Sidebar);
     press(&mut app, Code::Enter);
     assert_eq!(app.focus(), Focus::Field(crate::application::Field::Type));
-    let before = render(&app, 80, 24);
+    let before = render(&mut app, 80, 24);
     let buffer = before.backend().buffer();
     assert_eq!(
         buffer[(SIDEBAR_WIDTH, 0)].style().fg,
@@ -172,7 +172,7 @@ fn type_subject(app: &mut App, text: &str) {
 
 #[test]
 fn the_commit_section_shows_form_preview_and_checks() {
-    let terminal = render(&app(), 80, 24);
+    let terminal = render(&mut app(), 80, 24);
     let frame = text(&terminal);
     for needle in [
         "compose",
@@ -195,7 +195,7 @@ fn the_commit_section_shows_form_preview_and_checks() {
 fn the_focused_field_is_marked() {
     let mut app = app();
     press(&mut app, Code::Enter);
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let frame = text(&terminal);
     assert!(
         frame.contains("▌ [ feat ]"),
@@ -207,7 +207,7 @@ fn the_focused_field_is_marked() {
 fn the_subject_counter_sits_on_the_subject_row() {
     let mut app = app();
     type_subject(&mut app, "add");
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let counter_row = (0..24)
         .map(|y| row(&terminal, y))
         .find(|line| line.contains("3/72"))
@@ -219,7 +219,7 @@ fn the_subject_counter_sits_on_the_subject_row() {
 fn the_preview_shows_the_rendered_message() {
     let mut app = app();
     type_subject(&mut app, "add the thing");
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let preview = find(&terminal, "preview").expect("preview is drawn");
     let message = find(&terminal, "feat: add the thing").expect("the message is rendered");
     assert!(
@@ -230,7 +230,7 @@ fn the_preview_shows_the_rendered_message() {
 
 #[test]
 fn the_checks_list_names_the_field_and_the_problem() {
-    let terminal = render(&app(), 80, 24);
+    let terminal = render(&mut app(), 80, 24);
     let frame = text(&terminal);
     assert!(frame.contains("✗"), "{frame}");
     assert!(frame.contains("empty: say what changes"), "{frame}");
@@ -241,7 +241,7 @@ fn the_cursor_is_placed_in_the_focused_text_field() {
     let mut app = app();
     press(&mut app, Code::Enter);
     press(&mut app, Code::Tab);
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let position = terminal.backend().cursor_position();
     assert_eq!(
         (position.x, position.y),
@@ -256,7 +256,7 @@ fn the_cursor_is_placed_in_the_focused_text_field() {
 fn the_type_field_has_no_terminal_cursor() {
     let mut app = app();
     press(&mut app, Code::Enter);
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     assert!(!terminal.backend().cursor_visible());
 }
 
@@ -264,7 +264,7 @@ fn the_type_field_has_no_terminal_cursor() {
 fn an_open_overlay_leaves_no_field_lit() {
     let mut app = app();
     open_type_picker(&mut app);
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     assert!(!terminal.backend().cursor_visible());
     let frame = text(&terminal);
     assert!(
@@ -283,7 +283,7 @@ fn the_multiline_window_follows_the_cursor() {
         }
         press(&mut app, Code::Enter);
     }
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let frame = text(&terminal);
     assert!(
         frame.contains("delta"),
@@ -295,7 +295,7 @@ fn the_multiline_window_follows_the_cursor() {
 
 #[test]
 fn the_checks_title_counts_one_error_in_the_singular() {
-    let terminal = render(&app(), 80, 24);
+    let terminal = render(&mut app(), 80, 24);
     let frame = text(&terminal);
     assert!(frame.contains("checks · 1 error · 0 warnings"), "{frame}");
 }
@@ -304,14 +304,14 @@ fn the_checks_title_counts_one_error_in_the_singular() {
 fn the_empty_sections_do_not_advertise_dead_keys() {
     let mut app = app();
     press(&mut app, Code::Down);
-    let footer = footer_row(&render(&app, 80, 24));
+    let footer = footer_row(&render(&mut app, 80, 24));
     assert!(
         footer.contains("open"),
         "branches can be entered: {footer:?}"
     );
     assert!(!footer.contains("Tab"), "{footer:?}");
     press(&mut app, Code::Down);
-    let footer = footer_row(&render(&app, 80, 24));
+    let footer = footer_row(&render(&mut app, 80, 24));
     assert!(footer.contains("quit"), "{footer:?}");
     assert!(
         footer.contains("open"),
@@ -326,7 +326,7 @@ fn footer_row(terminal: &Terminal<TestBackend>) -> String {
 
 #[test]
 fn an_empty_composer_shows_the_placeholder() {
-    let terminal = render(&app(), 80, 24);
+    let terminal = render(&mut app(), 80, 24);
     assert!(text(&terminal).contains("start with a subject"));
 }
 
@@ -366,7 +366,7 @@ fn open_type_picker(app: &mut App) {
 fn the_type_picker_lists_types_with_emoji() {
     let mut app = app();
     open_type_picker(&mut app);
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let frame = text(&terminal);
     assert!(frame.contains(" type "), "{frame}");
     assert!(frame.contains("▸ 1 feat"), "{frame}");
@@ -382,7 +382,7 @@ fn the_reuse_list_shows_commit_labels_and_marks_the_selection() {
     ]);
     walk_to(&mut app, Focus::Reuse);
     press(&mut app, Code::Enter);
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let frame = text(&terminal);
     assert!(frame.contains(" reuse "), "{frame}");
     assert!(frame.contains("▸ abc0001"), "{frame}");
@@ -407,7 +407,7 @@ fn the_reuse_list_scrolls_to_keep_the_selection_visible() {
     for _ in 0..40 {
         press(&mut app, Code::Down);
     }
-    let terminal = render(&app, 80, 24);
+    let terminal = render(&mut app, 80, 24);
     let frame = text(&terminal);
     assert!(frame.contains("item-40"), "{frame}");
     assert!(
@@ -420,25 +420,25 @@ fn the_reuse_list_scrolls_to_keep_the_selection_visible() {
 #[test]
 fn the_footer_names_the_keys_of_the_focused_element() {
     let mut app = app();
-    let mut terminal = render(&app, 80, 24);
+    let mut terminal = render(&mut app, 80, 24);
     let footer = footer_row(&terminal);
     assert!(footer.contains("section"), "sidebar footer: {footer:?}");
     assert!(footer.contains("quit"), "sidebar footer: {footer:?}");
 
     press(&mut app, Code::Enter);
-    terminal = render(&app, 80, 24);
+    terminal = render(&mut app, 80, 24);
     let footer = footer_row(&terminal);
     assert!(footer.contains("pick"), "type footer: {footer:?}");
     assert!(!footer.contains("section"), "type footer: {footer:?}");
 
     walk_to(&mut app, Focus::Checks);
-    terminal = render(&app, 80, 24);
+    terminal = render(&mut app, 80, 24);
     let footer = footer_row(&terminal);
     assert!(footer.contains("write"), "checks footer: {footer:?}");
 
     let mut committing = App::new(Config::conventional(), None, true);
     walk_to(&mut committing, Focus::Checks);
-    let terminal = render(&committing, 80, 24);
+    let terminal = render(&mut committing, 80, 24);
     assert!(footer_row(&terminal).contains("commit"));
 }
 
@@ -446,7 +446,7 @@ fn the_footer_names_the_keys_of_the_focused_element() {
 fn a_picker_over_a_tiny_terminal_does_not_panic() {
     let mut app = app();
     open_type_picker(&mut app);
-    let terminal = render(&app, 40, 10);
+    let terminal = render(&mut app, 40, 10);
     let frame = text(&terminal);
     assert!(frame.contains(TOO_SMALL));
 }
@@ -492,7 +492,7 @@ fn the_focused_row_stays_visible_at_the_smallest_terminal() {
     );
     walk_to(&mut app, Focus::Reuse);
     assert_eq!(app.focus(), Focus::Reuse);
-    let terminal = render(&app, MIN_WIDTH, MIN_HEIGHT);
+    let terminal = render(&mut app, MIN_WIDTH, MIN_HEIGHT);
     let frame = text(&terminal);
     assert!(
         frame.contains("reuse"),
@@ -538,7 +538,7 @@ fn branches_app() -> App {
 
 #[test]
 fn the_branches_section_shows_branches_and_files() {
-    let terminal = render(&branches_app(), 100, 30);
+    let terminal = render(&mut branches_app(), 100, 30);
     let frame = text(&terminal);
     for wanted in [
         "branches",
@@ -560,7 +560,7 @@ fn a_diff_pane_opens_below_the_files() {
         false,
         "diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
     );
-    let terminal = render(&app, 100, 30);
+    let terminal = render(&mut app, 100, 30);
     let frame = text(&terminal);
     for wanted in ["diff · a.txt", "+new", "-old", "@@ -1 +1 @@"] {
         assert!(frame.contains(wanted), "missing {wanted:?}:\n{frame}");
@@ -582,7 +582,7 @@ fn the_files_list_scrolls_to_keep_the_selection() {
     for _ in 0..24 {
         press(&mut app, Code::Down);
     }
-    let terminal = render(&app, 60, 20);
+    let terminal = render(&mut app, 60, 20);
     let frame = text(&terminal);
     assert!(
         frame.contains("f25.txt"),
@@ -598,7 +598,7 @@ fn the_files_list_scrolls_to_keep_the_selection() {
 fn the_diff_pane_takes_the_focus_style() {
     let mut app = branches_app();
     app.set_diff("a.txt", true, "@@ -1 +1 @@\n+new\n");
-    let terminal = render(&app, 100, 30);
+    let terminal = render(&mut app, 100, 30);
     let frame = text(&terminal);
     assert!(frame.contains("diff · a.txt (staged)"), "{frame}");
     let footer = footer_row(&terminal);
@@ -610,7 +610,7 @@ fn the_diff_pane_takes_the_focus_style() {
 fn a_message_appears_in_the_footer() {
     let mut app = branches_app();
     app.set_message("nothing to commit, working tree clean");
-    let terminal = render(&app, 100, 30);
+    let terminal = render(&mut app, 100, 30);
     let footer = footer_row(&terminal);
     assert!(footer.contains("nothing to commit"), "{footer:?}");
 }
@@ -619,7 +619,7 @@ fn a_message_appears_in_the_footer() {
 fn a_tiny_terminal_keeps_only_the_size_message() {
     let mut app = branches_app();
     app.set_diff("a.txt", false, "@@ -1 +1 @@\n+new\n");
-    let terminal = render(&app, MIN_WIDTH - 10, MIN_HEIGHT - 10);
+    let terminal = render(&mut app, MIN_WIDTH - 10, MIN_HEIGHT - 10);
     let frame = text(&terminal);
     assert!(frame.contains(TOO_SMALL), "{frame}");
     assert!(!frame.contains("diff"), "{frame}");
@@ -628,13 +628,13 @@ fn a_tiny_terminal_keeps_only_the_size_message() {
 #[test]
 fn the_footer_names_the_keys_of_the_branches_and_files() {
     let mut app = branches_app();
-    let footer = footer_row(&render(&app, 120, 30));
+    let footer = footer_row(&render(&mut app, 120, 30));
     for wanted in ["pick", "checkout", "new"] {
         assert!(footer.contains(wanted), "missing {wanted:?}: {footer:?}");
     }
     press(&mut app, Code::Tab);
     assert_eq!(app.focus(), Focus::Files);
-    let footer = footer_row(&render(&app, 120, 30));
+    let footer = footer_row(&render(&mut app, 120, 30));
     for wanted in ["diff", "stage", "unstage"] {
         assert!(footer.contains(wanted), "missing {wanted:?}: {footer:?}");
     }
@@ -647,7 +647,7 @@ fn the_new_branch_box_shows_the_typed_name() {
     for c in "feat/x".chars() {
         press(&mut app, Code::Char(c));
     }
-    let terminal = render(&app, 100, 30);
+    let terminal = render(&mut app, 100, 30);
     let frame = text(&terminal);
     assert!(frame.contains("new branch"), "{frame}");
     assert!(frame.contains("feat/x"), "{frame}");
@@ -668,7 +668,7 @@ fn a_long_error_keeps_the_git_reason_at_sixty_columns() {
     app.set_message(
         "Your local changes to the following files would be overwritten by checkout:\n\ta.txt",
     );
-    let terminal = render(&app, 60, 20);
+    let terminal = render(&mut app, 60, 20);
     let footer = footer_row(&terminal);
     assert!(footer.contains("Your local changes"), "{footer:?}");
     assert!(
@@ -684,7 +684,7 @@ fn the_new_branch_box_keeps_a_long_name_inside() {
     for _ in 0..60 {
         press(&mut app, Code::Char('x'));
     }
-    let terminal = render(&app, 100, 30);
+    let terminal = render(&mut app, 100, 30);
     let position = terminal.backend().cursor_position();
     let left = (100 - 48) / 2;
     assert_eq!(position.x, left + 1 + 45, "the cursor stays inside the box");
@@ -716,7 +716,7 @@ fn log_entry(n: u32, kind: &str, summary: &str) -> PastCommit {
 fn history_app(commits: Vec<PastCommit>) -> App {
     let mut app = app();
     app.set_history(commits.clone());
-    app.set_plan(ReleasePlan::build(None, commits), false);
+    app.set_plan(ReleasePlan::build(None, commits), None, false);
     press(&mut app, Code::Down);
     press(&mut app, Code::Down);
     press(&mut app, Code::Enter);
@@ -730,7 +730,7 @@ fn the_history_section_shows_the_log_details_and_the_release() {
         log_entry(1, "feat", "add a thing"),
         log_entry(2, "fix", "repair the thing"),
     ];
-    let terminal = render(&history_app(commits), 120, 34);
+    let terminal = render(&mut history_app(commits), 120, 34);
     let frame = text(&terminal);
     for wanted in [
         "log · 2",
@@ -752,7 +752,7 @@ fn a_long_log_scrolls_to_keep_the_selection() {
         .collect();
     let mut app = history_app(commits);
     press(&mut app, Code::End);
-    let terminal = render(&app, 60, 20);
+    let terminal = render(&mut app, 60, 20);
     let frame = text(&terminal);
     assert!(
         frame.contains("000001e"),
@@ -772,8 +772,9 @@ fn a_long_log_scrolls_to_keep_the_selection() {
 fn the_release_pane_takes_the_focus_style() {
     let mut app = history_app(vec![log_entry(1, "feat", "add a thing")]);
     press(&mut app, Code::Tab);
+    press(&mut app, Code::Tab);
     assert_eq!(app.focus(), Focus::Release);
-    let footer = footer_row(&render(&app, 100, 30));
+    let footer = footer_row(&render(&mut app, 100, 30));
     assert!(footer.contains("scroll"), "{footer:?}");
     assert!(footer.contains("back"), "{footer:?}");
 }
@@ -784,7 +785,7 @@ fn an_empty_history_says_so() {
     press(&mut app, Code::Down);
     press(&mut app, Code::Down);
     press(&mut app, Code::Enter);
-    let frame = text(&render(&app, 100, 30));
+    let frame = text(&render(&mut app, 100, 30));
     for wanted in ["no commits yet", "nothing selected", "no plan yet"] {
         assert!(frame.contains(wanted), "missing {wanted:?}:\n{frame}");
     }

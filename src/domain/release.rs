@@ -135,7 +135,7 @@ impl ReleasePlan {
         // Merge commits carry no change of their own: what they bring is in the
         // list already, so counting them would only add noise to the notes.
         let commits: Vec<PastCommit> = commits.into_iter().filter(|commit| !commit.merge).collect();
-        let current = last_tag.and_then(SemVer::parse).unwrap_or(SemVer::START);
+        let current = last_tag.and_then(version_of_tag).unwrap_or(SemVer::START);
         let bump = bump_for(&commits);
         // Nothing was ever released: the first version is 0.1.0, whatever the
         // commits are. Bumping on top of a version nobody saw would be fiction.
@@ -172,7 +172,7 @@ impl ReleasePlan {
     /// The highest version among `tags`; non-version tags are ignored.
     pub fn latest_tag(tags: &[String]) -> Option<String> {
         tags.iter()
-            .filter_map(|tag| SemVer::parse(tag).map(|version| (version, tag.clone())))
+            .filter_map(|tag| version_of_tag(tag).map(|version| (version, tag.clone())))
             .max_by_key(|(version, _)| *version)
             .map(|(_, tag)| tag)
     }
@@ -320,6 +320,14 @@ pub fn prepend(existing: &str, version: &SemVer, section: &str) -> String {
     }
 }
 
+/// The version a tag names: `1.2.3`, `v1.2.3`, or a tool-prefixed
+/// `tool-a-v1.2.3` — the part after the last `-` or `/` counts. Anything else
+/// (`nightly`, `v1.2.3-rc1`) names no version and does not count as a release
+/// tag.
+pub fn version_of_tag(tag: &str) -> Option<SemVer> {
+    SemVer::parse(tag).or_else(|| tag.rsplit(['-', '/']).next().and_then(SemVer::parse))
+}
+
 /// The file name of an exported release note, derived from the window it
 /// covers, e.g. `branch-main` → `RELEASE-NOTES-BRANCH-MAIN.md`,
 /// `last-20-commits` → `RELEASE-NOTES-LAST-20-COMMITS.md`,
@@ -337,6 +345,35 @@ pub fn note_name(window: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_tag_may_carry_a_tool_prefix() {
+        assert_eq!(
+            version_of_tag("v1.2.3").map(|v| v.to_string()),
+            Some("1.2.3".to_string())
+        );
+        assert_eq!(
+            version_of_tag("1.2.3").map(|v| v.to_string()),
+            Some("1.2.3".to_string())
+        );
+        assert_eq!(
+            version_of_tag("tool-a-v2.0.0").map(|v| v.to_string()),
+            Some("2.0.0".to_string())
+        );
+        assert_eq!(version_of_tag("nightly"), None);
+        assert_eq!(version_of_tag("v1.2.3-rc1"), None);
+        let tags: Vec<String> = ["nightly", "tool-a-v1.2.0", "tool-b-v2.0.0"]
+            .iter()
+            .map(|tag| tag.to_string())
+            .collect();
+        assert_eq!(
+            ReleasePlan::latest_tag(&tags).as_deref(),
+            Some("tool-b-v2.0.0")
+        );
+        let plan = ReleasePlan::build(Some("tool-b-v1.4.0"), vec![commit("feat", None, "x", "")]);
+        assert_eq!(plan.current.to_string(), "1.4.0");
+        assert_eq!(plan.next.to_string(), "1.5.0");
+    }
 
     #[test]
     fn the_note_name_names_the_window() {

@@ -4,17 +4,20 @@ use crate::domain::history::PastCommit;
 use crate::domain::release::ReleasePlan;
 use crate::domain::validate::{Issue, Rules, Severity};
 
-/// Which commits the plan counts (ported from V1 `application/release_view.rs`).
+/// Which commits the plan counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Basis {
-    /// This branch's own work: everything since its merge base with the main
-    /// branch. The default, because it needs no tags and answers the question
-    /// "what would go into *this* release".
+    /// Picked at the first load and resolved at once: since the last version
+    /// tag when there is one on this line, else this branch's own work, else
+    /// the last 20 commits. Never stays as a choice after the plan arrives.
     #[default]
+    Auto,
+    /// This branch's own work: everything since its merge base with the base
+    /// branch (`main`/`master`, or `release_base_branch` from the config).
     Branch,
-    /// Everything since the last version tag, for a repository that tags.
+    /// Everything since the last version tag that is an ancestor of `HEAD`.
     Tag,
-    /// The last N commits, for a repository that has no tags at all.
+    /// The last N commits, for a repository that neither tags nor branches.
     Recent(usize),
 }
 
@@ -22,6 +25,7 @@ impl Basis {
     /// `b` walks through these: Tag → Branch → last 20 → last 50 → Tag.
     pub fn next(self) -> Self {
         match self {
+            Self::Auto => Self::Tag,
             Self::Tag => Self::Branch,
             Self::Branch => Self::Recent(20),
             Self::Recent(20) => Self::Recent(50),
@@ -33,7 +37,7 @@ impl Basis {
     /// fills in the base it found, so this takes it.
     pub fn label_for(self, base: Option<&str>) -> Option<String> {
         match self {
-            Self::Tag => None,
+            Self::Auto | Self::Tag => None,
             Self::Branch => Some(match base {
                 Some(base) => format!("on this branch, not on {base}"),
                 None => "on this branch".to_string(),
@@ -46,6 +50,7 @@ impl Basis {
     /// `branch-main`, `last-20-commits`, `tag-v1.2.0`, `no-tag`.
     pub fn window(self, base: Option<&str>, last_tag: Option<&str>) -> String {
         match self {
+            Self::Auto => "auto".to_string(),
             Self::Branch => format!("branch-{}", base.unwrap_or("this")),
             Self::Recent(count) => format!("last-{count}-commits"),
             Self::Tag => match last_tag {
@@ -67,15 +72,25 @@ pub struct LogMark {
 #[derive(Debug, Default, Clone)]
 pub struct HistoryView {
     pub selected: usize,
+    /// The first log row the pane shows.
+    pub log_offset: usize,
     pub basis: Basis,
     pub plan: Option<ReleasePlan>,
     /// How far the release text is scrolled, in lines.
     pub scroll: usize,
+    /// How far the details pane is scrolled, in lines.
+    pub details: usize,
 }
 
 impl HistoryView {
     pub fn selected_commit<'a>(&self, commits: &'a [PastCommit]) -> Option<&'a PastCommit> {
         commits.get(self.selected)
+    }
+
+    /// Brings the log window along so the selection stays in view.
+    pub fn settle_log(&mut self, total: usize, height: usize) {
+        self.log_offset = super::window::follow(self.log_offset, self.selected, height)
+            .min(super::window::max_offset(total, height));
     }
 }
 
@@ -132,8 +147,9 @@ mod tests {
     }
 
     #[test]
-    fn the_basis_walks_branch_tag_recent_twenty_and_fifty() {
-        assert_eq!(Basis::default(), Basis::Branch);
+    fn the_basis_walks_tag_branch_recent_twenty_and_fifty() {
+        assert_eq!(Basis::default(), Basis::Auto);
+        assert_eq!(Basis::Auto.next(), Basis::Tag);
         assert_eq!(Basis::Tag.next(), Basis::Branch);
         assert_eq!(Basis::Branch.next(), Basis::Recent(20));
         assert_eq!(Basis::Recent(20).next(), Basis::Recent(50));

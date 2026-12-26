@@ -36,11 +36,20 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
     }
     let outcome = match effect {
         Effect::Refresh => Ok(()),
-        Effect::Plan { basis, base, note } => {
-            app.set_plan(
-                build_plan(root, basis, base.as_deref(), app.config().history_depth),
-                note,
+        Effect::Plan {
+            basis,
+            base,
+            tag_prefix,
+            note,
+        } => {
+            let (plan, resolved) = build_plan(
+                root,
+                basis,
+                base.as_deref(),
+                &tag_prefix,
+                app.config().history_depth,
             );
+            app.set_plan(plan, resolved, note);
             return;
         }
         Effect::Checkout(name) => {
@@ -69,23 +78,49 @@ pub fn perform(app: &mut App, effect: Effect, root: &Path) {
 
 /// Reads the commits the chosen window counts and builds the plan from them.
 ///
-/// `Branch` measures against the merge base with `base`; `Tag` since the newest
-/// version tag; `Recent(n)` simply the last n commits.
-fn build_plan(root: &Path, basis: Basis, base: Option<&str>, depth: usize) -> ReleasePlan {
-    let tags = commitsmith::infrastructure::git::tags(root);
+/// `Auto` resolves to the first window that has an answer in this repository:
+/// the last version tag on this line (`Tag`), else this branch's own work
+/// against its base branch (`Branch`), else the last 20 commits. The other
+/// choices are taken as they are. `Branch` on the base branch itself is
+/// truthfully empty.
+fn build_plan(
+    root: &Path,
+    basis: Basis,
+    base: Option<&str>,
+    tag_prefix: &str,
+    depth: usize,
+) -> (ReleasePlan, Option<Basis>) {
+    let tags = commitsmith::infrastructure::git::version_tags(root, tag_prefix);
     let last = ReleasePlan::latest_tag(&tags);
+    let head = commitsmith::infrastructure::git::open(root).map(|info| info.branch);
+    let on_base = base.is_some() && head.as_deref() == base;
+    let has_branch_window = base.is_some() && !on_base;
+    let (resolved, explicit) = match basis {
+        Basis::Auto => {
+            let resolved = if last.is_some() {
+                Basis::Tag
+            } else if has_branch_window {
+                Basis::Branch
+            } else {
+                Basis::Recent(20)
+            };
+            (resolved, Some(resolved))
+        }
+        other => (other, None),
+    };
     let limit = depth.min(2000);
-    let commits = match basis {
+    let commits = match resolved {
         Basis::Tag => commitsmith::infrastructure::git::commits_since(root, last.as_deref(), limit),
         Basis::Recent(count) => commitsmith::infrastructure::git::commits_since(root, None, count),
         Basis::Branch => match base {
             Some(base) => commitsmith::infrastructure::git::commits_not_on(root, base, limit),
             None => commitsmith::infrastructure::git::commits_since(root, None, limit),
         },
+        Basis::Auto => commitsmith::infrastructure::git::commits_since(root, None, limit),
     };
     let mut plan = ReleasePlan::build(last.as_deref(), commits);
-    plan.basis = basis.label_for(base);
-    plan
+    plan.basis = resolved.label_for(base);
+    (plan, explicit)
 }
 
 /// Runs what the composer handed over; `None` means nothing to do.
@@ -407,6 +442,7 @@ mod plan_tests {
             Effect::Plan {
                 basis: Basis::Tag,
                 base: None,
+                tag_prefix: String::new(),
                 note: false,
             },
             &dir,
@@ -430,6 +466,7 @@ mod plan_tests {
             Effect::Plan {
                 basis: Basis::Recent(20),
                 base: None,
+                tag_prefix: String::new(),
                 note: true,
             },
             &dir,
@@ -452,6 +489,7 @@ mod plan_tests {
             Effect::Plan {
                 basis: Basis::Branch,
                 base: Some("main".to_string()),
+                tag_prefix: String::new(),
                 note: false,
             },
             &dir,
@@ -468,7 +506,7 @@ mod plan_tests {
         commit(&dir, "a.txt", "feat: one");
         git(&dir, &["tag", "v0.1.0"]).unwrap();
         commit(&dir, "b.txt", "feat: two");
-        let plan = super::build_plan(&dir, Basis::Tag, None, 500);
+        let (plan, _) = super::build_plan(&dir, Basis::Tag, None, "", 500);
         let _ = std::fs::remove_dir_all(dir);
         plan
     }
@@ -478,7 +516,7 @@ mod plan_tests {
         let dir = repository("export");
         commit(&dir, "a.txt", "feat: one");
         let mut app = app_for(&dir);
-        app.set_plan(plan_with_one_feat(), false);
+        app.set_plan(plan_with_one_feat(), None, false);
         perform(
             &mut app,
             Effect::Export {
@@ -502,7 +540,7 @@ mod plan_tests {
         let dir = repository("export-fail");
         commit(&dir, "a.txt", "feat: one");
         let mut app = app_for(&dir);
-        app.set_plan(plan_with_one_feat(), false);
+        app.set_plan(plan_with_one_feat(), None, false);
         perform(
             &mut app,
             Effect::Export {
@@ -527,6 +565,102 @@ mod plan_tests {
             &dir,
         );
         assert_eq!(app.message(), Some("nothing to export yet"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn plan_effect(basis: Basis, base: Option<&str>, tag_prefix: &str) -> Effect {
+        Effect::Plan {
+            basis,
+            base: base.map(str::to_string),
+            tag_prefix: tag_prefix.to_string(),
+            note: false,
+        }
+    }
+
+    #[test]
+    fn auto_picks_the_tag_when_a_version_tag_is_reachable() {
+        let dir = repository("auto-tag");
+        commit(&dir, "a.txt", "feat: one");
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        commit(&dir, "b.txt", "feat: two");
+        let mut app = app_for(&dir);
+        perform(&mut app, plan_effect(Basis::Auto, None, ""), &dir);
+        assert_eq!(app.history_view().basis, Basis::Tag);
+        let plan = app.plan().expect("a plan is built");
+        assert_eq!(plan.last_tag.as_deref(), Some("v0.1.0"));
+        let summaries: Vec<&str> = plan.commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(summaries, ["two"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn auto_falls_back_to_the_branch_and_then_to_twenty() {
+        let dir = repository("auto-fallbacks");
+        commit(&dir, "a.txt", "feat: base");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit(&dir, "b.txt", "feat: side");
+        let mut app = app_for(&dir);
+        perform(&mut app, plan_effect(Basis::Auto, Some("main"), ""), &dir);
+        assert_eq!(app.history_view().basis, Basis::Branch);
+        assert_eq!(
+            app.plan().unwrap().commits.len(),
+            1,
+            "only the branch's own"
+        );
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        let mut on_main = app_for(&dir);
+        perform(
+            &mut on_main,
+            plan_effect(Basis::Auto, Some("main"), ""),
+            &dir,
+        );
+        assert_eq!(
+            on_main.history_view().basis,
+            Basis::Recent(20),
+            "on the base branch without a tag the last twenty count"
+        );
+        assert_eq!(on_main.plan().unwrap().commits.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_tag_prefix_pins_one_tool_family() {
+        let dir = repository("tag-family");
+        commit(&dir, "a.txt", "feat: a");
+        git(&dir, &["tag", "tool-a-v1.0.0"]).unwrap();
+        commit(&dir, "b.txt", "feat: b");
+        git(&dir, &["tag", "tool-b-v9.0.0"]).unwrap();
+        commit(&dir, "c.txt", "feat: c");
+        let mut app = app_for(&dir);
+        perform(&mut app, plan_effect(Basis::Tag, None, "tool-a-"), &dir);
+        let plan = app.plan().unwrap();
+        assert_eq!(plan.last_tag.as_deref(), Some("tool-a-v1.0.0"));
+        assert_eq!(plan.current.to_string(), "1.0.0");
+        assert_eq!(plan.next.to_string(), "1.1.0");
+        let summaries: Vec<&str> = plan.commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(summaries, ["c", "b"]);
+        // Without the prefix the higher foreign tag wins — visibly, in last_tag.
+        let mut bare = app_for(&dir);
+        perform(&mut bare, plan_effect(Basis::Tag, None, ""), &dir);
+        assert_eq!(
+            bare.plan().unwrap().last_tag.as_deref(),
+            Some("tool-b-v9.0.0")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tag_on_another_branch_does_not_count() {
+        let dir = repository("tag-elsewhere");
+        commit(&dir, "a.txt", "feat: base");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit(&dir, "b.txt", "feat: side");
+        git(&dir, &["tag", "v2.0.0"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        let mut app = app_for(&dir);
+        perform(&mut app, plan_effect(Basis::Auto, Some("main"), ""), &dir);
+        assert_eq!(app.history_view().basis, Basis::Recent(20));
+        assert_eq!(app.plan().unwrap().last_tag, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

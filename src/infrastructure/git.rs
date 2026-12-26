@@ -131,6 +131,22 @@ pub fn tags(root: &Path) -> Vec<String> {
     tags
 }
 
+/// Version tags that are ancestors of `HEAD`, optionally limited to one tag
+/// family: only what follows `prefix` has to parse as `v?MAJOR.MINOR.PATCH`,
+/// so `tool-a-v1.2.0` counts with `prefix = "tool-a-"` and `v1.2.0` with an
+/// empty prefix. Tags on other branches and non-version tags (like `nightly`)
+/// never count.
+pub fn version_tags(root: &Path, prefix: &str) -> Vec<String> {
+    let text = process::git(root, &["tag", "--merged", "HEAD", "--list"]).unwrap_or_default();
+    text.lines()
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .filter_map(|tag| tag.strip_prefix(prefix))
+        .filter(|rest| crate::domain::release::version_of_tag(rest).is_some())
+        .map(|rest| format!("{prefix}{rest}"))
+        .collect()
+}
+
 /// Commits from `HEAD` back to (not including) `since`, when `since` names a
 /// commit; an unknown tag or none reads the whole window instead of nothing.
 pub fn commits_since(root: &Path, since: Option<&str>, limit: usize) -> Vec<PastCommit> {
@@ -232,7 +248,7 @@ mod tests {
 
     use super::{
         branches, changes, checkout, commits_not_on, commits_since, create_branch, diff_for, open,
-        recent_commits, stage, tags, unstage,
+        recent_commits, stage, tags, unstage, version_tags,
     };
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::git;
@@ -367,6 +383,35 @@ mod tests {
         git(&dir, &["tag", "v0.2.0"]).unwrap();
         git(&dir, &["tag", "v0.1.0"]).unwrap();
         assert_eq!(tags(&dir), ["v0.1.0", "v0.2.0"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn version_tags_only_count_what_merged_into_head() {
+        let dir = repository("version-tags");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        git(&dir, &["tag", "nightly"]).unwrap();
+        git(&dir, &["tag", "tool-a-v2.0.0"]).unwrap();
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_named(&dir, "b.txt", "feat: side", "");
+        git(&dir, &["tag", "v0.2.0"]).unwrap();
+        git(&dir, &["tag", "tool-b-v3.0.0"]).unwrap();
+        // On the side branch all four count…
+        let mut on_side = version_tags(&dir, "");
+        on_side.sort();
+        assert_eq!(
+            on_side,
+            ["tool-a-v2.0.0", "tool-b-v3.0.0", "v0.1.0", "v0.2.0"],
+            "nightly names no version"
+        );
+        // …the prefix picks one family…
+        assert_eq!(version_tags(&dir, "tool-a-"), ["tool-a-v2.0.0"]);
+        // …and main does not see the side branch's tags.
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        let mut on_main = version_tags(&dir, "");
+        on_main.sort();
+        assert_eq!(on_main, ["tool-a-v2.0.0", "v0.1.0"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
