@@ -20,23 +20,33 @@ use ratatui::crossterm::event::{self, Event};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
+};
 
-use crate::app::{App, Focus, Section};
+use crate::app::{App, Focus, Section, StagedState};
 use crate::application::window;
 use crate::application::workspace::DiffPane;
 use crate::application::{Effect, Field};
+use crate::domain::branch::BranchKind;
 use crate::domain::text;
 use crate::domain::validate::{self, Severity};
 
 /// Width of the sidebar; wide enough for the longest label plus its marker.
 pub const SIDEBAR_WIDTH: u16 = 14;
+/// Narrower than this the sidebar is hidden and the section takes the width.
+pub const SIDEBAR_FROM_WIDTH: u16 = 56;
 /// Narrower terminals only get a message.
-pub const MIN_WIDTH: u16 = 60;
+pub const MIN_WIDTH: u16 = 36;
 /// Lower terminals only get a message.
-pub const MIN_HEIGHT: u16 = 20;
+pub const MIN_HEIGHT: u16 = 10;
 /// What a terminal below the minimum gets.
-pub const TOO_SMALL: &str = "terminal too small (60x20 needed)";
+pub const TOO_SMALL: &str = "terminal too small (36x10 needed)";
+/// Below this height the compose section shows only the form.
+const COMPOSE_LOWER_FROM_HEIGHT: u16 = 20;
+/// Below this width or height history shows only the log.
+const HISTORY_SPLIT_FROM_WIDTH: u16 = 40;
+const HISTORY_SPLIT_FROM_HEIGHT: u16 = 12;
 /// The marker in front of the selected section.
 const MARKER: &str = "▸ ";
 
@@ -51,23 +61,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         // Nothing is drawn, so no pane has a height: clear what the last frame
         // left, or the keys would clamp against a window that is not there.
         *app.viewport_mut() = window::Viewport::default();
-        frame.render_widget(Paragraph::new(Line::from(TOO_SMALL)).centered(), area);
+        frame.render_widget(
+            Paragraph::new(Line::from(TOO_SMALL))
+                .centered()
+                .wrap(Wrap { trim: true }),
+            area,
+        );
         return;
     }
-    let [main, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
-    let [sidebar, content] =
-        Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(0)]).areas(main);
-    draw_sidebar(frame, app, sidebar);
-    let cursor = match app.section() {
-        Section::Commit => draw_compose(frame, app, content),
-        Section::Branches => {
-            draw_branches(frame, app, content);
-            None
-        }
-        Section::History => {
-            draw_history(frame, app, content);
-            None
-        }
+    let [main, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    let cursor = if area.width < SIDEBAR_FROM_WIDTH {
+        // Too narrow for the sidebar: the section takes the whole width.
+        draw_section(frame, app, main)
+    } else {
+        let [sidebar, content] =
+            Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(0)]).areas(main);
+        draw_sidebar(frame, app, sidebar);
+        draw_section(frame, app, content)
     };
     draw_footer(frame, app, footer);
     draw_overlay(frame, app);
@@ -79,25 +89,66 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
+/// The panel of the selected section; returns the terminal cursor, if any.
+fn draw_section(frame: &mut Frame, app: &mut App, area: Rect) -> Option<(u16, u16)> {
+    match app.section() {
+        Section::Commit => draw_compose(frame, app, area),
+        Section::Branches => {
+            draw_branches(frame, app, area);
+            None
+        }
+        Section::History => {
+            draw_history(frame, app, area);
+            None
+        }
+    }
+}
+
 /// The branches section: the branch list on the left; the files, and the diff
-/// underneath them once one is open, on the right.
+/// underneath them once one is open, on the right. On a narrow terminal only
+/// the branch list; on a short one the diff is left out.
 fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.width < 44 {
+        let viewport = app.viewport_mut();
+        viewport.branches = area.height.saturating_sub(2) as usize;
+        viewport.files = 0;
+        viewport.diff = 0;
+        viewport.files_hidden = true;
+        viewport.diff_hidden = true;
+        let rows = app.branch_rows();
+        let selected = app.branches().selected;
+        let offset = window::follow(app.branches().offset, selected, app.viewport().branches);
+        draw_list(
+            frame,
+            area,
+            "branches",
+            &rows,
+            offset,
+            selected,
+            app.focus() == Focus::Branches,
+            &[],
+        );
+        return;
+    }
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(38), Constraint::Min(0)]).areas(area);
-    let (files_area, diff_area) = match app.diff() {
-        Some(_) => {
+    let split_diff = app.diff().is_some() && area.height >= 12;
+    let (files_area, diff_area) = match split_diff {
+        true => {
             let [up, down] =
                 Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
                     .areas(right);
             (up, Some(down))
         }
-        None => (right, None),
+        false => (right, None),
     };
     {
         let viewport = app.viewport_mut();
         viewport.branches = left.height.saturating_sub(2) as usize;
         viewport.files = files_area.height.saturating_sub(2) as usize;
         viewport.diff = diff_area.map_or(0, |area| area.height.saturating_sub(2) as usize);
+        viewport.files_hidden = false;
+        viewport.diff_hidden = !split_diff;
     }
     let rows = app.branch_rows();
     let selected = app.branches().selected;
@@ -110,9 +161,19 @@ fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
         offset,
         selected,
         app.focus() == Focus::Branches,
+        &[],
     );
     let files_title = format!("files · {} staged", app.staging().staged_count());
     let rows = app.file_rows();
+    let styles: Vec<Style> = app
+        .file_states()
+        .into_iter()
+        .map(|state| match state {
+            StagedState::Staged => theme::ok(),
+            StagedState::Partial => theme::warn(),
+            StagedState::Unstaged => theme::hint(),
+        })
+        .collect();
     let selected = app.staging().selected;
     let offset = window::follow(app.staging().offset, selected, app.viewport().files);
     draw_list(
@@ -123,6 +184,7 @@ fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
         offset,
         selected,
         app.focus() == Focus::Files,
+        &styles,
     );
     if let (Some(diff_area), Some(diff)) = (diff_area, app.diff()) {
         draw_diff(frame, app, diff_area, diff);
@@ -130,7 +192,9 @@ fn draw_branches(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// One list panel: the rows of `window::window(total, offset, visible)`; the
-/// marked row is only lit when its panel has the keyboard.
+/// marked row is only lit when its panel has the keyboard. `styles` tints a
+/// row (staged files); the selection keeps the focus style.
+#[allow(clippy::too_many_arguments)]
 fn draw_list(
     frame: &mut Frame,
     area: Rect,
@@ -139,6 +203,7 @@ fn draw_list(
     offset: usize,
     selected: usize,
     focused: bool,
+    styles: &[Style],
 ) {
     let block = panel(title, focused);
     if rows.is_empty() {
@@ -164,11 +229,38 @@ fn draw_list(
                 };
                 Line::from(Span::styled(format!("{MARKER}{row}"), style))
             } else {
-                Line::from(Span::styled(format!("  {row}"), theme::hint()))
+                let style = styles
+                    .get(shown.start + index)
+                    .copied()
+                    .unwrap_or_else(theme::hint);
+                Line::from(Span::styled(format!("  {row}"), style))
             }
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
+    scrollbar(frame, area, rows.len(), offset, visible);
+}
+
+/// A thin bar on the right border, only when the content is taller than the
+/// pane — so scrollable panes are recognisable at a glance.
+fn scrollbar(frame: &mut Frame, area: Rect, total: usize, offset: usize, visible: usize) {
+    if visible == 0 || total <= visible {
+        return;
+    }
+    let mut state = ScrollbarState::new(total)
+        .position(offset)
+        .viewport_content_length(visible);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .thumb_symbol("█")
+            .track_style(theme::muted())
+            .thumb_style(theme::accent()),
+        area,
+        &mut state,
+    );
 }
 
 /// The diff of one file: added lines green, removed red, hunks marked.
@@ -204,11 +296,21 @@ fn draw_diff(frame: &mut Frame, app: &App, area: Rect, diff: &DiffPane) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
+    scrollbar(frame, area, diff.lines.len(), diff.offset, visible);
 }
 
 /// The history section: the log on the left; the selected commit's details and
-/// the release text on the right.
+/// the release text on the right. Narrow or short terminals get the log only.
 fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.width < HISTORY_SPLIT_FROM_WIDTH || area.height < HISTORY_SPLIT_FROM_HEIGHT {
+        let viewport = app.viewport_mut();
+        viewport.log = area.height.saturating_sub(2) as usize;
+        viewport.details = 0;
+        viewport.release = 0;
+        viewport.history_split_hidden = true;
+        draw_log(frame, app, area);
+        return;
+    }
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(44), Constraint::Min(0)]).areas(area);
     let [top, bottom] =
@@ -218,7 +320,15 @@ fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
         viewport.log = left.height.saturating_sub(2) as usize;
         viewport.details = top.height.saturating_sub(2) as usize;
         viewport.release = bottom.height.saturating_sub(2) as usize;
+        viewport.history_split_hidden = false;
     }
+    draw_log(frame, app, left);
+    draw_details(frame, app, top);
+    draw_release(frame, app, bottom);
+}
+
+/// The log list, in whatever area it gets.
+fn draw_log(frame: &mut Frame, app: &App, area: Rect) {
     let title = format!("log · {}", app.history().len());
     let rows = app.log_rows();
     let selected = app.history_view().selected;
@@ -226,22 +336,21 @@ fn draw_history(frame: &mut Frame, app: &mut App, area: Rect) {
         let block = panel(&title, app.focus() == Focus::Log);
         frame.render_widget(
             Paragraph::new(Line::styled("no commits yet", theme::muted())).block(block),
-            left,
+            area,
         );
     } else {
         let offset = window::follow(app.history_view().log_offset, selected, app.viewport().log);
         draw_list(
             frame,
-            left,
+            area,
             &title,
             rows,
             offset,
             selected,
             app.focus() == Focus::Log,
+            &[],
         );
     }
-    draw_details(frame, app, top);
-    draw_release(frame, app, bottom);
 }
 
 /// The selected commit: header, body, author and what the rules say about it.
@@ -293,6 +402,13 @@ fn draw_details(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(rendered).block(block), area);
+    scrollbar(
+        frame,
+        area,
+        lines.len(),
+        app.history_view().details,
+        visible,
+    );
 }
 
 /// The release text: the headline first, then the section the plan would write.
@@ -323,15 +439,16 @@ fn draw_release(frame: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(rendered).block(block), area);
+    scrollbar(frame, area, lines.len(), app.history_view().scroll, visible);
 }
 
-/// The new-branch line, centred; returns where the cursor sits in the typed
-/// name.
+/// The new-branch popup: the conventional type (Tab cycles), the description
+/// and where the cursor sits in it.
 fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
     let field = app.new_branch()?;
     let area = frame.area();
-    let width = area.width.saturating_sub(8).min(48);
-    let height = 3;
+    let width = area.width.saturating_sub(8).clamp(24, 60);
+    let height = 4;
     let popup = Rect::new(
         area.x + (area.width.saturating_sub(width)) / 2,
         area.y + (area.height.saturating_sub(height)) / 2,
@@ -344,17 +461,49 @@ fn draw_new_branch(frame: &mut Frame, app: &App) -> Option<(u16, u16)> {
         .border_style(theme::focused_panel())
         .title(" new branch ")
         .title_style(theme::focused_label());
+    let kind = &BranchKind::ALL[field.kind % BranchKind::ALL.len()];
+    let explicit = field.is_explicit();
+    let type_line = if explicit {
+        Line::from(vec![
+            Span::styled(" type  ", theme::hint()),
+            Span::styled(format!("[ {} ]", kind.as_str()), theme::muted()),
+            Span::styled("  a name with `/` is used as typed", theme::muted()),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(" type  ", theme::hint()),
+            Span::styled(format!("[ {} ]", kind.as_str()), theme::accent()),
+            Span::styled(
+                format!("  {} · Tab type", kind.description()),
+                theme::muted(),
+            ),
+        ])
+    };
     // The visible window follows the cursor so the cursor stays inside the box
     // when the name gets longer than the box is wide.
     let inner = width.saturating_sub(2) as usize;
+    let lead = if explicit {
+        " name  ".to_string()
+    } else {
+        format!(" name  {}/", kind.as_str())
+    };
+    let lead_cols = lead.chars().count();
+    let room = inner.saturating_sub(lead_cols).max(1);
     let cursor_at = field.cursor.min(field.text.chars().count());
-    let offset = cursor_at.saturating_sub(inner.saturating_sub(1));
-    let shown: String = field.text.chars().skip(offset).take(inner).collect();
+    let offset = cursor_at.saturating_sub(room.saturating_sub(1));
+    let shown: String = field.text.chars().skip(offset).take(room).collect();
+    let name_line = Line::from(vec![
+        Span::styled(lead, theme::accent()),
+        Span::styled(shown, theme::focused_value()),
+    ]);
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(shown, theme::focused_value()))).block(block),
+        Paragraph::new(vec![type_line, name_line]).block(block),
         popup,
     );
-    Some((popup.x + 1 + (cursor_at - offset) as u16, popup.y + 1))
+    Some((
+        popup.x + 1 + (lead_cols + cursor_at - offset) as u16,
+        popup.y + 2,
+    ))
 }
 
 /// The modal list, centred over whatever the section shows; the window follows
@@ -397,6 +546,7 @@ fn draw_overlay(frame: &mut Frame, app: &mut App) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), popup);
+    scrollbar(frame, popup, rows.len(), offset, visible);
 }
 
 /// Draws and handles keys until the app says it is done. `executor` runs the
@@ -460,8 +610,19 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-/// The composer: the form on top, the preview and the checks underneath.
-fn draw_compose(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
+/// The composer: the form on top, the preview and the checks underneath. On a
+/// short terminal the form takes all the rows.
+fn draw_compose(frame: &mut Frame, app: &mut App, area: Rect) -> Option<(u16, u16)> {
+    if area.height < COMPOSE_LOWER_FROM_HEIGHT {
+        app.viewport_mut().compose_lower_hidden = true;
+        let (form_height, cap) = form::fit(app, area, area.height.max(1));
+        let form_area = Rect {
+            height: form_height.min(area.height),
+            ..area
+        };
+        return form::draw_form(frame, app, form_area, cap);
+    }
+    app.viewport_mut().compose_lower_hidden = false;
     let budget = area.height.saturating_sub(form::LOWER_MIN_ROWS).max(1);
     let (form_height, cap) = form::fit(app, area, budget);
     let [top, lower] =
@@ -547,9 +708,12 @@ fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
 /// Repository on the left, keys on the right; a message takes the whole row so
 /// the reason git gave stays readable instead of being clipped by the hints.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let version = env!("CARGO_PKG_VERSION");
+    // Version first: the hints on the right can cut the branch name, but never
+    // the version.
     let repository = match app.repo() {
-        Some(repo) => Span::styled(format!(" {}", repo.branch), theme::accent()),
-        None => Span::styled(" no git repository", theme::warn()),
+        Some(repo) => Span::styled(format!(" v{version} · {}", repo.branch), theme::accent()),
+        None => Span::styled(format!(" v{version} · no git repository"), theme::warn()),
     };
     let marker: Style = theme::muted();
     let mut spans = vec![Span::styled("⎇", marker), repository];

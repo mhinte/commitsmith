@@ -557,6 +557,83 @@ pub fn sync_label(sync: Option<(usize, usize)>) -> Option<String> {
     })
 }
 
+/// Whether `name` can be used as a branch name git will accept: the rules of
+/// `git check-ref-format --branch`, without calling git — the composer needs
+/// the answer before it queues anything.
+///
+/// Deliberately strict about what a person typed: a slash-separated name is
+/// meant as it is typed (`release/v1.2.0`), so it is checked, not slugged.
+pub fn valid_new_name(name: &str) -> bool {
+    if name.is_empty()
+        || name == "@"
+        || name.starts_with('-')
+        || name.ends_with('.')
+        || name.contains("..")
+        || name.contains("@{")
+        || name.contains("//")
+    {
+        return false;
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || "~^:?*[\\".contains(c))
+    {
+        return false;
+    }
+    name.split('/').all(|segment| {
+        !segment.is_empty() && !segment.starts_with('.') && !segment.ends_with(".lock")
+    })
+}
+
+#[cfg(test)]
+mod valid_new_name_tests {
+    use super::valid_new_name;
+
+    #[test]
+    fn a_plain_name_with_its_type_prefix_is_valid() {
+        for name in [
+            "feat/add-login",
+            "fix/parser",
+            "hotfix/urgent",
+            "release/v1.2.0",
+            "chore/deps",
+            "feat/TICKET-12/add-a-thing",
+        ] {
+            assert!(valid_new_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_names_git_would_refuse_are_refused_here() {
+        for name in [
+            "",
+            "@",
+            "-oops",
+            "foo/",
+            "/foo",
+            "a//b",
+            "a/",
+            "foo.",
+            "a/..b",
+            "foo.lock",
+            "a/foo.lock/b",
+            "a@{b",
+            "with space",
+            "tab\tname",
+            "colon:name",
+            "star*name",
+            "question?name",
+            "bracket[name",
+            "back\\slash",
+            "tilde~1",
+            "caret^name",
+            ".hidden/x",
+        ] {
+            assert!(!valid_new_name(name), "{name:?} should be refused");
+        }
+    }
+}
+
 #[cfg(test)]
 mod sync_label_tests {
     use super::sync_label;

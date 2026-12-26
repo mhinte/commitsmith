@@ -1,5 +1,6 @@
 //! What happens after the composer closes: print the message or run git.
 
+pub mod alias;
 pub mod check;
 
 use std::io::Write;

@@ -18,6 +18,7 @@ use crate::domain::history::PastCommit;
 use crate::domain::prefill;
 use crate::domain::release;
 use crate::domain::repair;
+use crate::domain::slug::BranchSlug;
 use crate::domain::validate::{self, Issue, Rules, Severity};
 use crate::domain::workspace::{BranchOverview, ChangedFile, FileState};
 use crate::infrastructure::config::Config;
@@ -67,12 +68,44 @@ pub enum Focus {
     Release,
 }
 
-/// The one-line input for a new branch: type the name, `Enter` creates it.
+/// The one-line input for a new branch: a type from the conventional branch
+/// list (conventionalbranch.org) and a description; `Enter` creates
+/// `<type>/<slug>`. A typed name with a slash is taken as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewBranch {
+    /// Index into [`branch::BranchKind::ALL`].
+    pub kind: usize,
     pub text: String,
     /// Cursor position, counted in characters.
     pub cursor: usize,
+}
+
+impl NewBranch {
+    /// The type prefix, e.g. `feat/`.
+    pub fn prefix(&self) -> &'static str {
+        branch::BranchKind::ALL[self.kind % branch::BranchKind::ALL.len()].as_str()
+    }
+
+    /// True when the typed text carries a slash: it is then the whole name and
+    /// the type prefix is not applied (and not shown).
+    pub fn is_explicit(&self) -> bool {
+        self.text.trim().contains('/')
+    }
+
+    /// The branch name `Enter` would create, or `None` when the input cannot
+    /// make a valid name. Empty input is `None` as well.
+    pub fn name(&self) -> Option<String> {
+        let raw = self.text.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if raw.contains('/') {
+            return branch::valid_new_name(raw).then(|| raw.to_string());
+        }
+        BranchSlug::from_text(raw)
+            .ok()
+            .map(|slug| format!("{}/{}", self.prefix(), slug.as_str()))
+    }
 }
 
 /// What the composer hands back to the CLI when it closes.
@@ -85,9 +118,9 @@ pub enum Outcome {
 }
 
 /// The stops of the `commit` section in reading order; the preview is display
-/// only and has no stop.
-const COMMIT_STOPS: [Focus; 9] = [
-    Focus::Sidebar,
+/// only and has no stop. The sidebar is not one of them: `Tab` walks the
+/// section, `Esc` goes back out.
+const COMMIT_STOPS: [Focus; 8] = [
     Focus::Field(Field::Type),
     Focus::Field(Field::Scope),
     Focus::Field(Field::Subject),
@@ -261,8 +294,7 @@ impl App {
             Focus::Files => vec![
                 ("↑↓", "pick"),
                 ("Enter", "diff"),
-                ("space", "stage"),
-                ("r", "unstage"),
+                ("space", "stage/unstage"),
                 ("Esc", "back"),
             ],
             Focus::Diff => vec![("↑↓", "scroll"), ("Esc", "close")],
@@ -545,10 +577,15 @@ impl App {
         }
     }
 
-    /// A loaded diff opens the pane and takes the focus.
+    /// A loaded diff opens the pane and takes the focus. When a pane is already
+    /// open under a moved selection, the content changes and the focus stays
+    /// in the files list — the diff is being reloaded, not opened.
     pub fn set_diff(&mut self, path: &str, staged: bool, text: &str) {
+        let keep_focus = self.diff.is_some() && self.focus == Focus::Files;
         self.diff = Some(DiffPane::new(path, staged, text));
-        self.focus = Focus::Diff;
+        if !keep_focus {
+            self.focus = Focus::Diff;
+        }
     }
 
     /// Closes the diff pane; the focus falls back to the files list.
@@ -614,6 +651,20 @@ impl App {
             .collect()
     }
 
+    /// How a files row is coloured: the index holds the change, or only the
+    /// worktree does.
+    pub fn file_states(&self) -> Vec<StagedState> {
+        self.staging
+            .files
+            .iter()
+            .map(|file| match (file.is_staged(), file.is_unstaged()) {
+                (true, true) => StagedState::Partial,
+                (true, false) => StagedState::Staged,
+                _ => StagedState::Unstaged,
+            })
+            .collect()
+    }
+
     /// The open list, when one is.
     pub fn overlay(&self) -> Option<&Overlay> {
         self.overlay.as_ref()
@@ -643,6 +694,7 @@ impl App {
             self.handle_new_branch_key(key);
             return;
         }
+        self.focus_visible();
         if matches!(key.code, input::Code::Tab | input::Code::BackTab) {
             self.step_focus(key.code == input::Code::Tab);
             return;
@@ -652,11 +704,15 @@ impl App {
             Focus::Field(field) => self.handle_field_key(field, key),
             Focus::Reuse => match key.code {
                 input::Code::Enter => self.open_reuse(),
+                input::Code::Up => self.step_focus(false),
+                input::Code::Down => self.step_focus(true),
                 input::Code::Esc => self.focus = Focus::Sidebar,
                 _ => {}
             },
             Focus::Checks => match key.code {
                 input::Code::Enter => self.finish(),
+                input::Code::Up => self.step_focus(false),
+                input::Code::Down => self.step_focus(true),
                 input::Code::Esc => self.focus = Focus::Sidebar,
                 _ => {}
             },
@@ -825,10 +881,11 @@ impl App {
         self.effects.push_back(Effect::Checkout(name));
     }
 
-    /// The keys of the files list: pick, diff, stage, unstage, back.
+    /// The keys of the files list: pick, diff, stage/unstage, back.
     fn handle_files_key(&mut self, key: input::Key) {
         let last = self.staging.files.len().saturating_sub(1) as isize;
         let current = self.staging.selected as isize;
+        let before = self.staging.selected;
         match key.code {
             input::Code::Esc => self.focus = Focus::Sidebar,
             input::Code::Up => {
@@ -846,11 +903,43 @@ impl App {
             input::Code::Home => self.staging.selected = 0,
             input::Code::End => self.staging.selected = clamp_index(last, self.staging.files.len()),
             input::Code::Enter | input::Code::Char('v') => self.open_diff(),
-            input::Code::Char(' ') => self.stage_selected(),
-            input::Code::Char('r') => self.unstage_selected(),
+            input::Code::Char(' ') => self.toggle_stage(),
             _ => {}
         }
         self.staging.settle(self.viewport.files);
+        if self.staging.selected != before && self.diff.is_some() {
+            self.reload_diff();
+        }
+    }
+
+    /// Keeps an open diff in step with the selection: the new row is loaded
+    /// into the pane, a row without a change closes it.
+    fn reload_diff(&mut self) {
+        let Some(file) = self.staging.selected() else {
+            self.close_diff();
+            return;
+        };
+        if !file.is_staged() && !file.is_unstaged() {
+            self.close_diff();
+            return;
+        }
+        self.effects.push_back(Effect::LoadDiff {
+            path: file.path.clone(),
+            staged: file.is_staged(),
+        });
+    }
+
+    /// Space: stage what is still in the worktree, otherwise take the staged
+    /// change back out of the index.
+    fn toggle_stage(&mut self) {
+        let Some(file) = self.staging.selected() else {
+            return;
+        };
+        if file.is_unstaged() {
+            self.effects.push_back(Effect::Stage(paths_of(file)));
+        } else if file.is_staged() {
+            self.effects.push_back(Effect::Unstage(paths_of(file)));
+        }
     }
 
     /// Asks for the diff of the selected file; a staged change is preferred when
@@ -866,28 +955,6 @@ impl App {
             path: file.path.clone(),
             staged: file.is_staged(),
         });
-    }
-
-    /// Stages the selected file, only when it has something unstaged.
-    fn stage_selected(&mut self) {
-        let Some(file) = self.staging.selected() else {
-            return;
-        };
-        if !file.is_unstaged() {
-            return;
-        }
-        self.effects.push_back(Effect::Stage(paths_of(file)));
-    }
-
-    /// Unstages the selected file, only when the index holds a change for it.
-    fn unstage_selected(&mut self) {
-        let Some(file) = self.staging.selected() else {
-            return;
-        };
-        if !file.is_staged() {
-            return;
-        }
-        self.effects.push_back(Effect::Unstage(paths_of(file)));
     }
 
     /// The keys of the diff pane: scroll and leave; `v` leaves like `Esc`.
@@ -911,28 +978,51 @@ impl App {
         }
     }
 
-    /// `n`: start a new branch by typing its name.
+    /// `n`: start a new branch: a conventional type, a description.
     fn open_new_branch(&mut self) {
+        let kind = prefill::context(self.branch())
+            .kind
+            .and_then(|kind| {
+                branch::BranchKind::ALL
+                    .iter()
+                    .position(|candidate| candidate.commit_type() == kind)
+            })
+            .unwrap_or(0);
         self.new_branch = Some(NewBranch {
+            kind,
             text: String::new(),
             cursor: 0,
         });
     }
 
-    /// The keys of the new-branch line: text, Enter creates, Esc cancels.
+    /// The keys of the new-branch line: text, `Tab` cycles the type, Enter
+    /// creates, Esc cancels.
     fn handle_new_branch_key(&mut self, key: input::Key) {
         let Some(mut field) = self.new_branch.take() else {
             return;
         };
+        let kinds = branch::BranchKind::ALL.len();
         match key.code {
             input::Code::Esc => return,
-            input::Code::Enter => {
-                let name = field.text.trim().to_string();
-                if !name.is_empty() {
+            input::Code::Tab => {
+                field.kind = (field.kind + 1) % kinds;
+            }
+            input::Code::BackTab => {
+                field.kind = (field.kind + kinds - 1) % kinds;
+            }
+            input::Code::Enter => match field.name() {
+                Some(name) => {
                     self.effects.push_back(Effect::CreateBranch(name));
                     return;
                 }
-            }
+                None => {
+                    let raw = field.text.trim();
+                    self.message = Some(match raw.is_empty() {
+                        true => "write a description for the branch name".to_string(),
+                        false => format!("`{raw}` is not a valid branch name"),
+                    });
+                }
+            },
             input::Code::Backspace => {
                 if field.cursor > 0 && field.cursor <= field.text.chars().count() {
                     let mut chars: Vec<char> = field.text.chars().collect();
@@ -1100,9 +1190,15 @@ impl App {
         self.overlay = Some(Overlay::Scope { items, selected });
     }
 
-    /// The reuse list; empty history opens nothing.
+    /// The reuse list; an empty history says so in the footer instead of
+    /// leaving the key without any answer.
     fn open_reuse(&mut self) {
         if self.history.is_empty() {
+            self.message = Some(if self.repo.is_none() {
+                "no git repository to reuse commits from".to_string()
+            } else {
+                "no earlier commits to reuse".to_string()
+            });
             return;
         }
         self.overlay_offset = 0;
@@ -1182,6 +1278,7 @@ impl App {
                     self.form.set(Field::Footer, String::new());
                     self.seed_footer();
                     self.form.type_touched = true;
+                    self.seed_type();
                     self.focus_on(Field::Subject);
                     self.revalidate();
                 }
@@ -1208,8 +1305,12 @@ impl App {
     }
 
     /// Up and down: along the lines of a multiline field, else to the next stop.
+    /// Up in the first field does nothing — the sidebar is `Esc`'s business.
     fn up_down(&mut self, field: Field, delta: isize) {
         if self.form.line_move(field, delta) {
+            return;
+        }
+        if delta < 0 && field == Field::Type {
             return;
         }
         self.step_focus(delta > 0);
@@ -1228,14 +1329,23 @@ impl App {
     }
 
     /// The type the branch implies, as long as the user has not chosen one.
+    /// An empty or unknown type (after `reuse` of a plain commit, or a profile
+    /// that does not know the branch's kind) falls back to the first item.
     fn seed_type(&mut self) {
+        let names = self.config.type_names();
+        let current = self.form.commit.kind.clone();
+        if !names.contains(&current) {
+            if let Some(first) = names.first() {
+                self.form.commit.kind.clone_from(first);
+            }
+        }
         if self.form.type_touched {
             return;
         }
         let Some(kind) = prefill::context(self.branch()).kind else {
             return;
         };
-        if !self.config.type_names().iter().any(|name| name == kind) {
+        if !names.iter().any(|name| name == kind) {
             return;
         }
         self.form.commit.kind = kind.to_string();
@@ -1299,35 +1409,85 @@ impl App {
         self.issues = validate::validate_with(&self.form.commit, &self.rules);
     }
 
-    /// The stops the focus can reach in the current section.
+    /// The stops the focus can reach in the current section; the sidebar is
+    /// where `Tab` enters from and `Esc` returns to, not a stop of its own. Panes
+    /// the last frame hid for being too small are skipped.
     fn stops(&self) -> Vec<Focus> {
         match self.section {
-            Section::Commit => COMMIT_STOPS.to_vec(),
+            Section::Commit => COMMIT_STOPS
+                .iter()
+                .copied()
+                .filter(|stop| !(self.viewport.compose_lower_hidden && *stop == Focus::Checks))
+                .collect(),
             Section::Branches => {
-                let mut stops = vec![Focus::Sidebar, Focus::Branches, Focus::Files];
-                if self.diff.is_some() {
-                    stops.push(Focus::Diff);
+                let mut stops = vec![Focus::Branches];
+                if !self.viewport.files_hidden {
+                    stops.push(Focus::Files);
+                    if self.diff.is_some() && !self.viewport.diff_hidden {
+                        stops.push(Focus::Diff);
+                    }
                 }
                 stops
             }
-            Section::History => vec![Focus::Sidebar, Focus::Log, Focus::Details, Focus::Release],
+            Section::History => {
+                let mut stops = vec![Focus::Log];
+                if !self.viewport.history_split_hidden {
+                    stops.push(Focus::Details);
+                    stops.push(Focus::Release);
+                }
+                stops
+            }
         }
     }
 
-    /// Moves the focus to the next (or previous) stop, wrapping around.
+    /// When a resize hid the pane the focus was in, the focus moves to the first
+    /// pane of the section that is still drawn.
+    fn focus_visible(&mut self) {
+        let hidden = match self.focus {
+            Focus::Checks => self.viewport.compose_lower_hidden,
+            Focus::Files => self.viewport.files_hidden,
+            Focus::Diff => {
+                self.viewport.files_hidden
+                    || self.viewport.diff_hidden
+                    || self.diff.is_none()
+                    || self.diff.as_ref().is_some_and(|diff| diff.lines.is_empty())
+            }
+            Focus::Details | Focus::Release => self.viewport.history_split_hidden,
+            _ => false,
+        };
+        if hidden {
+            self.focus = self.stops().first().copied().unwrap_or(Focus::Sidebar);
+            if let Focus::Field(field) = self.focus {
+                self.form.focus(field);
+            }
+        }
+    }
+
+    /// Moves the focus to the next (or previous) stop, wrapping around. From
+    /// the sidebar `Tab` enters the section at the first stop, `Shift+Tab` at
+    /// the last; inside the section the sidebar is never reached — that is
+    /// `Esc`.
     pub(crate) fn step_focus(&mut self, forward: bool) {
         let stops = self.stops();
-        let position = stops
-            .iter()
-            .position(|stop| *stop == self.focus)
-            .unwrap_or(0);
-        let len = stops.len();
-        let next = if forward {
-            (position + 1) % len
+        if self.focus == Focus::Sidebar {
+            self.focus = if forward {
+                stops[0]
+            } else {
+                stops[stops.len() - 1]
+            };
         } else {
-            (position + len - 1) % len
-        };
-        self.focus = stops[next];
+            let position = stops
+                .iter()
+                .position(|stop| *stop == self.focus)
+                .unwrap_or(0);
+            let len = stops.len();
+            let next = if forward {
+                (position + 1) % len
+            } else {
+                (position + len - 1) % len
+            };
+            self.focus = stops[next];
+        }
         if let Focus::Field(field) = self.focus {
             self.form.focus(field);
         }
@@ -1354,6 +1514,15 @@ impl App {
             }
         }
     }
+}
+
+/// How a files row is coloured: fully staged, staged and still changed in the
+/// worktree, or only in the worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedState {
+    Staged,
+    Partial,
+    Unstaged,
 }
 
 /// Both sides of a move, the path otherwise, as owned strings for an effect.

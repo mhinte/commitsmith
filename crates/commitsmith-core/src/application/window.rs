@@ -13,6 +13,10 @@
 use std::ops::Range;
 
 /// How many rows each pane showed at the last draw.
+///
+/// The `*_hidden` flags record panes the last frame did not draw because the
+/// terminal was too small; the key grammar skips them instead of moving the
+/// focus somewhere nothing can be seen.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Viewport {
     pub branches: usize,
@@ -22,6 +26,10 @@ pub struct Viewport {
     pub release: usize,
     pub diff: usize,
     pub overlay: usize,
+    pub compose_lower_hidden: bool,
+    pub files_hidden: bool,
+    pub history_split_hidden: bool,
+    pub diff_hidden: bool,
 }
 
 /// The rows of `total` a pane of `height` rows shows, starting at `offset`
