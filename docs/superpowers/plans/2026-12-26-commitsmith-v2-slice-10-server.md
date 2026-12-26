@@ -86,7 +86,7 @@ selected, entries[] {id, short_id, summary, kind, scope, date, author, mark}}`,
 
 ## Tasks
 
-- [ ] **Task 1 — Crate-Gerüst.** `crates/commitsmith-server` mit lib+bin,
+- [x] **Task 1 — Crate-Gerüst.** `crates/commitsmith-server` mit lib+bin,
   Abhängigkeiten, Architekturtests (Server ohne ratatui/crossterm; Kern ohne
   axum/tokio), `cargo test` unverändert grün.
 - [ ] **Task 2 — DTOs (`api.rs`).** Serde-DTOs für Snapshot/Action/Error;
