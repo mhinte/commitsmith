@@ -5,15 +5,16 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{Action, ErrorBody, ReposDto, Snapshot};
 use crate::session::{Failure, SessionManager};
+use crate::web;
 
 /// The state the handlers share. git runs on the blocking pool, so the lock is
 /// never held across an `.await`.
@@ -48,18 +49,78 @@ fn bad_body(error: JsonRejection) -> Refusal {
     Refusal(Failure::bad_request(format!("bad request body: {error}")))
 }
 
-/// The router of the server.
+/// The router without a web directory: API only, everything else JSON 404.
 pub fn router(manager: Shared) -> Router {
-    Router::new()
-        .route("/api/health", get(health))
-        .route("/api/repos", get(repos))
-        .route("/api/snapshot", get(snapshot))
-        .route("/api/open", post(open))
-        .route("/api/close", post(close))
-        .route("/api/action", post(action))
+    router_with_web(manager, None)
+}
+
+/// The router with an optional built PWA: `/api/*` stays JSON (also its 404s),
+/// every other path is served from `web` with a fallback to `index.html` for
+/// client-side routes.
+pub fn router_with_web(manager: Shared, web: Option<std::path::PathBuf>) -> Router {
+    let api: Router = Router::new()
+        .route("/health", get(health))
+        .route("/repos", get(repos))
+        .route("/snapshot", get(snapshot))
+        .route("/open", post(open))
+        .route("/close", post(close))
+        .route("/action", post(action))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
-        .with_state(manager)
+        .with_state(manager);
+    let pages: Router = Router::new().fallback(web_fallback).with_state(web);
+    Router::new()
+        // The bare prefix is not handed to the nested router; it must be the
+        // JSON 404 too, never the SPA entry.
+        .route("/api", any(not_found))
+        .route("/api/", any(not_found))
+        .nest("/api", api)
+        .fallback_service(pages)
+}
+
+/// Serves a file from the web directory, the SPA entry for client-side routes,
+/// and the JSON error for anything else.
+async fn web_fallback(
+    State(web): State<Option<std::path::PathBuf>>,
+    method: Method,
+    uri: Uri,
+) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return not_found().await.into_response();
+    }
+    let Some(dir) = web else {
+        return not_found().await.into_response();
+    };
+    let path = uri.path().to_string();
+    let immutable = path.starts_with("/assets/");
+    let file = tokio::task::spawn_blocking(move || {
+        web::file_for(&dir, &path).and_then(|file| {
+            let bytes = std::fs::read(&file).ok()?;
+            Some((file, bytes))
+        })
+    })
+    .await
+    .ok()
+    .flatten();
+    match file {
+        Some((file, bytes)) => (
+            [
+                (axum::http::header::CONTENT_TYPE, web::content_type(&file)),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    if immutable {
+                        // Hashed file names never change.
+                        "public, max-age=31536000, immutable"
+                    } else {
+                        "no-cache"
+                    },
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => not_found().await.into_response(),
+    }
 }
 
 async fn not_found() -> (StatusCode, Json<ErrorBody>) {

@@ -1,0 +1,12 @@
+{
+  "name": "commitsmith",
+  "short_name": "commitsmith",
+  "description": "Conventional Commits im Browser über den lokalen commitsmith-Server",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#11131a",
+  "theme_color": "#11131a",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

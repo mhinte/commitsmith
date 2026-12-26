@@ -1,0 +1,205 @@
+// The JSON contract of the server (spiegel of crates/commitsmith-server/src/api.rs).
+
+export type Severity = "error" | "warning" | "info";
+export type FieldName = "kind" | "scope" | "subject" | "body" | "footer" | "breaking";
+export type Basis = "auto" | "tag" | "branch" | "recent" | "next";
+
+export interface IssueDto {
+  severity: Severity;
+  field: string;
+  message: string;
+}
+
+export interface TypeDto {
+  name: string;
+  description: string;
+}
+
+export interface ConfigDto {
+  types: TypeDto[];
+  scopes: string[];
+  max_subject: number;
+  recommended_subject: number;
+  reference: string;
+  co_author: boolean;
+}
+
+export interface FormDto {
+  kind: string;
+  scope: string;
+  subject: string;
+  body: string;
+  footer: string;
+  breaking: string;
+}
+
+export interface MarkDto {
+  severity: Severity;
+  issues: IssueDto[];
+}
+
+export interface HistoryEntryDto {
+  id: string;
+  short_id: string;
+  summary: string;
+  kind: string | null;
+  scope: string | null;
+  date: string;
+  author: string;
+  mark: MarkDto | null;
+}
+
+export interface HistoryDto {
+  total: number;
+  selected: string | null;
+  entries: HistoryEntryDto[];
+}
+
+export type BasisState =
+  | { kind: "tag" }
+  | { kind: "branch" }
+  | { kind: "recent"; count: number };
+
+export interface PlanDto {
+  basis: BasisState | null;
+  label: string | null;
+  last_tag: string | null;
+  headline: string;
+  lines: string[];
+}
+
+export interface BranchDto {
+  name: string;
+  head: boolean;
+  remote: boolean;
+  upstream: string | null;
+  ahead: number | null;
+  behind: number | null;
+}
+
+export type FileState =
+  | "added"
+  | "modified"
+  | "deleted"
+  | "renamed"
+  | "copied"
+  | "untracked"
+  | "conflicted";
+
+export type StagedState = "staged" | "partial" | "unstaged";
+
+export interface FileDto {
+  path: string;
+  origin: string | null;
+  index: FileState | null;
+  worktree: FileState | null;
+  staged: StagedState;
+}
+
+export interface DiffDto {
+  path: string;
+  staged: boolean;
+  text: string;
+}
+
+export interface RepoDto {
+  name: string;
+  path: string;
+  branch: string;
+}
+
+export interface RepoEntryDto {
+  name: string;
+  path: string;
+  branch: string | null;
+  open: boolean;
+  error: string | null;
+}
+
+export interface ReposDto {
+  repos: RepoEntryDto[];
+  message: string | null;
+}
+
+export interface Snapshot {
+  revision: number;
+  repo: RepoDto | null;
+  config: ConfigDto;
+  form: FormDto;
+  issues: IssueDto[];
+  fixed: string[];
+  history: HistoryDto;
+  plan: PlanDto | null;
+  branches: BranchDto[];
+  files: FileDto[];
+  diff: DiffDto | null;
+  message: string | null;
+}
+
+export type Action =
+  | { action: "set_field"; field: FieldName; value: string }
+  | { action: "pick_type"; kind: string }
+  | { action: "pick_scope"; scope: string }
+  | { action: "reuse"; id: string }
+  | { action: "repair" }
+  | { action: "commit" }
+  | { action: "write" }
+  | { action: "history_basis"; basis: Basis }
+  | { action: "history_select"; id: string }
+  | { action: "export" }
+  | { action: "checkout"; name: string }
+  | { action: "create_branch"; name: string }
+  | { action: "stage"; paths: string[] }
+  | { action: "unstage"; paths: string[] }
+  | { action: "diff"; path: string; staged: boolean }
+  | { action: "refresh" };
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const message =
+      data && typeof data === "object" && "error" in data && typeof (data as { error: unknown }).error === "string"
+        ? (data as { error: string }).error
+        : `HTTP ${response.status}`;
+    throw new ApiError(message, response.status);
+  }
+  return data as T;
+}
+
+export const api = {
+  repos: () => request<ReposDto>("GET", "/api/repos"),
+  snapshot: () => request<Snapshot>("GET", "/api/snapshot"),
+  open: (repo: string) => request<Snapshot>("POST", "/api/open", { repo }),
+  action: (action: Action) => request<Snapshot>("POST", "/api/action", action),
+};
+
+export function messageOf(error: unknown): string {
+  if (error instanceof ApiError) {
+    return error.message;
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
+}

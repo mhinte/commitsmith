@@ -8,5 +8,6 @@ pub mod api;
 pub mod repos;
 pub mod routes;
 pub mod session;
+pub mod web;
 
-pub use routes::{Shared, router, shared};
+pub use routes::{Shared, router, router_with_web, shared};
