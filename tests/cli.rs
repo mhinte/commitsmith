@@ -160,6 +160,62 @@ fn check_reports_a_missing_file() {
 }
 
 #[test]
+fn check_fix_repairs_the_file_in_place_and_lints_the_result() {
+    let dir = scratch("fix");
+    let path = dir.join("COMMIT_EDITMSG");
+    std::fs::write(&path, "Feat: Add thing").unwrap();
+    let output = check(&dir, &["--file", path.to_str().unwrap(), "--fix"], None);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "feat: Add thing",
+        "the file was repaired in place"
+    );
+    let errors = stderr(&output);
+    assert!(errors.contains("fixed: type `Feat` -> `feat`"), "{errors}");
+    assert_eq!(stdout(&output).trim(), "0 errors, 1 warning");
+}
+
+#[test]
+fn check_fix_leaves_a_clean_file_untouched() {
+    let dir = scratch("fix-clean");
+    let path = dir.join("COMMIT_EDITMSG");
+    std::fs::write(&path, CLEAN).unwrap();
+    let output = check(
+        &dir,
+        &["--file", path.to_str().unwrap(), "--fix", "--strict"],
+        None,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(!stderr(&output).contains("fixed:"), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), CLEAN);
+    assert_eq!(stdout(&output).trim(), "commit message is fine");
+}
+
+#[test]
+fn check_fix_leaves_what_it_cannot_parse_alone() {
+    let dir = scratch("fix-broken");
+    let path = dir.join("COMMIT_EDITMSG");
+    std::fs::write(&path, "broken message").unwrap();
+    let output = check(&dir, &["--file", path.to_str().unwrap(), "--fix"], None);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!stderr(&output).contains("fixed:"), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken message");
+    assert!(stderr(&output).contains("error: [header]"), "{output:?}");
+}
+
+#[test]
+fn check_fix_needs_a_file() {
+    let dir = scratch("fix-no-file");
+    let output = check(&dir, &["--message", CLEAN, "--fix"], None);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stderr(&output).contains("commitsmith: --fix needs --file"),
+        "{output:?}"
+    );
+}
+
+#[test]
 fn check_help_lists_the_flags() {
     let output = binary().args(["check", "--help"]).output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);

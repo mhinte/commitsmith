@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use commitsmith::domain::repair;
 use commitsmith::domain::text;
 use commitsmith::domain::validate::{self, Issue, Severity};
 use commitsmith::infrastructure::config::Config;
@@ -25,16 +26,35 @@ pub struct Check {
 /// stdout, and the exit code says whether the message would pass.
 ///
 /// The input order is the one V1 had: `--file` wins over `--message`, both win
-/// over stdin. Nothing here touches the terminal, so `check` works in a hook
-/// and in a pipe alike.
+/// over stdin. `--fix` repairs the file in place and reports every correction;
+/// it repairs, it never decides — the lint runs on the result, so a message
+/// that is wrong for a reason the repair cannot know is still refused. Nothing
+/// here touches the terminal, so `check` works in a hook and in a pipe alike.
 pub fn run(check: Check) -> ExitCode {
-    let text = match read_input(&check) {
+    let mut text = match read_input(&check) {
         Ok(text) => text,
         Err(message) => {
             eprintln!("commitsmith: {message}");
             return ExitCode::FAILURE;
         }
     };
+    if check.fix {
+        let Some(path) = check.file.as_deref() else {
+            eprintln!("commitsmith: --fix needs --file");
+            return ExitCode::FAILURE;
+        };
+        let repaired = repair::repair(&text);
+        for fix in &repaired.fixes {
+            eprintln!("fixed: {}", fix.what);
+        }
+        if !repaired.fixes.is_empty() {
+            if let Err(error) = std::fs::write(path, &repaired.text) {
+                eprintln!("commitsmith: cannot write {}: {error}", path.display());
+                return ExitCode::FAILURE;
+            }
+            text = repaired.text;
+        }
+    }
     let cwd = std::env::current_dir().unwrap_or_default();
     let (config, config_warnings) = Config::load(&cwd);
     for warning in &config_warnings {
