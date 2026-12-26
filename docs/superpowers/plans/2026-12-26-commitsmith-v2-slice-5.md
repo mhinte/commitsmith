@@ -37,10 +37,12 @@
 - `Config::rules(&self) -> Rules` — `Rules::new(self.type_names(), self.max_subject, self.recommended_subject)`.
 - `App::new` ruft `config.rules()`.
 
-- [ ] Test in `config.rs`: `the_rules_come_from_the_config` (eigene Typen/`max_subject` → `Rules` trägt sie; `format!("{:?}", rules)` oder Verhalten über `validate::lint_with` prüfen — ein 73-Zeichen-Subjekt ist Fehler bei Default, mit `max_subject = 100` nicht).
-- [ ] Gate, Commit: `feat(config): build the lint rules from the config`.
+- [x] Test in `config.rs`: `the_rules_come_from_the_config` (eigene Typen/`max_subject` → `Rules` trägt sie; `format!("{:?}", rules)` oder Verhalten über `validate::lint_with` prüfen — ein 73-Zeichen-Subjekt ist Fehler bei Default, mit `max_subject = 100` nicht).
+- [x] Gate, Commit: `feat(config): build the lint rules from the config`.
 
 ---
+
+- [x] Task 2 und Task 3 landeten in einem Commit: die Formatierungshelfer allein sind toter Code und fallen durch `-D warnings`; erst mit dem Subcommand wird beides benutzt.
 
 ### Task 2: `src/cli/check.rs` — Kern
 
@@ -52,8 +54,8 @@
 - `pub fn summary(issues: &[Issue]) -> String` — `commit message is fine` oder `{plural(errors,"error")}, {plural(warnings,"warning")}`.
 - `pub fn issue_line(issue: &Issue) -> String` — `{severity}: [{field}] {message}` mit `error`/`warning`/`info`.
 
-- [ ] Tests: `summary_uses_plural_for_both_counts` (0/1/2 Fehler, 1 Warnung), `an_issue_line_names_severity_and_field`.
-- [ ] Gate, Commit: `feat(cli): lint a message from a file or stdin`.
+- [x] Tests: `summary_uses_plural_for_both_counts` (0/1/2 Fehler, 1 Warnung), `an_issue_line_names_severity_and_field`.
+- [x] Gate, Commit: `feat(cli): lint a message from a file or stdin`.
 
 ---
 
@@ -65,8 +67,8 @@
 - `enum Command { Check { file: Option<PathBuf>, message: Option<String>, strict: bool, fix: bool } }` mit `#[command(subcommand)] command: Option<Command>` am `Cli`; `check`-Zweig ruft `cli::check::run(…)` und gibt dessen `ExitCode` zurück, bevor irgendetwas für den Composer passiert.
 - `check --file <PATH>`, `--message <TEXT>`, `--strict`, `--fix`.
 
-- [ ] Tests in `tests/cli.rs` (Binary, `current_dir` = temporäres Verzeichnis ohne Config): `check_reads_a_file_and_passes_a_clean_message`, `check_refuses_a_bad_header_and_names_the_field`, `check_reads_the_message_from_the_argument`, `check_reads_stdin_when_no_file_or_message_is_given`, `check_strict_turns_a_warning_into_failure`, `check_help_lists_the_flags`, `the_help_still_names_the_commit_flag`.
-- [ ] Gate, Commit: `feat(cli): add the check subcommand`.
+- [x] Tests in `tests/cli.rs` (Binary, `current_dir` = temporäres Verzeichnis ohne Config): `check_reads_a_file_and_passes_a_clean_message`, `check_refuses_a_bad_header_and_names_the_field`, `check_reads_the_message_from_the_argument`, `check_reads_stdin_when_no_file_or_message_is_given`, `check_strict_turns_a_warning_into_failure`, `check_help_lists_the_flags`, `the_help_still_names_the_commit_flag`.
+- [x] Gate, Commit: `feat(cli): add the check subcommand`.
 
 ---
 
@@ -78,9 +80,9 @@
 - `--fix` ohne `--file` → stderr `commitsmith: --fix needs --file`, Exit 1.
 - `repair::repair(&text)`; `fixed: {what}` auf stderr je Korrektur; bei nichtleeren `fixes` Datei schreiben (`commitsmith: cannot write …` bei Fehler, Exit 1); danach Lint des reparierten Texts.
 
-- [ ] Tests: `check_fix_repairs_the_file_in_place_and_lints_the_result` (z. B. `Feat: add thing` → Datei enthält `feat: add thing.`; stderr hat `fixed:`), `check_fix_leaves_a_clean_file_untouched` (keine Korrektur → Datei byte-gleich), `check_fix_needs_a_file`.
-- [ ] Gate, Commit: `feat(cli): repair the message in place with --fix`.
-- [ ] Plan-Häkchen in `docs:`-Commit, Push, PR, CI, Reviewer.
+- [x] Tests: `check_fix_repairs_the_file_in_place_and_lints_the_result` (z. B. `Feat: add thing` → Datei enthält `feat: add thing.`; stderr hat `fixed:`), `check_fix_leaves_a_clean_file_untouched` (keine Korrektur → Datei byte-gleich), `check_fix_needs_a_file`.
+- [x] Gate, Commit: `feat(cli): repair the message in place with --fix`.
+- [x] Plan-Häkchen in `docs:`-Commit, Push, PR, CI, Reviewer.
 
 ---
 
