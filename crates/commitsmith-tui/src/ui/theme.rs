@@ -11,9 +11,6 @@ use ratatui::style::{Color, Modifier, Style};
 pub const FOCUS_BG: Color = Color::Indexed(237);
 /// Text on the focus background.
 pub const FOCUS_FG: Color = Color::White;
-/// The marker that also survives a terminal without background colours.
-pub const FOCUS_MARKER: &str = "▌ ";
-
 /// Something is fine: a green tick, a clean lint, an added line.
 pub const fn ok() -> Style {
     Style::new().fg(Color::Green)
@@ -102,11 +99,6 @@ pub fn focused_panel() -> Style {
 /// Border and title of every other panel.
 pub fn idle_panel() -> Style {
     Style::new().fg(Color::DarkGray)
-}
-
-/// The value inside a focused field, once the row background is set.
-pub fn focused_value() -> Style {
-    Style::new().fg(FOCUS_FG)
 }
 
 #[cfg(test)]

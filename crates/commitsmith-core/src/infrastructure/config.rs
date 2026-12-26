@@ -397,11 +397,6 @@ impl Config {
         Self::user_config_dir().map(|dir| dir.join("commitsmith/config.toml"))
     }
 
-    /// True when no user config exists yet, i.e. this is a first start.
-    pub fn needs_setup() -> bool {
-        Self::user_config_path().is_none_or(|path| !path.exists())
-    }
-
     /// Write the user-wide config with the given name and derived handle.
     ///
     /// Only what the user typed is stored: the rest keeps following the built-in

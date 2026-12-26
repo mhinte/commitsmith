@@ -1,30 +1,28 @@
-//! One open repository: the form, the rules and the actions of the server.
+//! One open repository: the composer, the history and the actions of the server.
 //!
-//! This is the server's half of the composer, built on the same core the TUI
-//! uses: [`Form`] holds the message, `validate_with` the findings, `repair` the
-//! fixes. Nothing here knows a terminal or an HTTP request.
+//! The composer rules (seeding, repair, the finishing check) are the TUI's:
+//! both hold a [`Composer`]. What is left here is what only a session with a
+//! repository has — history, plan, branches, workspace — turned into DTOs.
+//! Nothing here knows a terminal or an HTTP request.
 
 use std::path::{Path, PathBuf};
 
 use commitsmith_core::application::Field;
+use commitsmith_core::application::composer::Composer;
 use commitsmith_core::application::form::Form;
 use commitsmith_core::application::history::{self, Basis, HistoryView, build_plan};
 use commitsmith_core::application::repo::RepoInfo;
-use commitsmith_core::domain::commit as commit_domain;
 use commitsmith_core::domain::errors::GitError;
 use commitsmith_core::domain::history::PastCommit;
-use commitsmith_core::domain::prefill;
 use commitsmith_core::domain::release;
-use commitsmith_core::domain::repair;
-use commitsmith_core::domain::validate::{self, Issue, Severity};
 use commitsmith_core::domain::workspace::{BranchOverview, ChangedFile};
 use commitsmith_core::infrastructure::clock;
 use commitsmith_core::infrastructure::config::Config;
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
-    Action, BasisDto, BasisState, BranchDto, ConfigDto, DiffDto, FileDto, FileStateDto, FormDto,
-    HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto, Snapshot, StagedStateDto, TypeDto,
+    self, Action, BasisDto, BasisState, ConfigDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto,
+    IssueDto, PlanDto, RepoDto, Snapshot, TypeDto,
 };
 use crate::repos::{AllowList, root_at};
 
@@ -76,10 +74,7 @@ pub struct Session {
     root: PathBuf,
     name: String,
     branch: String,
-    config: Config,
-    form: Form,
-    issues: Vec<Issue>,
-    fixed: Vec<String>,
+    composer: Composer,
     revision: u64,
     message: Option<String>,
     history: Vec<PastCommit>,
@@ -113,14 +108,12 @@ impl Session {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
+        let composer = Composer::new(config, &branch);
         let mut session = Self {
             root,
             name,
             branch,
-            config,
-            form: Form::with_kind(String::new()),
-            issues: Vec::new(),
-            fixed: Vec::new(),
+            composer,
             revision: 0,
             message: warnings.first().cloned(),
             history: Vec::new(),
@@ -129,9 +122,6 @@ impl Session {
             files: Vec::new(),
             diff: None,
         };
-        session.seed_type();
-        session.seed_footer();
-        session.revalidate();
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
         session.refresh_workspace();
@@ -155,21 +145,21 @@ impl Session {
     }
 
     pub fn form(&self) -> &Form {
-        &self.form
+        self.composer.form()
     }
 
     pub fn config(&self) -> &Config {
-        &self.config
+        self.composer.config()
     }
 
     /// The state a client renders.
     pub fn snapshot(&self) -> Snapshot {
-        let rules = self.config.rules();
+        let rules = self.composer.rules();
         let entries = self
             .history
             .iter()
             .map(|commit| {
-                HistoryEntryDto::from_commit(commit, Some(&history::judge(commit, &rules)))
+                HistoryEntryDto::from_commit(commit, Some(&history::judge(commit, rules)))
             })
             .collect();
         let history = HistoryDto {
@@ -202,7 +192,8 @@ impl Session {
             }),
             config: ConfigDto {
                 types: self
-                    .config
+                    .composer
+                    .config()
                     .types()
                     .iter()
                     .map(|kind| TypeDto {
@@ -210,84 +201,35 @@ impl Session {
                         description: kind.description.clone(),
                     })
                     .collect(),
-                scopes: self.config.scopes.clone(),
-                max_subject: self.config.max_subject,
-                recommended_subject: self.config.recommended_subject,
-                reference: self.config.reference.clone(),
-                co_author: self.config.co_author,
+                scopes: self.composer.config().scopes.clone(),
+                max_subject: self.composer.config().max_subject,
+                recommended_subject: self.composer.config().recommended_subject,
+                reference: self.composer.config().reference.clone(),
+                co_author: self.composer.config().co_author,
             },
-            form: FormDto::from(&self.form.commit),
-            issues: self.issues.iter().map(IssueDto::from).collect(),
-            fixed: self.fixed.clone(),
+            form: FormDto::from(&self.composer.form().commit),
+            issues: self.composer.issues().iter().map(IssueDto::from).collect(),
+            fixed: self.composer.fixes().to_vec(),
             history,
             plan,
-            branches: self.branch_dtos(),
-            files: self.file_dtos(),
+            branches: api::branch_dtos(&self.branches),
+            files: api::file_dtos(&self.files),
             diff: self.diff.clone(),
             message: self.message.clone(),
         }
     }
 
-    /// The branch list as the snapshot shows it. With an upstream the counts are
-    /// numbers — `0`/`0` when in sync, because git prints no track line then;
-    /// only a branch without an upstream has `None`/`None`.
-    fn branch_dtos(&self) -> Vec<BranchDto> {
-        self.branches
-            .branches
-            .iter()
-            .map(|branch| {
-                let (ahead, behind) = match branch.upstream {
-                    Some(_) => {
-                        let (ahead, behind) = self.branches.sync_of(&branch.name).unwrap_or((0, 0));
-                        (Some(ahead), Some(behind))
-                    }
-                    None => (None, None),
-                };
-                BranchDto {
-                    name: branch.name.clone(),
-                    head: branch.is_head,
-                    remote: branch.is_remote,
-                    upstream: branch.upstream.clone(),
-                    ahead,
-                    behind,
-                }
-            })
-            .collect()
-    }
-
-    /// The changed files as the snapshot shows them, with the TUI's staged rule.
-    fn file_dtos(&self) -> Vec<FileDto> {
-        self.files
-            .iter()
-            .map(|file| FileDto {
-                path: file.path.clone(),
-                origin: file.origin.clone(),
-                index: file.index.map(FileStateDto::from),
-                worktree: file.worktree.map(FileStateDto::from),
-                staged: match (file.index.is_some(), file.worktree.is_some()) {
-                    (true, true) => StagedStateDto::Partial,
-                    (true, false) => StagedStateDto::Staged,
-                    _ => StagedStateDto::Unstaged,
-                },
-            })
-            .collect()
-    }
-
     /// Applies one action. A writing action raises `revision` exactly once; an
     /// action that fails leaves the form exactly as it was.
     pub fn apply(&mut self, action: Action) -> Result<Snapshot, Failure> {
-        let form = self.form.clone();
-        let fixed = self.fixed.clone();
-        let issues = self.issues.clone();
+        let composer = self.composer.clone();
         match self.run(action) {
             Ok(()) => {
                 self.revision += 1;
                 Ok(self.snapshot())
             }
             Err(failure) => {
-                self.form = form;
-                self.fixed = fixed;
-                self.issues = issues;
+                self.composer = composer;
                 Err(failure)
             }
         }
@@ -296,38 +238,20 @@ impl Session {
     fn run(&mut self, action: Action) -> Result<(), Failure> {
         match action {
             Action::SetField { field, value } => {
-                let field = Field::from(field);
-                self.form.set(field, value);
-                if field == Field::Type {
-                    self.form.type_touched = true;
-                }
-                self.fixed.clear();
-                // As in the TUI: emptying the footer brings the branch's
-                // suggestion back; anything else is just revalidated.
-                if field == Field::Footer && self.form.commit.footer.trim().is_empty() {
-                    self.form.footer_seed = None;
-                    self.seed_footer();
-                    return Ok(());
-                }
-                self.revalidate();
+                self.composer.set_field(Field::from(field), value);
                 Ok(())
             }
             Action::PickType { kind } => {
-                if !self.config.type_names().iter().any(|name| name == &kind) {
-                    return Err(Failure::bad_request(format!(
+                if self.composer.pick_type(&kind) {
+                    Ok(())
+                } else {
+                    Err(Failure::bad_request(format!(
                         "`{kind}` is not a type of the active profile"
-                    )));
+                    )))
                 }
-                self.form.set(Field::Type, kind);
-                self.form.type_touched = true;
-                self.fixed.clear();
-                self.revalidate();
-                Ok(())
             }
             Action::PickScope { scope } => {
-                self.form.set(Field::Scope, scope);
-                self.fixed.clear();
-                self.revalidate();
+                self.composer.pick_scope(scope);
                 Ok(())
             }
             Action::Reuse { id } => {
@@ -340,21 +264,13 @@ impl Session {
                     .ok_or_else(|| {
                         Failure::bad_request(format!("no commit `{id}` in the history"))
                     })?;
-                let template = past.reused();
-                self.form.load(template);
-                self.form.footer_seed = None;
-                self.form.set(Field::Footer, String::new());
-                self.seed_footer();
-                self.form.type_touched = true;
-                self.seed_type();
-                self.fixed.clear();
-                self.revalidate();
+                self.composer.apply_reuse(past.reused());
                 Ok(())
             }
             Action::Repair => {
-                self.fixed.clear();
-                self.repair();
-                self.revalidate();
+                self.composer.clear_fixes();
+                self.composer.repair();
+                self.composer.revalidate();
                 Ok(())
             }
             Action::Write => {
@@ -520,10 +436,8 @@ impl Session {
         if let Some(info) = git::open(&self.root) {
             self.branch = info.branch;
         }
-        self.fixed.clear();
-        self.seed_type();
-        self.seed_footer();
-        self.revalidate();
+        self.composer.clear_fixes();
+        self.composer.set_branch(&self.branch);
         self.reload_history();
         self.rebuild_plan(self.view.basis, false);
         self.refresh_workspace();
@@ -533,102 +447,12 @@ impl Session {
     /// The finishing path of the TUI: repair first, then refuse while an error
     /// is left, otherwise hand back the rendered message.
     fn finish_message(&mut self) -> Result<String, Failure> {
-        self.fixed.clear();
-        self.repair();
-        self.revalidate();
-        if let Some(issue) = self
-            .issues
-            .iter()
-            .find(|issue| issue.severity == Severity::Error)
-        {
-            return Err(Failure::conflict(format!(
+        self.composer.finish().map_err(|issue| {
+            Failure::conflict(format!(
                 "cannot finish: [{}] {}",
                 issue.field, issue.message
-            )));
-        }
-        Ok(self.form.commit.render())
-    }
-
-    /// Runs the repair over the rendered message and loads the result back. A
-    /// message that does not parse stays as it was written.
-    fn repair(&mut self) {
-        let rendered = self.form.commit.render();
-        let repaired = repair::repair(&rendered);
-        if repaired.fixes.is_empty() {
-            return;
-        }
-        let parsed = commit_domain::parse(&repaired.text);
-        if parsed.header_ok {
-            self.form.load(parsed.commit);
-            self.fixed = repaired.fixes.into_iter().map(|fix| fix.what).collect();
-        }
-    }
-
-    /// The type the branch implies, while it is known to the profile; an
-    /// unknown current type falls back to the first item, as in the TUI.
-    fn seed_type(&mut self) {
-        let names = self.config.type_names();
-        let current = self.form.commit.kind.clone();
-        if !names.contains(&current) {
-            if let Some(first) = names.first() {
-                self.form.commit.kind.clone_from(first);
-            }
-        }
-        if self.form.type_touched {
-            return;
-        }
-        let Some(kind) = prefill::context(&self.branch).kind else {
-            return;
-        };
-        if !names.iter().any(|name| name == kind) {
-            return;
-        }
-        self.form.commit.kind = kind.to_string();
-    }
-
-    /// Who the co-author line names: the configured text, else the handle.
-    fn co_author_name(&self) -> Option<String> {
-        self.config
-            .co_author_name
-            .clone()
-            .or_else(|| self.config.prefix.clone())
-            .filter(|name| !name.trim().is_empty())
-    }
-
-    /// The footer the branch implies: its ticket as the reference and, unless
-    /// switched off, the co-author line.
-    fn suggested_footer(&self) -> Option<String> {
-        let co_author = self
-            .config
-            .co_author
-            .then(|| self.co_author_name())
-            .flatten();
-        let lines =
-            prefill::footer_lines(&self.branch, &self.config.reference, co_author.as_deref());
-        (!lines.is_empty()).then(|| lines.join("\n"))
-    }
-
-    /// Seeds the footer while it is empty or still holds the earlier
-    /// suggestion; typed text is never overwritten.
-    fn seed_footer(&mut self) {
-        let untouched = self.form.commit.footer.trim().is_empty()
-            || self.form.footer_seed.as_deref() == Some(self.form.commit.footer.as_str());
-        if !untouched {
-            return;
-        }
-        match self.suggested_footer() {
-            Some(footer) => {
-                self.form.set(Field::Footer, footer.clone());
-                self.form.footer_seed = Some(footer);
-            }
-            None => {
-                if self.form.footer_seed.is_some() {
-                    self.form.set(Field::Footer, String::new());
-                    self.form.footer_seed = None;
-                }
-            }
-        }
-        self.revalidate();
+            ))
+        })
     }
 
     /// Reads the branch list and the changed files.
@@ -644,13 +468,9 @@ impl Session {
         }
     }
 
-    fn revalidate(&mut self) {
-        self.issues = validate::validate_with(&self.form.commit, &self.config.rules());
-    }
-
     /// Reads the history list the plan and the reuse picker work from.
     fn reload_history(&mut self) {
-        self.history = git::recent_commits(&self.root, self.config.history_depth.max(1));
+        self.history = git::recent_commits(&self.root, self.config().history_depth.max(1));
         if self.view.selected >= self.history.len() {
             self.view.selected = self.history.len().saturating_sub(1);
         }
@@ -660,7 +480,7 @@ impl Session {
     /// config when set, else `main`, `master` or their remote counterparts —
     /// the first that exists here.
     fn base_branch(&self) -> Option<String> {
-        if let Some(configured) = self.config.release_base_branch.clone() {
+        if let Some(configured) = self.config().release_base_branch.clone() {
             return Some(configured);
         }
         let overview = git::branches(&self.root);
@@ -683,7 +503,7 @@ impl Session {
             &self.root,
             basis,
             base.as_deref(),
-            &self.config.release_tag_prefix,
+            &self.config().release_tag_prefix,
         );
         if let Some(resolved) = resolved {
             if self.view.basis == Basis::Auto {
@@ -757,10 +577,6 @@ impl SessionManager {
         self.open.as_mut()
     }
 
-    pub fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
-
     pub fn open_root(&self) -> Option<&Path> {
         self.open.as_ref().map(Session::root)
     }
@@ -787,724 +603,5 @@ impl SessionManager {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use commitsmith_core::infrastructure::config::Config;
-    use commitsmith_core::infrastructure::process::git;
-
-    use super::{AllowList, Failure, Session, SessionManager};
-    use crate::api::{Action, BasisDto, BasisState, FieldDto, FileStateDto, StagedStateDto};
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "commitsmith-server-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos())
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    /// A repository with one commit on `main` and the branch checked out.
-    fn repository(name: &str, branch: &str) -> PathBuf {
-        let dir = scratch(name);
-        git(&dir, &["init", "-q", "-b", "main"]).unwrap();
-        git(&dir, &["config", "user.email", "p@example.com"]).unwrap();
-        git(&dir, &["config", "user.name", "P"]).unwrap();
-        std::fs::write(dir.join("a.txt"), "x").unwrap();
-        git(&dir, &["add", "a.txt"]).unwrap();
-        git(&dir, &["commit", "-q", "-m", "chore: init"]).unwrap();
-        if branch != "main" {
-            git(&dir, &["checkout", "-q", "-b", branch]).unwrap();
-        }
-        dir
-    }
-
-    fn subject(session: &mut Session, text: &str) -> crate::api::Snapshot {
-        session
-            .apply(Action::SetField {
-                field: FieldDto::Subject,
-                value: text.to_string(),
-            })
-            .unwrap()
-    }
-
-    fn failure(result: Result<crate::api::Snapshot, Failure>) -> Failure {
-        match result {
-            Ok(_) => panic!("expected a refusal"),
-            Err(failure) => failure,
-        }
-    }
-
-    #[test]
-    fn a_fresh_session_prefills_the_type_from_the_branch_and_the_ticket_footer() {
-        let dir = repository("fresh", "feat/TICKET-7/add-things");
-        let session = Session::open_with(&dir, Config::conventional()).unwrap();
-        assert_eq!(session.name(), dir.file_name().unwrap().to_str().unwrap());
-        assert_eq!(session.branch(), "feat/TICKET-7/add-things");
-        assert_eq!(session.revision(), 0);
-        let snapshot = session.snapshot();
-        assert_eq!(snapshot.form.kind, "feat", "the branch implies the type");
-        assert_eq!(snapshot.form.footer, "Refs TICKET-7");
-        assert_eq!(snapshot.config.reference, "Refs");
-        assert!(snapshot.repo.is_some());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_plain_branch_gets_the_first_type_and_no_footer() {
-        let dir = repository("plain", "main");
-        let snapshot = Session::open_with(&dir, Config::conventional())
-            .unwrap()
-            .snapshot();
-        assert_eq!(snapshot.form.kind, "feat");
-        assert_eq!(snapshot.form.footer, "");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn opening_something_that_is_not_a_repository_is_a_bad_request() {
-        let dir = scratch("not-a-repo");
-        let failure = match Session::open_with(&dir, Config::conventional()) {
-            Ok(_) => panic!("no repository"),
-            Err(failure) => failure,
-        };
-        assert_eq!(failure.status(), 400);
-        assert!(failure.message().contains("not a git repository"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn set_field_raises_the_revision_once_and_revalidates() {
-        let dir = repository("set-field", "main");
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let snapshot = subject(&mut session, "add a thing");
-        assert_eq!(snapshot.revision, 1);
-        assert_eq!(snapshot.form.subject, "add a thing");
-        assert!(
-            snapshot
-                .issues
-                .iter()
-                .all(|issue| issue.severity != crate::api::SeverityDto::Error)
-        );
-        let snapshot = subject(&mut session, "");
-        assert_eq!(snapshot.revision, 2);
-        assert!(
-            snapshot
-                .issues
-                .iter()
-                .any(|issue| issue.severity == crate::api::SeverityDto::Error),
-            "an empty subject is an error: {:?}",
-            snapshot.issues
-        );
-        // Reading does not move the revision.
-        assert_eq!(session.snapshot().revision, 2);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn pick_type_refuses_what_the_profile_does_not_offer_and_keeps_the_form() {
-        let dir = repository("pick-type", "main");
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let before = session.snapshot();
-        let refused = failure(session.apply(Action::PickType {
-            kind: "wobble".to_string(),
-        }));
-        assert_eq!(refused.status(), 400);
-        assert!(refused.message().contains("`wobble` is not a type"));
-        assert_eq!(session.snapshot(), before, "nothing changed");
-        let snapshot = session
-            .apply(Action::PickType {
-                kind: "fix".to_string(),
-            })
-            .unwrap();
-        assert_eq!(snapshot.form.kind, "fix");
-        assert_eq!(snapshot.revision, 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn pick_scope_sets_the_scope() {
-        let dir = repository("pick-scope", "main");
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let snapshot = session
-            .apply(Action::PickScope {
-                scope: "api".to_string(),
-            })
-            .unwrap();
-        assert_eq!(snapshot.form.scope, "api");
-        assert_eq!(snapshot.revision, 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn repair_fixes_the_header_and_reports_what_it_changed() {
-        let dir = repository("repair", "main");
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        subject(&mut session, "add a thing.");
-        let snapshot = session.apply(Action::Repair).unwrap();
-        assert_eq!(snapshot.form.subject, "add a thing");
-        assert!(
-            snapshot
-                .fixed
-                .iter()
-                .any(|fix| fix.contains("trailing period")),
-            "the report names the fix: {:?}",
-            snapshot.fixed
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn reuse_loads_a_past_commit_and_reseeds_the_ticket_footer() {
-        let dir = repository("reuse", "feat/TICKET-7/add-things");
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let history = super::git::recent_commits(&dir, 50);
-        let past = history.first().expect("history has the init commit");
-        assert!(past.summary.contains("init"), "{past:?}");
-        let snapshot = session
-            .apply(Action::Reuse {
-                id: past.short_id.clone(),
-            })
-            .unwrap();
-        assert_eq!(snapshot.form.kind, "chore");
-        assert_eq!(snapshot.form.subject, "init");
-        assert_eq!(
-            snapshot.form.footer, "Refs TICKET-7",
-            "the footer is seeded again"
-        );
-        let refused = failure(session.apply(Action::Reuse {
-            id: "deadbeef".to_string(),
-        }));
-        assert_eq!(refused.status(), 400);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn write_returns_the_message_and_refuses_an_error_without_changing_anything() {
-        let dir = repository("write", "main");
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        subject(&mut session, "add a thing");
-        let snapshot = session.apply(Action::Write).unwrap();
-        assert_eq!(
-            snapshot.revision, 2,
-            "the subject set one step, write the next"
-        );
-        assert_eq!(snapshot.message.as_deref(), Some("feat: add a thing"));
-        assert!(git(&dir, &["log", "--oneline"]).is_ok());
-        assert_eq!(
-            git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
-            "chore: init",
-            "write creates nothing"
-        );
-
-        let before = session.snapshot();
-        subject(&mut session, "");
-        let before_write = session.snapshot();
-        let refused = failure(session.apply(Action::Write));
-        assert_eq!(refused.status(), 409);
-        assert!(
-            refused.message().contains("cannot finish"),
-            "{}",
-            refused.message()
-        );
-        let after = session.snapshot();
-        assert_eq!(after.revision, before_write.revision, "no revision bump");
-        assert_eq!(after.form, before_write.form);
-        assert_ne!(before.revision, after.revision);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn commit_creates_the_commit_and_a_second_one_is_refused_with_git_words() {
-        let dir = repository("commit", "main");
-        std::fs::write(dir.join("b.txt"), "y").unwrap();
-        git(&dir, &["add", "b.txt"]).unwrap();
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        subject(&mut session, "add a thing");
-        let snapshot = session.apply(Action::Commit).unwrap();
-        assert_eq!(snapshot.revision, 2);
-        assert!(
-            snapshot
-                .message
-                .as_deref()
-                .is_some_and(|m| !m.trim().is_empty()),
-            "git's output comes back: {:?}",
-            snapshot.message
-        );
-        assert_eq!(
-            git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
-            "feat: add a thing"
-        );
-        let refused = failure(session.apply(Action::Commit));
-        assert_eq!(refused.status(), 409);
-        assert!(
-            refused.message().contains("git refused the commit"),
-            "{}",
-            refused.message()
-        );
-        assert!(refused.message().len() > "git refused the commit".len());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn opening_a_subdirectory_of_a_repository_is_refused() {
-        let dir = repository("subdir-root", "main");
-        let sub = dir.join("sub");
-        std::fs::create_dir_all(&sub).unwrap();
-        let failure = match Session::open_with(&sub, Config::conventional()) {
-            Ok(_) => panic!("a subdirectory is not a repository root"),
-            Err(failure) => failure,
-        };
-        assert_eq!(failure.status(), 400);
-        assert!(
-            failure
-                .message()
-                .contains("inside a repository, not its root"),
-            "{}",
-            failure.message()
-        );
-        // And the manager refuses it even when the subdirectory is on the list.
-        let allow = AllowList::new(&[sub.display().to_string()]);
-        let mut manager = SessionManager::new(allow).with_config(Config::conventional());
-        let failure = match manager.open(&sub) {
-            Ok(()) => panic!("the manager must refuse a subdirectory"),
-            Err(failure) => failure,
-        };
-        assert_eq!(failure.status(), 400);
-        assert!(manager.session().is_none());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn the_manager_keeps_one_session_and_close_reports_whether_one_was_open() {
-        let first = repository("manager-first", "main");
-        let second = repository("manager-second", "main");
-        let allow = AllowList::new(&[first.display().to_string(), second.display().to_string()]);
-        let mut manager = SessionManager::new(allow).with_config(Config::conventional());
-        assert!(!manager.close(), "nothing was open");
-        assert!(manager.open(&first).is_ok());
-        assert!(manager.open(&second).is_ok());
-        assert_eq!(
-            manager.session().unwrap().name(),
-            second.file_name().unwrap().to_str().unwrap(),
-            "switching closes the first"
-        );
-        // Opening something not on the list leaves the open session alone.
-        let elsewhere = scratch("manager-elsewhere");
-        let failure = match manager.open(&elsewhere) {
-            Ok(()) => panic!("an unlisted path is refused"),
-            Err(failure) => failure,
-        };
-        assert_eq!(failure.status(), 400);
-        assert!(manager.session().is_some());
-        assert!(manager.close());
-        assert!(manager.session().is_none());
-        let _ = std::fs::remove_dir_all(first);
-        let _ = std::fs::remove_dir_all(second);
-        let _ = std::fs::remove_dir_all(elsewhere);
-    }
-
-    #[test]
-    fn the_snapshot_lists_branches_and_files_and_stage_unstage_switch_the_state() {
-        let dir = repository("workspace-files", "main");
-        std::fs::write(dir.join("b.txt"), "hello\n").unwrap();
-        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let snapshot = session.snapshot();
-        assert_eq!(snapshot.files.len(), 2, "{:?}", snapshot.files);
-        let b = snapshot
-            .files
-            .iter()
-            .find(|file| file.path == "b.txt")
-            .unwrap();
-        assert_eq!(b.staged, StagedStateDto::Unstaged);
-        assert_eq!(b.worktree, Some(FileStateDto::Untracked));
-        assert!(snapshot.branches.iter().any(|b| b.name == "main" && b.head));
-
-        // The unstaged diff loads; the staged side is refused while nothing is staged.
-        let snapshot = session
-            .apply(Action::Diff {
-                path: "a.txt".to_string(),
-                staged: false,
-            })
-            .unwrap();
-        let diff = snapshot.diff.expect("a diff is loaded");
-        assert!(diff.text.contains("+changed"), "{}", diff.text);
-        assert!(!diff.staged);
-        let refused = failure(session.apply(Action::Diff {
-            path: "a.txt".to_string(),
-            staged: true,
-        }));
-        assert_eq!(refused.status(), 400);
-        assert!(refused.message().contains("no staged change"));
-
-        // Staging works and closes the diff.
-        let snapshot = session
-            .apply(Action::Stage {
-                paths: vec!["b.txt".to_string()],
-            })
-            .unwrap();
-        assert!(snapshot.diff.is_none(), "a write closes the diff");
-        let b = snapshot
-            .files
-            .iter()
-            .find(|file| file.path == "b.txt")
-            .unwrap();
-        assert_eq!(b.staged, StagedStateDto::Staged);
-        assert_eq!(b.index, Some(FileStateDto::Added));
-
-        // The staged diff of the new file loads.
-        let snapshot = session
-            .apply(Action::Diff {
-                path: "b.txt".to_string(),
-                staged: true,
-            })
-            .unwrap();
-        let diff = snapshot.diff.expect("a diff is loaded");
-        assert!(diff.text.contains("+hello"), "{}", diff.text);
-        assert!(diff.staged);
-
-        // Modify the staged file and refresh through another action: partial.
-        std::fs::write(dir.join("b.txt"), "hello\nmore\n").unwrap();
-        let snapshot = session
-            .apply(Action::Stage {
-                paths: vec!["a.txt".to_string()],
-            })
-            .unwrap();
-        assert!(snapshot.diff.is_none());
-        let b = snapshot
-            .files
-            .iter()
-            .find(|file| file.path == "b.txt")
-            .unwrap();
-        assert_eq!(b.index, Some(FileStateDto::Added));
-        assert_eq!(b.worktree, Some(FileStateDto::Modified));
-        assert_eq!(b.staged, StagedStateDto::Partial);
-
-        // Unstaging takes it out of the index again.
-        let snapshot = session
-            .apply(Action::Unstage {
-                paths: vec!["b.txt".to_string()],
-            })
-            .unwrap();
-        let b = snapshot
-            .files
-            .iter()
-            .find(|file| file.path == "b.txt")
-            .unwrap();
-        assert_eq!(b.index, None);
-        assert_eq!(b.staged, StagedStateDto::Unstaged);
-        assert_eq!(b.worktree, Some(FileStateDto::Untracked));
-
-        // Empty paths and unknown files are refused without a change.
-        let refused = failure(session.apply(Action::Stage { paths: vec![] }));
-        assert_eq!(refused.status(), 400);
-        let refused = failure(session.apply(Action::Diff {
-            path: "nope.txt".to_string(),
-            staged: false,
-        }));
-        assert_eq!(refused.status(), 400);
-        assert!(refused.message().contains("no changed file"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn checkout_changes_branch_reseeds_type_footer_history_and_plan() {
-        let dir = repository("workspace-checkout", "main");
-        // A branch of its own: kind `fix`, its own ticket, one commit more.
-        git(&dir, &["checkout", "-q", "-b", "fix/ABC-12"]).unwrap();
-        std::fs::write(dir.join("c.txt"), "c\n").unwrap();
-        git(&dir, &["add", "c.txt"]).unwrap();
-        git(&dir, &["commit", "-q", "-m", "fix: the thing"]).unwrap();
-        git(&dir, &["checkout", "-q", "main"]).unwrap();
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        assert_eq!(
-            session.snapshot().form.kind,
-            "feat",
-            "main seeds the first type"
-        );
-        assert_eq!(session.snapshot().history.total, 1);
-
-        let snapshot = session
-            .apply(Action::Checkout {
-                name: "fix/ABC-12".to_string(),
-            })
-            .unwrap();
-        assert_eq!(snapshot.revision, 1);
-        assert_eq!(snapshot.repo.as_ref().unwrap().branch, "fix/ABC-12");
-        assert_eq!(snapshot.form.kind, "fix", "the branch implies the type");
-        assert_eq!(snapshot.form.footer, "Refs ABC-12");
-        assert_eq!(snapshot.history.total, 2, "history reloaded for the branch");
-        assert!(
-            snapshot
-                .plan
-                .as_ref()
-                .unwrap()
-                .headline
-                .contains("2 commits"),
-            "{:?}",
-            snapshot.plan
-        );
-        let heads: Vec<_> = snapshot
-            .branches
-            .iter()
-            .filter(|branch| branch.head)
-            .collect();
-        assert_eq!(heads.len(), 1);
-        assert_eq!(heads[0].name, "fix/ABC-12");
-        assert_eq!(
-            snapshot.message.as_deref(),
-            Some("checked out `fix/ABC-12`")
-        );
-
-        let refused = failure(session.apply(Action::Checkout {
-            name: "fix/ABC-12".to_string(),
-        }));
-        assert_eq!(refused.status(), 409);
-        assert!(refused.message().contains("already checked out"));
-        let refused = failure(session.apply(Action::Checkout {
-            name: "nope".to_string(),
-        }));
-        assert_eq!(refused.status(), 400);
-        // A failed action changed nothing and did not move the revision.
-        let after = session.snapshot();
-        assert_eq!(after.branches, snapshot.branches);
-        assert_eq!(after.revision, 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_remote_row_that_resolves_to_the_current_branch_is_a_conflict() {
-        let dir = repository("workspace-remote-head", "main");
-        let head = git(&dir, &["rev-parse", "HEAD"]).unwrap();
-        git(
-            &dir,
-            &["update-ref", "refs/remotes/origin/main", head.trim()],
-        )
-        .unwrap();
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let snapshot = session.snapshot();
-        let remote = snapshot
-            .branches
-            .iter()
-            .find(|branch| branch.name == "origin/main")
-            .expect("the remote row is listed");
-        assert!(remote.remote && !remote.head);
-        let refused = failure(session.apply(Action::Checkout {
-            name: "origin/main".to_string(),
-        }));
-        assert_eq!(refused.status(), 409);
-        assert!(
-            refused.message().contains("already checked out"),
-            "{}",
-            refused.message()
-        );
-        assert_eq!(session.snapshot().revision, 0, "nothing happened");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_dirty_checkout_conflict_leaves_the_session_untouched() {
-        let dir = repository("workspace-dirty", "main");
-        git(&dir, &["checkout", "-q", "-b", "other"]).unwrap();
-        std::fs::write(dir.join("a.txt"), "other\n").unwrap();
-        git(&dir, &["add", "a.txt"]).unwrap();
-        git(&dir, &["commit", "-q", "-m", "fix: other"]).unwrap();
-        git(&dir, &["checkout", "-q", "main"]).unwrap();
-        std::fs::write(dir.join("a.txt"), "local change\n").unwrap();
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let refused = failure(session.apply(Action::Checkout {
-            name: "other".to_string(),
-        }));
-        assert_eq!(refused.status(), 409);
-        assert!(
-            refused.message().contains("overwritten")
-                || refused.message().to_lowercase().contains("local changes"),
-            "{}",
-            refused.message()
-        );
-        let snapshot = session.snapshot();
-        assert_eq!(snapshot.repo.unwrap().branch, "main");
-        assert_eq!(snapshot.revision, 0);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn refresh_picks_up_what_changed_outside() {
-        let dir = repository("workspace-refresh", "main");
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        assert!(session.snapshot().files.is_empty());
-        std::fs::write(dir.join("later.txt"), "x\n").unwrap();
-        git(&dir, &["branch", "externally-made"]).unwrap();
-        let snapshot = session.apply(Action::Refresh).unwrap();
-        assert_eq!(snapshot.revision, 1);
-        assert!(
-            snapshot
-                .files
-                .iter()
-                .any(|file| file.path == "later.txt" && file.staged == StagedStateDto::Unstaged)
-        );
-        assert!(
-            snapshot
-                .branches
-                .iter()
-                .any(|branch| branch.name == "externally-made")
-        );
-        // And the now-listed branch can be checked out without reopening.
-        let snapshot = session
-            .apply(Action::Checkout {
-                name: "externally-made".to_string(),
-            })
-            .unwrap();
-        assert_eq!(snapshot.repo.unwrap().branch, "externally-made");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn create_branch_checks_it_out_and_reseeds() {
-        let dir = repository("workspace-create", "main");
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let snapshot = session
-            .apply(Action::CreateBranch {
-                name: "fix/TICKET-9/hot-fix".to_string(),
-            })
-            .unwrap();
-        assert_eq!(snapshot.revision, 1);
-        assert_eq!(
-            snapshot.repo.as_ref().unwrap().branch,
-            "fix/TICKET-9/hot-fix"
-        );
-        assert_eq!(
-            snapshot.form.kind, "fix",
-            "the new branch implies its type, not the old first type"
-        );
-        assert_eq!(snapshot.form.footer, "Refs TICKET-9");
-        assert!(
-            snapshot
-                .branches
-                .iter()
-                .any(|b| b.name == "fix/TICKET-9/hot-fix" && b.head)
-        );
-        assert!(
-            snapshot
-                .message
-                .as_deref()
-                .is_some_and(|m| m.starts_with("created and checked out")),
-            "{:?}",
-            snapshot.message
-        );
-
-        let refused = failure(session.apply(Action::CreateBranch {
-            name: "  ".to_string(),
-        }));
-        assert_eq!(refused.status(), 400);
-        let refused = failure(session.apply(Action::CreateBranch {
-            name: "bad..name".to_string(),
-        }));
-        assert_eq!(refused.status(), 409);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn the_plan_resolves_on_open_and_the_history_is_listed() {
-        let dir = repository("plan-auto", "main");
-        let session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let snapshot = session.snapshot();
-        assert_eq!(snapshot.revision, 0, "reading is not a change");
-        assert_eq!(snapshot.history.total, 1);
-        assert!(snapshot.history.selected.is_some());
-        assert_eq!(snapshot.history.entries.len(), 1);
-        assert!(snapshot.history.entries[0].mark.is_some());
-        let plan = snapshot.plan.expect("a plan is built on open");
-        assert_eq!(plan.label.as_deref(), Some("last 20 commits"));
-        assert_eq!(plan.basis, Some(BasisState::Recent { count: 20 }));
-        assert!(
-            plan.lines.iter().any(|line| line.starts_with("## 0.1.0")),
-            "{:?}",
-            plan.lines
-        );
-        assert_eq!(
-            session.snapshot().plan.unwrap().label.as_deref(),
-            Some("last 20 commits"),
-            "Auto stays resolved"
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn history_select_basis_and_export_work() {
-        let dir = repository("history", "main");
-        // A tag and a feature after it: Auto resolves to the tag window.
-        git(&dir, &["tag", "v0.1.0"]).unwrap();
-        std::fs::write(dir.join("b.txt"), "y").unwrap();
-        git(&dir, &["add", "b.txt"]).unwrap();
-        git(&dir, &["commit", "-q", "-m", "feat(api): add a thing"]).unwrap();
-        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-        let snapshot = session.snapshot();
-        let plan = snapshot.plan.clone().unwrap();
-        assert_eq!(plan.last_tag.as_deref(), Some("v0.1.0"));
-        assert!(plan.headline.contains("→ 0.2.0"), "{}", plan.headline);
-        assert_eq!(snapshot.history.total, 2);
-
-        let older = snapshot.history.entries[1].id.clone();
-        let snapshot = session
-            .apply(Action::HistorySelect { id: older.clone() })
-            .unwrap();
-        assert_eq!(snapshot.history.selected.as_deref(), Some(older.as_str()));
-        let refused = failure(session.apply(Action::HistorySelect {
-            id: "nope".to_string(),
-        }));
-        assert_eq!(refused.status(), 400);
-
-        let snapshot = session
-            .apply(Action::HistoryBasis {
-                basis: BasisDto::Recent,
-            })
-            .unwrap();
-        assert_eq!(
-            snapshot.plan.as_ref().unwrap().label.as_deref(),
-            Some("last 20 commits")
-        );
-        assert_eq!(
-            snapshot.plan.as_ref().unwrap().basis,
-            Some(BasisState::Recent { count: 20 })
-        );
-        let snapshot = session
-            .apply(Action::HistoryBasis {
-                basis: BasisDto::Next,
-            })
-            .unwrap();
-        assert_eq!(
-            snapshot.plan.as_ref().unwrap().label.as_deref(),
-            Some("last 50 commits")
-        );
-        assert_eq!(
-            snapshot.plan.as_ref().unwrap().basis,
-            Some(BasisState::Recent { count: 50 })
-        );
-        let snapshot = session
-            .apply(Action::HistoryBasis {
-                basis: BasisDto::Tag,
-            })
-            .unwrap();
-        let plan = snapshot.plan.as_ref().unwrap();
-        assert_eq!(plan.last_tag.as_deref(), Some("v0.1.0"));
-        assert_eq!(plan.basis, Some(BasisState::Tag));
-        assert_eq!(plan.label, None, "a tag window has no extra label");
-
-        let snapshot = session.apply(Action::Export).unwrap();
-        let message = snapshot.message.clone().unwrap();
-        assert!(message.starts_with("wrote RELEASE-NOTES-"), "{message}");
-        assert_eq!(snapshot.revision, 5, "four writes and the export");
-        let name = message.trim_start_matches("wrote ");
-        let text = std::fs::read_to_string(dir.join(name)).unwrap();
-        assert!(text.starts_with("## 0.2.0 - "), "{text}");
-        assert!(text.contains("add a thing"), "{text}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
+#[path = "session_tests.rs"]
+mod tests;

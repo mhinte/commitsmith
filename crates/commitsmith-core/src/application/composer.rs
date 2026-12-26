@@ -1,0 +1,390 @@
+//! The composer state both interfaces share: the form being written, its
+//! findings, the fixes the last repair made, and the rules that seed type and
+//! footer from the branch.
+//!
+//! The TUI and the server each used to keep their own copy of these rules
+//! (seeding, repair, the finishing check). They live here once; keys, focus,
+//! drawing and HTTP stay in the surface that owns them.
+
+use super::Field;
+use super::form::Form;
+use crate::domain::commit::{self, Commit};
+use crate::domain::prefill;
+use crate::domain::repair;
+use crate::domain::validate::{self, Issue, Rules, Severity};
+use crate::infrastructure::config::Config;
+
+/// The message being written, for one branch, with the findings and repairs.
+#[derive(Debug, Clone)]
+pub struct Composer {
+    config: Config,
+    rules: Rules,
+    branch: String,
+    form: Form,
+    issues: Vec<Issue>,
+    fixes: Vec<String>,
+}
+
+impl Composer {
+    /// Starts on `branch`: the type the branch implies (else the first of the
+    /// profile), the footer it suggests, and the first findings.
+    pub fn new(config: Config, branch: &str) -> Self {
+        let rules = config.rules();
+        let kind = config
+            .types()
+            .first()
+            .map(|kind| kind.name.clone())
+            .unwrap_or_default();
+        let mut composer = Self {
+            config,
+            rules,
+            branch: branch.to_string(),
+            form: Form::with_kind(kind),
+            issues: Vec::new(),
+            fixes: Vec::new(),
+        };
+        composer.seed_type();
+        composer.seed_footer();
+        composer.revalidate();
+        composer
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+
+    pub fn form(&self) -> &Form {
+        &self.form
+    }
+
+    /// The form for cursor keys and typing: call [`Self::edited`] after a
+    /// change, so the findings follow what was typed.
+    pub fn form_mut(&mut self) -> &mut Form {
+        &mut self.form
+    }
+
+    pub fn issues(&self) -> &[Issue] {
+        &self.issues
+    }
+
+    /// What the last repair corrected, in words.
+    pub fn fixes(&self) -> &[String] {
+        &self.fixes
+    }
+
+    pub fn clear_fixes(&mut self) {
+        self.fixes.clear();
+    }
+
+    /// Something in `field` changed by typing: revalidate, and bring the
+    /// footer's suggestion back when the field was emptied.
+    pub fn edited(&mut self, field: Field) {
+        self.fixes.clear();
+        if field == Field::Footer && self.form.commit.footer.trim().is_empty() {
+            self.form.footer_seed = None;
+            self.seed_footer();
+            return;
+        }
+        self.revalidate();
+    }
+
+    /// A whole-field change as the server's `set_field` sends it. Choosing the
+    /// type through the form counts as the user's own choice (`Form::set` marks
+    /// it), so a later branch change does not override it.
+    pub fn set_field(&mut self, field: Field, value: String) {
+        self.form.set(field, value);
+        self.edited(field);
+    }
+
+    /// The type picker: refuses a kind the profile does not offer, otherwise
+    /// sets it (the form marks the type as chosen) and validates.
+    pub fn pick_type(&mut self, kind: &str) -> bool {
+        if !self.config.type_names().iter().any(|name| name == kind) {
+            return false;
+        }
+        self.form.set(Field::Type, kind.to_string());
+        self.fixes.clear();
+        self.revalidate();
+        true
+    }
+
+    /// A picked (or typed) scope.
+    pub fn pick_scope(&mut self, scope: String) {
+        self.form.set(Field::Scope, scope);
+        self.fixes.clear();
+        self.revalidate();
+    }
+
+    /// Takes a past commit as a template: load it, empty and reseed the
+    /// footer from the branch, keep the reused type (or fall back), validate.
+    pub fn apply_reuse(&mut self, commit: Commit) {
+        self.fixes.clear();
+        self.form.load(commit);
+        self.form.footer_seed = None;
+        self.form.set(Field::Footer, String::new());
+        self.seed_footer();
+        self.form.type_touched = true;
+        self.seed_type();
+        self.revalidate();
+    }
+
+    /// Runs the repair over the rendered message and loads the result back. A
+    /// message that does not parse stays as the user wrote it.
+    pub fn repair(&mut self) {
+        let rendered = self.form.commit.render();
+        let repaired = repair::repair(&rendered);
+        if repaired.fixes.is_empty() {
+            return;
+        }
+        let parsed = commit::parse(&repaired.text);
+        if parsed.header_ok {
+            self.form.load(parsed.commit);
+            self.fixes = repaired.fixes.into_iter().map(|fix| fix.what).collect();
+        }
+    }
+
+    /// The finishing path: repair first, then refuse while an error is left
+    /// (handing the first one back), otherwise the rendered message.
+    pub fn finish(&mut self) -> Result<String, Issue> {
+        self.fixes.clear();
+        self.repair();
+        self.revalidate();
+        if let Some(issue) = self
+            .issues
+            .iter()
+            .find(|issue| issue.severity == Severity::Error)
+        {
+            return Err(issue.clone());
+        }
+        Ok(self.form.commit.render())
+    }
+
+    /// HEAD moved: reseed the type while it is untouched and the footer while
+    /// it holds no typed text, then validate again.
+    pub fn set_branch(&mut self, branch: &str) {
+        self.branch = branch.to_string();
+        self.seed_type();
+        self.seed_footer();
+        self.revalidate();
+    }
+
+    /// The type the branch implies, as long as the user has not chosen one.
+    /// An empty or unknown type (after `reuse` of a plain commit, or a profile
+    /// that does not know the branch's kind) falls back to the first item.
+    fn seed_type(&mut self) {
+        let names = self.config.type_names();
+        let current = self.form.commit.kind.clone();
+        if !names.contains(&current) {
+            if let Some(first) = names.first() {
+                self.form.commit.kind.clone_from(first);
+            }
+        }
+        if self.form.type_touched {
+            return;
+        }
+        let Some(kind) = prefill::context(&self.branch).kind else {
+            return;
+        };
+        if !names.iter().any(|name| name == kind) {
+            return;
+        }
+        self.form.commit.kind = kind.to_string();
+    }
+
+    /// Who the co-author line names: the configured text, else the handle.
+    fn co_author_name(&self) -> Option<String> {
+        self.config
+            .co_author_name
+            .clone()
+            .or_else(|| self.config.prefix.clone())
+            .filter(|name| !name.trim().is_empty())
+    }
+
+    /// The footer the branch implies: its ticket as the reference and, unless
+    /// switched off, the co-author line.
+    fn suggested_footer(&self) -> Option<String> {
+        let co_author = self
+            .config
+            .co_author
+            .then(|| self.co_author_name())
+            .flatten();
+        let lines =
+            prefill::footer_lines(&self.branch, &self.config.reference, co_author.as_deref());
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// Seeds the footer while it is empty or still holds the earlier
+    /// suggestion; typed text is never overwritten.
+    fn seed_footer(&mut self) {
+        let untouched = self.form.commit.footer.trim().is_empty()
+            || self.form.footer_seed.as_deref() == Some(self.form.commit.footer.as_str());
+        if !untouched {
+            return;
+        }
+        match self.suggested_footer() {
+            Some(footer) => {
+                self.form.set(Field::Footer, footer.clone());
+                self.form.footer_seed = Some(footer);
+            }
+            None => {
+                if self.form.footer_seed.is_some() {
+                    self.form.set(Field::Footer, String::new());
+                    self.form.footer_seed = None;
+                }
+            }
+        }
+        self.revalidate();
+    }
+
+    /// Recomputes the findings after a raw edit through [`Self::form_mut`].
+    pub fn revalidate(&mut self) {
+        self.issues = validate::validate_with(&self.form.commit, &self.rules);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Composer;
+    use crate::application::Field;
+    use crate::domain::commit::Commit;
+    use crate::infrastructure::config::Config;
+
+    fn conventional() -> Config {
+        Config::conventional()
+    }
+
+    #[test]
+    fn a_plain_branch_starts_with_the_first_type_and_no_footer() {
+        let composer = Composer::new(conventional(), "main");
+        assert_eq!(composer.form().commit.kind, "feat");
+        assert_eq!(composer.form().commit.footer, "");
+        let issues = composer.issues();
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.severity == crate::domain::validate::Severity::Error),
+            "an empty subject is an error on start: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn a_branch_seeds_its_type_and_keeps_the_footer_until_text_is_typed() {
+        let mut composer = Composer::new(conventional(), "fix/TICKET-7/add-things");
+        assert_eq!(composer.form().commit.kind, "fix");
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-7");
+        // Typed footer text survives a branch change; the suggestion does not.
+        composer
+            .form_mut()
+            .set(Field::Footer, "Refs TICKET-99".to_string());
+        composer.edited(Field::Footer);
+        composer.set_branch("feature/TICKET-8/other");
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-99");
+        // An emptied footer brings the new branch's suggestion back.
+        composer.form_mut().set(Field::Footer, String::new());
+        composer.edited(Field::Footer);
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-8");
+    }
+
+    #[test]
+    fn a_chosen_type_survives_a_branch_change_but_a_typed_one_is_not_reseeded() {
+        let mut sender = Composer::new(conventional(), "main");
+        assert!(sender.pick_type("fix"));
+        sender.set_branch("feat/TICKET-3/thing");
+        assert_eq!(
+            sender.form().commit.kind,
+            "fix",
+            "an explicit pick counts as the user's choice"
+        );
+        assert!(!sender.pick_type("wobble"), "unknown types are refused");
+        assert_eq!(
+            sender.form().commit.kind,
+            "fix",
+            "a refusal changes nothing"
+        );
+
+        let mut server = Composer::new(conventional(), "main");
+        server.set_field(Field::Type, "docs".to_string());
+        server.set_branch("fix/TICKET-3/thing");
+        assert_eq!(server.form().commit.kind, "docs");
+    }
+
+    #[test]
+    fn the_co_author_line_follows_the_config() {
+        let mut config = conventional();
+        config.co_author = true;
+        config.co_author_name = Some("Marc Hinte".to_string());
+        let composer = Composer::new(config, "main");
+        assert_eq!(composer.form().commit.footer, "Co-authored-by: Marc Hinte");
+
+        let mut quiet = conventional();
+        quiet.co_author = false;
+        let composer = Composer::new(quiet, "feat/TICKET-1/x");
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-1");
+    }
+
+    #[test]
+    fn reuse_reseeds_the_footer_and_falls_back_from_a_plain_commit() {
+        let mut composer = Composer::new(conventional(), "feat/TICKET-4/x");
+        composer.apply_reuse(Commit {
+            kind: "Fix".to_string(),
+            scope: "api".to_string(),
+            subject: "the thing".to_string(),
+            body: "why".to_string(),
+            ..Commit::default()
+        });
+        // Footer comes from the branch; an unknown kind falls back to the first.
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-4");
+        assert_eq!(composer.form().commit.kind, "feat");
+    }
+
+    #[test]
+    fn repair_reports_its_fixes_and_finish_refuses_while_an_error_is_left() {
+        let mut composer = Composer::new(conventional(), "main");
+        composer
+            .form_mut()
+            .set(Field::Subject, "Add a thing.".to_string());
+        composer.edited(Field::Subject);
+        let message = composer.finish().expect("repair makes it valid");
+        assert_eq!(message, "feat: Add a thing");
+        assert!(
+            composer
+                .fixes()
+                .iter()
+                .any(|fix| fix.contains("trailing period")),
+            "{:?}",
+            composer.fixes()
+        );
+
+        let mut broken = Composer::new(conventional(), "main");
+        let issue = broken.finish().expect_err("empty subject is refused");
+        assert_eq!(issue.field, "subject");
+        assert!(
+            broken
+                .issues()
+                .iter()
+                .any(|issue| issue.severity == crate::domain::validate::Severity::Error)
+        );
+    }
+
+    #[test]
+    fn the_picker_scope_and_type_routes_clear_the_repair_report() {
+        let mut composer = Composer::new(conventional(), "main");
+        composer
+            .form_mut()
+            .set(Field::Subject, "add a thing.".to_string());
+        composer.edited(Field::Subject);
+        composer.finish().expect("repaired");
+        assert!(!composer.fixes().is_empty());
+        composer.pick_scope("api".to_string());
+        assert!(composer.fixes().is_empty());
+        assert_eq!(composer.form().commit.scope, "api");
+    }
+}

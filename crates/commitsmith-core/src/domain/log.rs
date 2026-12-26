@@ -65,41 +65,6 @@ impl Filter {
     }
 }
 
-/// Turn what was typed into the filter line into a [`Filter`].
-///
-/// `type:feat scope:ui` and the shorter `feat ui` mean the same; a word that is
-/// not a known type is read as a ticket, because that is what people type when
-/// they hunt for one.
-pub fn parse_filter(input: &str, known_types: &[String]) -> Filter {
-    let mut filter = Filter::default();
-    for word in input.split_whitespace() {
-        if let Some(value) = word
-            .strip_prefix("type:")
-            .or_else(|| word.strip_prefix("t:"))
-        {
-            filter.kind = Some(value.to_string());
-        } else if let Some(value) = word
-            .strip_prefix("scope:")
-            .or_else(|| word.strip_prefix("s:"))
-        {
-            filter.scope = Some(value.to_string());
-        } else if let Some(value) = word
-            .strip_prefix("ticket:")
-            .or_else(|| word.strip_prefix("i:"))
-        {
-            filter.ticket = Some(value.to_string());
-        } else if known_types
-            .iter()
-            .any(|kind| kind.eq_ignore_ascii_case(word))
-        {
-            filter.kind = Some(word.to_string());
-        } else if filter.ticket.is_none() {
-            filter.ticket = Some(word.to_string());
-        }
-    }
-    filter
-}
-
 /// The commits that pass, in the order they were given (newest first).
 pub fn filter_commits<'a>(commits: &'a [PastCommit], filter: &Filter) -> Vec<&'a PastCommit> {
     commits
