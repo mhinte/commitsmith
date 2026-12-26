@@ -15,4 +15,4 @@ path = "src/main.rs"
 clap.workspace = true
 ratatui.workspace = true
 unicode-width.workspace = true
-commitsmith-core = { version = "0.2.1", path = "../commitsmith-core" }
+commitsmith-core = { version = "0.3.0", path = "../commitsmith-core" }
