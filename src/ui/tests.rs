@@ -7,6 +7,7 @@ use super::{MIN_HEIGHT, MIN_WIDTH, SIDEBAR_WIDTH, TOO_SMALL, draw};
 use crate::application::input::{Code, Key, Modifiers};
 use crate::application::repo::RepoInfo;
 use crate::application::{App, Field, Focus};
+use crate::domain::workspace::{BranchInfo, BranchOverview, ChangedFile, FileState};
 use crate::infrastructure::config::Config;
 
 fn app() -> App {
@@ -493,4 +494,159 @@ fn the_focused_row_stays_visible_at_the_smallest_terminal() {
         frame.contains("Enter: write"),
         "the prompt is on screen:\n{frame}"
     );
+}
+
+// --- slice 3: branches, files, diff ---------------------------------------------------
+
+fn branches_app() -> App {
+    let mut app = app();
+    app.set_branches(BranchOverview {
+        branches: vec![
+            BranchInfo {
+                name: "main".to_string(),
+                is_head: true,
+                is_remote: false,
+                upstream: None,
+            },
+            BranchInfo {
+                name: "origin/main".to_string(),
+                is_head: false,
+                is_remote: true,
+                upstream: None,
+            },
+        ],
+        sync: vec![],
+    });
+    app.set_files(vec![
+        ChangedFile::new("a.txt", None, Some(FileState::Modified)),
+        ChangedFile::new("new.txt", None, Some(FileState::Untracked)),
+    ]);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    assert_eq!(app.focus(), Focus::Branches);
+    app
+}
+
+#[test]
+fn the_branches_section_shows_branches_and_files() {
+    let terminal = render(&branches_app(), 100, 30);
+    let frame = text(&terminal);
+    for wanted in [
+        "branches",
+        "● main",
+        "origin/main",
+        "files · 0 staged",
+        "M a.txt",
+        "?? new.txt",
+    ] {
+        assert!(frame.contains(wanted), "missing {wanted:?}:\n{frame}");
+    }
+}
+
+#[test]
+fn a_diff_pane_opens_below_the_files() {
+    let mut app = branches_app();
+    app.set_diff(
+        "a.txt",
+        false,
+        "diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    );
+    let terminal = render(&app, 100, 30);
+    let frame = text(&terminal);
+    for wanted in ["diff · a.txt", "+new", "-old", "@@ -1 +1 @@"] {
+        assert!(frame.contains(wanted), "missing {wanted:?}:\n{frame}");
+    }
+    assert_eq!(app.focus(), Focus::Diff);
+}
+
+#[test]
+fn the_files_list_scrolls_to_keep_the_selection() {
+    let mut app = app();
+    let files: Vec<ChangedFile> = (1..=25)
+        .map(|index| ChangedFile::new(format!("f{index:02}.txt"), None, Some(FileState::Modified)))
+        .collect();
+    app.set_files(files);
+    press(&mut app, Code::Down);
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Files);
+    for _ in 0..24 {
+        press(&mut app, Code::Down);
+    }
+    let terminal = render(&app, 60, 20);
+    let frame = text(&terminal);
+    assert!(
+        frame.contains("f25.txt"),
+        "the last row is visible:\n{frame}"
+    );
+    assert!(
+        !frame.contains("f01.txt"),
+        "the top scrolled away:\n{frame}"
+    );
+}
+
+#[test]
+fn the_diff_pane_takes_the_focus_style() {
+    let mut app = branches_app();
+    app.set_diff("a.txt", true, "@@ -1 +1 @@\n+new\n");
+    let terminal = render(&app, 100, 30);
+    let frame = text(&terminal);
+    assert!(frame.contains("diff · a.txt (staged)"), "{frame}");
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("scroll"), "{footer}");
+    assert!(footer.contains("close"), "{footer}");
+}
+
+#[test]
+fn a_message_appears_in_the_footer() {
+    let mut app = branches_app();
+    app.set_message("nothing to commit, working tree clean");
+    let terminal = render(&app, 100, 30);
+    let footer = footer_row(&terminal);
+    assert!(footer.contains("nothing to commit"), "{footer:?}");
+}
+
+#[test]
+fn a_tiny_terminal_keeps_only_the_size_message() {
+    let mut app = branches_app();
+    app.set_diff("a.txt", false, "@@ -1 +1 @@\n+new\n");
+    let terminal = render(&app, MIN_WIDTH - 10, MIN_HEIGHT - 10);
+    let frame = text(&terminal);
+    assert!(frame.contains(TOO_SMALL), "{frame}");
+    assert!(!frame.contains("diff"), "{frame}");
+}
+
+#[test]
+fn the_footer_names_the_keys_of_the_branches_and_files() {
+    let mut app = branches_app();
+    let footer = footer_row(&render(&app, 120, 30));
+    for wanted in ["pick", "checkout", "new"] {
+        assert!(footer.contains(wanted), "missing {wanted:?}: {footer:?}");
+    }
+    press(&mut app, Code::Tab);
+    assert_eq!(app.focus(), Focus::Files);
+    let footer = footer_row(&render(&app, 120, 30));
+    for wanted in ["diff", "stage", "unstage"] {
+        assert!(footer.contains(wanted), "missing {wanted:?}: {footer:?}");
+    }
+}
+
+#[test]
+fn the_new_branch_box_shows_the_typed_name() {
+    let mut app = branches_app();
+    press(&mut app, Code::Char('n'));
+    for c in "feat/x".chars() {
+        press(&mut app, Code::Char(c));
+    }
+    let terminal = render(&app, 100, 30);
+    let frame = text(&terminal);
+    assert!(frame.contains("new branch"), "{frame}");
+    assert!(frame.contains("feat/x"), "{frame}");
+    let position = terminal.backend().cursor_position();
+    assert_eq!(
+        position.x,
+        50 - 24 + 1 + 6,
+        "the cursor sits after the typed name"
+    );
+    assert!(terminal.backend().cursor_visible());
 }
