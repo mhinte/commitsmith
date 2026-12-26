@@ -342,3 +342,191 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+mod plan_tests {
+    use super::perform;
+    use commitsmith::application::history::Basis;
+    use commitsmith::application::repo::RepoInfo;
+    use commitsmith::application::{App, Effect};
+    use commitsmith::domain::release::ReleasePlan;
+    use commitsmith::infrastructure::clock;
+    use commitsmith::infrastructure::config::Config;
+    use commitsmith::infrastructure::process::git;
+    use std::path::{Path, PathBuf};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "commitsmith-plan-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn repository(name: &str) -> PathBuf {
+        let dir = scratch(name);
+        git(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        git(&dir, &["config", "user.email", "p@example.com"]).unwrap();
+        git(&dir, &["config", "user.name", "P"]).unwrap();
+        dir
+    }
+
+    fn commit(dir: &Path, file: &str, message: &str) {
+        std::fs::write(dir.join(file), file).unwrap();
+        git(dir, &["add", file]).unwrap();
+        git(dir, &["commit", "-q", "-m", message]).unwrap();
+    }
+
+    fn app_for(dir: &Path) -> App {
+        let mut app = App::new(
+            Config::conventional(),
+            Some(RepoInfo {
+                root: dir.to_path_buf(),
+                branch: "main".to_string(),
+            }),
+            false,
+        );
+        app.set_branches(commitsmith::infrastructure::git::branches(dir));
+        app
+    }
+
+    #[test]
+    fn performing_a_plan_reads_the_tag_window() {
+        let dir = repository("tag-window");
+        commit(&dir, "a.txt", "feat: one");
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        commit(&dir, "b.txt", "feat: two");
+        let mut app = app_for(&dir);
+        perform(
+            &mut app,
+            Effect::Plan {
+                basis: Basis::Tag,
+                base: None,
+                note: false,
+            },
+            &dir,
+        );
+        let plan = app.plan().expect("a plan is built");
+        assert_eq!(plan.last_tag.as_deref(), Some("v0.1.0"));
+        assert_eq!(plan.next.to_string(), "0.2.0");
+        let summaries: Vec<&str> = plan.commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(summaries, ["two"]);
+        assert_eq!(app.message(), None, "entering the section does not note");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn performing_a_plan_notes_the_headline_only_when_asked() {
+        let dir = repository("note");
+        commit(&dir, "a.txt", "fix: one");
+        let mut app = app_for(&dir);
+        perform(
+            &mut app,
+            Effect::Plan {
+                basis: Basis::Recent(20),
+                base: None,
+                note: true,
+            },
+            &dir,
+        );
+        let headline = app.plan().unwrap().headline();
+        assert_eq!(app.message(), Some(headline.as_str()));
+        assert!(headline.contains("last 20 commits"), "{headline}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn performing_a_plan_on_branch_basis_skips_what_main_has() {
+        let dir = repository("branch-basis");
+        commit(&dir, "a.txt", "feat: base");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit(&dir, "b.txt", "feat: side work");
+        let mut app = app_for(&dir);
+        perform(
+            &mut app,
+            Effect::Plan {
+                basis: Basis::Branch,
+                base: Some("main".to_string()),
+                note: false,
+            },
+            &dir,
+        );
+        let plan = app.plan().unwrap();
+        let summaries: Vec<&str> = plan.commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(summaries, ["side work"]);
+        assert_eq!(plan.basis.as_deref(), Some("on this branch, not on main"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn plan_with_one_feat() -> ReleasePlan {
+        let dir = repository("plan-fixture");
+        commit(&dir, "a.txt", "feat: one");
+        git(&dir, &["tag", "v0.1.0"]).unwrap();
+        commit(&dir, "b.txt", "feat: two");
+        let plan = super::build_plan(&dir, Basis::Tag, None, 500);
+        let _ = std::fs::remove_dir_all(dir);
+        plan
+    }
+
+    #[test]
+    fn exporting_writes_the_note_with_todays_date() {
+        let dir = repository("export");
+        commit(&dir, "a.txt", "feat: one");
+        let mut app = app_for(&dir);
+        app.set_plan(plan_with_one_feat(), false);
+        perform(
+            &mut app,
+            Effect::Export {
+                name: "RELEASE-NOTES-TAG-V0-1-0.md".to_string(),
+            },
+            &dir,
+        );
+        let path = dir.join("RELEASE-NOTES-TAG-V0-1-0.md");
+        let text = std::fs::read_to_string(&path).expect("the note is written");
+        assert!(
+            text.starts_with(&format!("## 0.2.0 — {}\n", clock::today())),
+            "{text}"
+        );
+        assert!(text.contains("- two"), "{text}");
+        assert_eq!(app.message(), Some("wrote RELEASE-NOTES-TAG-V0-1-0.md"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exporting_a_missing_directory_leaves_a_message() {
+        let dir = repository("export-fail");
+        commit(&dir, "a.txt", "feat: one");
+        let mut app = app_for(&dir);
+        app.set_plan(plan_with_one_feat(), false);
+        perform(
+            &mut app,
+            Effect::Export {
+                name: "missing/RELEASE-NOTES-X.md".to_string(),
+            },
+            &dir,
+        );
+        let message = app.message().expect("the failure is shown");
+        assert!(message.starts_with("cannot write missing/"), "{message}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exporting_without_a_plan_leaves_a_message() {
+        let dir = repository("export-empty");
+        let mut app = app_for(&dir);
+        perform(
+            &mut app,
+            Effect::Export {
+                name: "RELEASE-NOTES-BRANCH-THIS.md".to_string(),
+            },
+            &dir,
+        );
+        assert_eq!(app.message(), Some("nothing to export yet"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
