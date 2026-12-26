@@ -40,7 +40,7 @@
 **Interfaces:**
 - Produces: Crate `commitsmith` 0.1.0 (lib + bin); `commitsmith --version` druckt `commitsmith 0.1.0`.
 
-- [ ] **Step 1: Repo initialisieren, Entwurf als ersten Commit sichern**
+- [x] **Step 1: Repo initialisieren, Entwurf als ersten Commit sichern**
 
 ```sh
 cd /opt/data/repos/commitsmith-v2
@@ -50,7 +50,7 @@ git add -- .gitignore docs/superpowers/specs/2026-12-26-commitsmith-v2-design.md
 git commit -m "docs: add the v2 design"
 ```
 
-- [ ] **Step 2: `Cargo.toml`, `LICENSE` (Kopie aus V1), `README.md`**
+- [x] **Step 2: `Cargo.toml`, `LICENSE` (Kopie aus V1), `README.md`**
 
 ```toml
 [package]
@@ -78,7 +78,7 @@ sonst bei jedem Build über unbenutzte Dependencies): Task 2 `conventional_commi
 („Terminal UI for writing and linting Conventional Commits. V2 in progress — see
 `docs/superpowers/specs/`."), keine Kopie des V1-READMEs.
 
-- [ ] **Step 3: `src/lib.rs` und `src/main.rs`**
+- [x] **Step 3: `src/lib.rs` und `src/main.rs`**
 
 ```rust
 // src/lib.rs
@@ -101,12 +101,12 @@ fn main() -> ExitCode {
 }
 ```
 
-- [ ] **Step 4: `--version` prüfen**
+- [x] **Step 4: `--version` prüfen**
 
 Run: `cargo run --quiet -- --version`
 Expected: `commitsmith 0.1.0`
 
-- [ ] **Step 5: CI**
+- [x] **Step 5: CI**
 
 ```yaml
 # .github/workflows/ci.yml
@@ -124,7 +124,7 @@ jobs:
       - run: cargo test --quiet
 ```
 
-- [ ] **Step 6: Gate, Commit**
+- [x] **Step 6: Gate, Commit**
 
 `git add` alle Dateien; `git commit -m "chore: bootstrap the v2 crate"`
 
@@ -140,7 +140,7 @@ jobs:
 **Interfaces:**
 - Produces: `commitsmith::domain::*` mit den V1-Signaturen unverändert (z. B. `validate::check`, `commit::parse`, `release::ReleasePlan::build`, `prefill::context`, `text::{fit, fit_left}`).
 
-- [ ] **Step 1: Dateien aus V1 @ `v0.37.0` kopieren, `ports` weglassen**
+- [x] **Step 1: Dateien aus V1 @ `v0.37.0` kopieren, `ports` weglassen**
 
 ```sh
 mkdir -p src/domain tests
@@ -150,12 +150,12 @@ done
 sed -i '/^pub mod ports;$/d' src/domain/mod.rs
 ```
 
-- [ ] **Step 2: Tests laufen lassen**
+- [x] **Step 2: Tests laufen lassen**
 
 Run: `cargo test --quiet`
 Expected: 148 passed, 0 failed (Summe der Domain-Tests ohne `ports.rs`).
 
-- [ ] **Step 3: Architekturtest**
+- [x] **Step 3: Architekturtest**
 
 ```rust
 // tests/architecture.rs
@@ -174,7 +174,7 @@ fn the_domain_layer_stays_pure() {
 Run: `cargo test --quiet`
 Expected: 148 passed + 1 passed (architecture)
 
-- [ ] **Step 4: Gate, Commit**
+- [x] **Step 4: Gate, Commit**
 
 `git commit -m "feat(domain): port the v1 rules and their tests"`
 
@@ -189,7 +189,7 @@ Expected: 148 passed + 1 passed (architecture)
 **Interfaces:**
 - Produces: `domain::ports::{ConfigDocument, ConfigStore}`; `infrastructure::config::{Config, CommitType, Profile, TomlConfigStore}`, `Config::load(&Path) -> (Config, Vec<String>)`, `Config::conventional() -> Self`.
 
-- [ ] **Step 1: `src/domain/ports.rs`**
+- [x] **Step 1: `src/domain/ports.rs`**
 
 ```rust
 //! Ports the application and the infrastructure agree on.
@@ -215,18 +215,18 @@ pub trait ConfigStore {
 }
 ```
 
-- [ ] **Step 2: `config_toml.rs` kopieren**
+- [x] **Step 2: `config_toml.rs` kopieren**
 
 `git -C /opt/data/repos/commitsmith show v0.37.0:src/infrastructure/config_toml.rs > src/infrastructure/config.rs`
 
 Nichts weiter anpassen: die Datei hängt nur an `crate::domain::errors::ConfigError` und den beiden Ports.
 
-- [ ] **Step 3: Tests**
+- [x] **Step 3: Tests**
 
 Run: `cargo test --quiet`
 Expected: 148 + 1 + 21 passed (21 = Konfigurations-Tests aus V1).
 
-- [ ] **Step 4: Gate, Commit**
+- [x] **Step 4: Gate, Commit**
 
 `git commit -m "feat(config): read the v1 config files"`
 
@@ -241,17 +241,17 @@ Expected: 148 + 1 + 21 passed (21 = Konfigurations-Tests aus V1).
 **Interfaces:**
 - Produces: `application::input::{Key, Code, Modifiers}` mit `Key::new(code, modifiers)`; `ui::input::translate(crossterm KeyEvent) -> Option<Key>`.
 
-- [ ] **Step 1: Beide Dateien aus V1 kopieren**
+- [x] **Step 1: Beide Dateien aus V1 kopieren**
 
 `git -C /opt/data/repos/commitsmith show v0.37.0:src/application/input.rs > src/application/input.rs`
 `git -C /opt/data/repos/commitsmith show v0.37.0:src/ui/input.rs > src/ui/input.rs`
 
-- [ ] **Step 2: Tests**
+- [x] **Step 2: Tests**
 
 Run: `cargo test --quiet`
 Expected: +7 passed (2 in `application::input`, 5 in `ui::input`).
 
-- [ ] **Step 3: Gate, Commit**
+- [x] **Step 3: Gate, Commit**
 
 `git commit -m "feat(input): port the key types and the terminal door"`
 
@@ -275,7 +275,7 @@ wechseln die Sektion (geklemmt, kein Umlauf), `Enter` → `Content`. `Tab`/`Back
 wechseln zwischen `Sidebar` und `Content`. `Esc`: aus `Content` zurück in die `Sidebar`,
 aus der `Sidebar` → `should_quit = true`. Alles andere (auch Ziffern) wird ignoriert.
 
-- [ ] **Step 1: Tests in `src/application/tests.rs`**
+- [x] **Step 1: Tests in `src/application/tests.rs`**
 
 ```rust
 use super::input::{Code, Key, Modifiers};
@@ -318,18 +318,18 @@ Außerdem als Tests: `tab_and_back_tab_toggle_the_focus` (Tab → Content, BackT
 false; noch ein Esc → `should_quit` true), `plain_digits_are_ignored`
 (`Code::Char('2')` in der Sidebar ändert Sektion und Fokus nicht).
 
-- [ ] **Step 2: Run tests, rot sehen**
+- [x] **Step 2: Run tests, rot sehen**
 
 Run: `cargo test --quiet`
 Expected: FAIL (Typen/App fehlen)
 
-- [ ] **Step 3: `repo.rs`, `mod.rs` implementieren**
+- [x] **Step 3: `repo.rs`, `mod.rs` implementieren**
 
 `RepoInfo` und die vier Methoden; `handle_key` als ein `match` über `(focus, code)`.
 `Config` kommt aus `crate::infrastructure::config::Config` (Application hängt bewusst am
 Config-Typ, wie in V1).
 
-- [ ] **Step 4: Tests grün, Gate, Commit**
+- [x] **Step 4: Tests grün, Gate, Commit**
 
 Run: `cargo test --quiet` → alle grün. `git commit -m "feat(app): add the section and focus skeleton"`
 
@@ -353,11 +353,11 @@ Fokussierter Block: `theme::accent()`-Rahmen, der andere `theme::muted()`.
 Ist `area.width < MIN_WIDTH || area.height < MIN_HEIGHT`: stattdessen eine zentrierte
 Zeile `terminal too small (60x20 needed)` und sonst nichts.
 
-- [ ] **Step 1: `theme.rs` kopieren**
+- [x] **Step 1: `theme.rs` kopieren**
 
 `git -C /opt/data/repos/commitsmith show v0.37.0:src/ui/theme.rs > src/ui/theme.rs` (2 Tests).
 
-- [ ] **Step 2: Tests in `src/ui/tests.rs`**
+- [x] **Step 2: Tests in `src/ui/tests.rs`**
 
 Helfer aus V1 übernehmen (`find(&terminal, needle) -> Option<(u16,u16)>`, `TestBackend`).
 Tests: `the_frame_shows_three_sections_in_the_sidebar` (80×24: Buffer enthält `commit`,
@@ -369,13 +369,13 @@ Buffer enthält `main` und `Esc`), `the_footer_says_no_git_repository_without_a_
 `terminal too small`; 60×20 → nicht), `the_sidebar_sits_on_the_left`
 (`find(.., "▸ commit")` x < `SIDEBAR_WIDTH`).
 
-- [ ] **Step 3: `draw` und `run` implementieren**
+- [x] **Step 3: `draw` und `run` implementieren**
 
 `run`: Schleife `terminal.draw(|f| draw(f, app))?`, dann `app.should_quit()` prüfen, sonst
 `event::poll(Duration::from_millis(200))?` und bei Event `Event::Key(k)` →
 `ui::input::translate(k)` → `app.handle_key(key)`.
 
-- [ ] **Step 4: Tests grün, Gate, Commit**
+- [x] **Step 4: Tests grün, Gate, Commit**
 
 `git commit -m "feat(ui): draw the sidebar, the section placeholder and the footer"`
 
@@ -390,11 +390,11 @@ Buffer enthält `main` und `Esc`), `the_footer_says_no_git_repository_without_a_
 **Interfaces:**
 - Produces: `infrastructure::process::{run, git, here, succeeds}` (V1-Namen); `infrastructure::git::open(&Path) -> Option<RepoInfo>`.
 
-- [ ] **Step 1: `process.rs` kopieren**
+- [x] **Step 1: `process.rs` kopieren**
 
 `git -C /opt/data/repos/commitsmith show v0.37.0:src/infrastructure/process.rs > src/infrastructure/process.rs` (4 Tests).
 
-- [ ] **Step 2: `git.rs` mit Tests**
+- [x] **Step 2: `git.rs` mit Tests**
 
 ```rust
 //! The one git question the skeleton asks: where are we, and on which branch?
@@ -426,7 +426,7 @@ Commit mit `-c user.name=… -c user.email=…`):
 `a_detached_head_reads_detached_at_the_short_id` (beginnt mit `detached at `),
 `a_plain_directory_is_not_a_repository` (None).
 
-- [ ] **Step 3: `main.rs` verdrahten**
+- [x] **Step 3: `main.rs` verdrahten**
 
 ```rust
 let cwd = std::env::current_dir().unwrap_or_default();
@@ -442,13 +442,13 @@ match result {
 }
 ```
 
-- [ ] **Step 4: Smoke**
+- [x] **Step 4: Smoke**
 
 `cargo build --quiet`; `./target/debug/commitsmith --version` → `commitsmith 0.1.0`;
 `python3 ../commitsmith/scripts/probe_tui.py --bin "$PWD/target/debug/commitsmith" --keys "esc" --cwd "$PWD"`
 → Prozess endet, letzter Frame zeigt die Sidebar.
 
-- [ ] **Step 5: Gate, Commit**
+- [x] **Step 5: Gate, Commit**
 
 `git commit -m "feat(cli): open the repo and run the tui shell"`
 
