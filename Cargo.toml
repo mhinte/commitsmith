@@ -11,6 +11,8 @@ repository = "https://github.com/mhinte/commitsmith-v2"
 clap = { version = "4", features = ["derive"] }
 conventional_commit_parser = "0.9"
 indexmap = "2"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 unicode-width = "0.2"
 
 [profile.release]
