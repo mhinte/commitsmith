@@ -1,8 +1,9 @@
 mod cli;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use commitsmith::application::{App, Effect};
 use commitsmith::infrastructure::config::Config;
 use commitsmith::infrastructure::git;
@@ -14,10 +15,45 @@ struct Cli {
     /// Hand the finished message to `git commit` instead of printing it
     #[arg(short, long)]
     commit: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Lint a commit message: from a file, from the command line or from stdin
+    Check {
+        /// Read the message from this file (e.g. COMMIT_EDITMSG)
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+        /// Check this text instead of reading stdin
+        #[arg(long, value_name = "TEXT")]
+        message: Option<String>,
+        /// Treat warnings as errors
+        #[arg(long)]
+        strict: bool,
+        /// Repair the file in place before linting it (needs --file)
+        #[arg(long)]
+        fix: bool,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(Command::Check {
+        file,
+        message,
+        strict,
+        fix,
+    }) = cli.command
+    {
+        return cli::check::run(cli::check::Check {
+            file,
+            message,
+            strict,
+            fix,
+        });
+    }
     let cwd = std::env::current_dir().unwrap_or_default();
     let (config, _warnings) = Config::load(&cwd);
     let repo = git::open(&cwd);

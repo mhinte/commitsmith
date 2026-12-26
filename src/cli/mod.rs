@@ -1,5 +1,7 @@
 //! What happens after the composer closes: print the message or run git.
 
+pub mod check;
+
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
