@@ -159,3 +159,97 @@ fn the_content_panel_takes_the_focus_style() {
         "the sidebar border goes idle"
     );
 }
+
+fn type_subject(app: &mut App, text: &str) {
+    press(app, Code::Enter);
+    press(app, Code::Tab);
+    press(app, Code::Tab);
+    for c in text.chars() {
+        press(app, Code::Char(c));
+    }
+}
+
+#[test]
+fn the_commit_section_shows_form_preview_and_checks() {
+    let terminal = render(&app(), 80, 24);
+    let frame = text(&terminal);
+    for needle in [
+        "compose",
+        "preview",
+        "checks",
+        "type",
+        "scope",
+        "subject",
+        "body",
+        "footer",
+        "breaking",
+        "reuse",
+        "Enter: write",
+    ] {
+        assert!(frame.contains(needle), "missing {needle:?} in\n{frame}");
+    }
+}
+
+#[test]
+fn the_focused_field_is_marked() {
+    let mut app = app();
+    press(&mut app, Code::Enter);
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(
+        frame.contains("▌ [ feat ]"),
+        "the type row is lit:\n{frame}"
+    );
+}
+
+#[test]
+fn the_subject_counter_sits_on_the_subject_row() {
+    let mut app = app();
+    type_subject(&mut app, "add");
+    let terminal = render(&app, 80, 24);
+    let counter_row = (0..24)
+        .map(|y| row(&terminal, y))
+        .find(|line| line.contains("3/72"))
+        .expect("the counter is drawn");
+    assert!(counter_row.contains("subject"), "row was {counter_row:?}");
+}
+
+#[test]
+fn the_preview_shows_the_rendered_message() {
+    let mut app = app();
+    type_subject(&mut app, "add the thing");
+    let terminal = render(&app, 80, 24);
+    let preview = find(&terminal, "preview").expect("preview is drawn");
+    let message = find(&terminal, "feat: add the thing").expect("the message is rendered");
+    assert!(
+        message.1 > preview.1,
+        "the message sits below the preview title"
+    );
+}
+
+#[test]
+fn the_checks_list_names_the_field_and_the_problem() {
+    let terminal = render(&app(), 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains("✗"), "{frame}");
+    assert!(frame.contains("empty: say what changes"), "{frame}");
+}
+
+#[test]
+fn the_cursor_is_placed_in_the_focused_text_field() {
+    let mut app = app();
+    press(&mut app, Code::Enter);
+    press(&mut app, Code::Tab);
+    let terminal = render(&app, 80, 24);
+    let position = terminal.backend().cursor_position();
+    assert!(
+        position.x > SIDEBAR_WIDTH,
+        "the cursor sits inside the form, at {position:?}"
+    );
+}
+
+#[test]
+fn an_empty_composer_shows_the_placeholder() {
+    let terminal = render(&app(), 80, 24);
+    assert!(text(&terminal).contains("start with a subject"));
+}

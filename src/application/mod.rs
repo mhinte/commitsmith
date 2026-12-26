@@ -237,6 +237,15 @@ impl App {
         &self.issues
     }
 
+    /// The line the checks pane shows for the finishing key.
+    pub fn prompt(&self) -> &'static str {
+        if self.commit_mode {
+            "Enter: commit"
+        } else {
+            "Enter: write"
+        }
+    }
+
     /// What the repair corrected on the last commit attempt.
     pub fn fixes(&self) -> &[String] {
         &self.fixes

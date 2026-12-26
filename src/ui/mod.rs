@@ -4,6 +4,7 @@
 //! belongs to the selected one, and the footer carries the repository and the
 //! keys that work right now.
 
+pub mod form;
 pub mod input;
 pub mod theme;
 
@@ -16,12 +17,13 @@ use std::time::Duration;
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use crate::application::{App, Focus, Section};
+use crate::application::{App, Field, Focus, Section};
+use crate::domain::validate::{self, Severity};
 
 /// Width of the sidebar; wide enough for the longest label plus its marker.
 pub const SIDEBAR_WIDTH: u16 = 14;
@@ -50,8 +52,19 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let [sidebar, content] =
         Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(0)]).areas(main);
     draw_sidebar(frame, app, sidebar);
-    draw_content(frame, app, content);
+    let cursor = match app.section() {
+        Section::Commit => draw_compose(frame, app, content),
+        Section::Branches | Section::History => {
+            draw_content(frame, app, content);
+            None
+        }
+    };
     draw_footer(frame, app, footer);
+    if app.overlay().is_none() {
+        if let Some((x, y)) = cursor {
+            frame.set_cursor_position(Position::new(x, y));
+        }
+    }
 }
 
 /// Draws and handles keys until the app says it is done.
@@ -113,6 +126,85 @@ fn draw_content(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(
         Paragraph::new(Line::styled(EMPTY, theme::muted()))
             .centered()
+            .block(block),
+        area,
+    );
+}
+
+/// The composer: the form on top, the preview and the checks underneath.
+fn draw_compose(frame: &mut Frame, app: &App, area: Rect) -> Option<(u16, u16)> {
+    let form_height = form::height(app, area);
+    let [top, lower] =
+        Layout::vertical([Constraint::Length(form_height), Constraint::Min(6)]).areas(area);
+    let [preview_area, checks_area] =
+        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(lower);
+    let cursor = form::draw_form(frame, app, top);
+    draw_preview(frame, app, preview_area);
+    draw_checks(frame, app, checks_area);
+    cursor
+}
+
+/// What the message will look like.
+fn draw_preview(frame: &mut Frame, app: &App, area: Rect) {
+    let block = panel("preview", false);
+    let empty =
+        app.value(Field::Subject).trim().is_empty() && app.value(Field::Scope).trim().is_empty();
+    let paragraph = if empty {
+        Paragraph::new(Line::styled("start with a subject", theme::muted()))
+    } else {
+        Paragraph::new(app.form().commit().render()).wrap(Wrap { trim: false })
+    };
+    frame.render_widget(paragraph.block(block), area);
+}
+
+/// The checks: what the repair fixed, what is wrong, and the key that finishes.
+fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
+    let (errors, warnings) = validate::count(app.issues());
+    let focused = app.focus() == Focus::Checks;
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(form::border_style(focused))
+        .title(format!(" checks · {errors} errors · {warnings} warnings "))
+        .title_style(form::title_style(focused));
+    let mut lines: Vec<Line> = Vec::new();
+    for fix in app.fixes() {
+        lines.push(Line::from(vec![
+            Span::styled(" ✓ ", theme::ok()),
+            Span::styled(format!("fixed: {fix}"), theme::hint()),
+        ]));
+    }
+    if app.issues().is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled(" ✓ ", theme::ok()),
+            Span::styled("ready to commit", theme::ok()),
+        ]));
+    } else {
+        for issue in app.issues() {
+            let (symbol, style) = match issue.severity {
+                Severity::Error => ("✗", theme::bad()),
+                Severity::Warning => ("!", theme::warn()),
+                Severity::Info => ("·", theme::hint()),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!(" {symbol} "), style),
+                Span::styled(format!("{:<8}", issue.field), theme::muted()),
+                Span::styled(issue.message.clone(), theme::hint()),
+            ]));
+        }
+    }
+    let prompt_style = if focused {
+        theme::focused_label()
+    } else {
+        theme::muted()
+    };
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        format!(" {}", app.prompt()),
+        prompt_style,
+    )));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
             .block(block),
         area,
     );
