@@ -246,6 +246,42 @@ impl App {
         }
     }
 
+    /// The keys the footer names for the current focus, most important first.
+    pub fn key_hints(&self) -> Vec<(&'static str, &'static str)> {
+        if self.overlay.is_some() {
+            return vec![("↑↓", "select"), ("Enter", "take"), ("Esc", "close")];
+        }
+        match self.focus {
+            Focus::Sidebar => vec![
+                ("↑↓", "section"),
+                ("Tab", "focus"),
+                ("Enter", "open"),
+                ("Esc", "quit"),
+            ],
+            Focus::Field(field) => match field {
+                Field::Type => vec![
+                    ("Tab", "next"),
+                    ("←→", "type"),
+                    ("Enter", "pick"),
+                    ("Esc", "back"),
+                ],
+                Field::Scope if !self.config.scopes.is_empty() => {
+                    vec![("Tab", "next"), ("Enter", "pick"), ("Esc", "back")]
+                }
+                Field::Subject | Field::Scope => {
+                    vec![("Tab", "next"), ("Enter", "next"), ("Esc", "back")]
+                }
+                _ => vec![("Tab", "next"), ("Enter", "new line"), ("Esc", "back")],
+            },
+            Focus::Reuse => vec![("Enter", "pick"), ("Tab", "next"), ("Esc", "back")],
+            Focus::Checks => vec![
+                ("Tab", "next"),
+                ("Enter", if self.commit_mode { "commit" } else { "write" }),
+                ("Esc", "back"),
+            ],
+        }
+    }
+
     /// What the repair corrected on the last commit attempt.
     pub fn fixes(&self) -> &[String] {
         &self.fixes

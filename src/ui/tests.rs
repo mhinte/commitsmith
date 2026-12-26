@@ -253,3 +253,124 @@ fn an_empty_composer_shows_the_placeholder() {
     let terminal = render(&app(), 80, 24);
     assert!(text(&terminal).contains("start with a subject"));
 }
+
+fn past(short: &str, query: &str, summary: &str) -> crate::domain::history::PastCommit {
+    crate::domain::history::PastCommit {
+        short_id: short.to_string(),
+        id: format!("{short}0000000000000000000000000000000000000000"),
+        summary: summary.to_string(),
+        kind: Some(query.to_string()),
+        ..crate::domain::history::PastCommit::default()
+    }
+}
+
+fn app_with_history(history: Vec<crate::domain::history::PastCommit>) -> App {
+    let mut app = app();
+    app.set_history(history);
+    app
+}
+
+/// Walks from the sidebar to `target` with Tab.
+fn walk_to(app: &mut App, target: Focus) {
+    for _ in 0..12 {
+        press(app, Code::Tab);
+        if app.focus() == target {
+            return;
+        }
+    }
+    panic!("did not reach {target:?}, stopped at {:?}", app.focus());
+}
+
+fn open_type_picker(app: &mut App) {
+    press(app, Code::Enter);
+    press(app, Code::Enter);
+}
+
+#[test]
+fn the_type_picker_lists_types_with_emoji() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains(" type "), "{frame}");
+    assert!(frame.contains("▸ 1 feat"), "{frame}");
+    assert!(frame.contains('✨'), "{frame}");
+    assert!(frame.contains("a new feature"), "{frame}");
+}
+
+#[test]
+fn the_reuse_list_shows_commit_labels_and_marks_the_selection() {
+    let mut app = app_with_history(vec![
+        past("abc0001", "feat", "speed it up"),
+        past("abc0002", "fix", "repair the route"),
+    ]);
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains(" reuse "), "{frame}");
+    assert!(frame.contains("▸ abc0001"), "{frame}");
+    assert!(frame.contains("abc0002"), "{frame}");
+    assert!(frame.contains("repair the route"), "{frame}");
+}
+
+#[test]
+fn the_reuse_list_scrolls_to_keep_the_selection_visible() {
+    let history: Vec<_> = (0..50)
+        .map(|index| {
+            past(
+                &format!("abc{index:04}"),
+                "feat",
+                &format!("item-{index:02}"),
+            )
+        })
+        .collect();
+    let mut app = app_with_history(history);
+    walk_to(&mut app, Focus::Reuse);
+    press(&mut app, Code::Enter);
+    for _ in 0..40 {
+        press(&mut app, Code::Down);
+    }
+    let terminal = render(&app, 80, 24);
+    let frame = text(&terminal);
+    assert!(frame.contains("item-40"), "{frame}");
+    assert!(
+        !frame.contains("item-00"),
+        "the top scrolled away:\n{frame}"
+    );
+    assert!(frame.contains("▸ abc0040"), "{frame}");
+}
+
+#[test]
+fn the_footer_names_the_keys_of_the_focused_element() {
+    let mut app = app();
+    let mut terminal = render(&app, 80, 24);
+    let footer = row(&terminal, 23);
+    assert!(footer.contains("section"), "sidebar footer: {footer:?}");
+    assert!(footer.contains("quit"), "sidebar footer: {footer:?}");
+
+    press(&mut app, Code::Enter);
+    terminal = render(&app, 80, 24);
+    let footer = row(&terminal, 23);
+    assert!(footer.contains("pick"), "type footer: {footer:?}");
+    assert!(!footer.contains("section"), "type footer: {footer:?}");
+
+    walk_to(&mut app, Focus::Checks);
+    terminal = render(&app, 80, 24);
+    let footer = row(&terminal, 23);
+    assert!(footer.contains("write"), "checks footer: {footer:?}");
+
+    let mut committing = App::new(Config::conventional(), None, true);
+    walk_to(&mut committing, Focus::Checks);
+    let terminal = render(&committing, 80, 24);
+    assert!(row(&terminal, 23).contains("commit"));
+}
+
+#[test]
+fn a_picker_over_a_tiny_terminal_does_not_panic() {
+    let mut app = app();
+    open_type_picker(&mut app);
+    let terminal = render(&app, 40, 10);
+    let frame = text(&terminal);
+    assert!(frame.contains(TOO_SMALL));
+}

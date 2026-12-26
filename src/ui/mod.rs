@@ -20,7 +20,7 @@ use ratatui::crossterm::event::{self, Event};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use crate::application::{App, Field, Focus, Section};
 use crate::domain::validate::{self, Severity};
@@ -33,8 +33,6 @@ pub const MIN_WIDTH: u16 = 60;
 pub const MIN_HEIGHT: u16 = 20;
 /// What a terminal below the minimum gets.
 pub const TOO_SMALL: &str = "terminal too small (60x20 needed)";
-/// The keys that work in the sidebar.
-const KEYS: &str = "Tab focus · Enter open · Esc back/quit";
 /// The marker in front of the selected section.
 const MARKER: &str = "▸ ";
 
@@ -60,11 +58,53 @@ pub fn draw(frame: &mut Frame, app: &App) {
         }
     };
     draw_footer(frame, app, footer);
+    draw_overlay(frame, app);
     if app.overlay().is_none() {
         if let Some((x, y)) = cursor {
             frame.set_cursor_position(Position::new(x, y));
         }
     }
+}
+
+/// The modal list, centred over whatever the section shows; the window follows
+/// the selection so the marked row stays visible.
+fn draw_overlay(frame: &mut Frame, app: &App) {
+    let Some(overlay) = app.overlay() else {
+        return;
+    };
+    let rows = app.overlay_rows();
+    let area = frame.area();
+    let width = area.width.saturating_sub(8).min(56);
+    let height = (rows.len() as u16 + 2).min(area.height.saturating_sub(2));
+    let popup = Rect::new(
+        area.x + (area.width.saturating_sub(width)) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::focused_panel())
+        .title(format!(" {} ", overlay.title()))
+        .title_style(theme::focused_label());
+    let visible = height.saturating_sub(2) as usize;
+    let selected = overlay.selected();
+    let offset = selected.saturating_sub(visible.saturating_sub(1));
+    let lines: Vec<Line> = rows
+        .iter()
+        .skip(offset)
+        .take(visible)
+        .enumerate()
+        .map(|(index, row)| {
+            if offset + index == selected {
+                Line::from(Span::styled(format!("▸ {row}"), theme::focused_row()))
+            } else {
+                Line::from(Span::styled(format!("  {row}"), theme::hint()))
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 /// Draws and handles keys until the app says it is done.
@@ -212,7 +252,13 @@ fn draw_checks(frame: &mut Frame, app: &App, area: Rect) {
 
 /// Repository on the left, keys on the right.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let keys_width = KEYS.chars().count() as u16;
+    let hints = app
+        .key_hints()
+        .into_iter()
+        .map(|(key, label)| format!("{key} {label}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let keys_width = (hints.chars().count() as u16).min(area.width);
     let [left, right] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(keys_width)]).areas(area);
     let repository = match app.repo() {
@@ -225,7 +271,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         left,
     );
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(KEYS, theme::muted()))).right_aligned(),
+        Paragraph::new(Line::from(Span::styled(hints, theme::muted()))).right_aligned(),
         right,
     );
 }
