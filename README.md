@@ -25,6 +25,17 @@ cargo run -- --help
 cargo run -- check --message "feat(api): add a thing"
 ```
 
+## Git-Alias
+
+`git smith` startet das laufende Binary, ohne PATH-Eintrag und ohne
+Administratorrechte — der Alias steht in der eigenen globalen Git-Konfiguration:
+
+```
+commitsmith alias            # git smith -> <Pfad zum Binary>
+commitsmith alias cs         # eigener Name
+commitsmith alias --remove   # wieder entfernen
+```
+
 ## Releases
 
 Ein Tag `vX.Y.Z` (muss zur Version in `Cargo.toml` passen) startet den

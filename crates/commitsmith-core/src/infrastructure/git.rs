@@ -253,6 +253,73 @@ pub fn parse_log(text: &str) -> Vec<PastCommit> {
     commits
 }
 
+/// Point a git alias at this binary: `git smith` then starts it.
+///
+/// `!` makes git run the command through a shell, so the path needs forward
+/// slashes and quotes: a shell reads `C:\Users\marc` as `C:Usersmarc`, which
+/// was a reported broken alias in V1.
+pub fn set_alias(name: &str, binary: &str) -> Result<(), GitError> {
+    set_alias_in(name, binary, None)
+}
+
+/// Same, but with an explicit global config file (used by tests).
+pub fn set_alias_in(
+    name: &str,
+    binary: &str,
+    global_config: Option<&Path>,
+) -> Result<(), GitError> {
+    let key = format!("alias.{name}");
+    let value = shell_command(binary);
+    let config_path = global_config.map(|path| path.display().to_string());
+    let env: Vec<(&str, &str)> = match config_path.as_deref() {
+        Some(path) => vec![("GIT_CONFIG_GLOBAL", path)],
+        None => Vec::new(),
+    };
+    let output = process::run(None, &["config", "--global", &key, &value], &env)?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(GitError::remote(
+            "git config",
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ))
+    }
+}
+
+/// Remove the alias again. A name that was never set is not an error.
+pub fn remove_alias_in(name: &str, global_config: Option<&Path>) -> Result<(), GitError> {
+    let key = format!("alias.{name}");
+    let config_path = global_config.map(|path| path.display().to_string());
+    let env: Vec<(&str, &str)> = match config_path.as_deref() {
+        Some(path) => vec![("GIT_CONFIG_GLOBAL", path)],
+        None => Vec::new(),
+    };
+    let output = process::run(None, &["config", "--global", "--unset-all", &key], &env)?;
+    // git answers 5 when the key is not there; removing twice is fine.
+    if output.status.success() || output.status.code() == Some(5) {
+        Ok(())
+    } else {
+        Err(GitError::remote(
+            "git config",
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ))
+    }
+}
+
+/// Quote a binary path for git's `!` aliases.
+///
+/// Windows paths become `!"C:/Program Files/commitsmith.exe"`: forward slashes
+/// because the shell strips backslashes, quotes because the path may contain
+/// spaces.
+fn shell_command(binary: &str) -> String {
+    let path = binary.replace('\\', "/");
+    if path.contains(' ') || path.contains('"') {
+        format!("!\"{}\"", path.replace('"', "\\\""))
+    } else {
+        format!("!{path}")
+    }
+}
+
 /// The repository containing `cwd`, or `None` when there is none.
 pub fn open(cwd: &Path) -> Option<RepoInfo> {
     let root = process::git(cwd, &["rev-parse", "--show-toplevel"]).ok()?;
@@ -275,7 +342,8 @@ mod tests {
 
     use super::{
         branch_window_exists, branches, changes, checkout, commits_not_on, commits_since,
-        create_branch, diff_for, open, recent_commits, stage, tags, unstage, version_tags,
+        create_branch, diff_for, open, recent_commits, remove_alias_in, set_alias_in, stage, tags,
+        unstage, version_tags,
     };
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::git;
@@ -683,6 +751,34 @@ mod tests {
         assert_eq!(open(&dir).unwrap().branch, "feat/x");
         checkout(&dir, "main").unwrap();
         assert_eq!(open(&dir).unwrap().branch, "main");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_alias_is_stored_in_the_form_a_shell_can_run() {
+        let dir = scratch("alias");
+        let config = dir.join("gitconfig");
+        set_alias_in("smith", r"C:\Users\marc\commitsmith.exe", Some(&config)).unwrap();
+        let stored = std::fs::read_to_string(&config).unwrap();
+        assert!(stored.contains("[alias]"), "{stored}");
+        assert!(
+            stored.contains(r#"smith = !C:/Users/marc/commitsmith.exe"#)
+                || stored.contains("smith = !\"C:/Users/marc/commitsmith.exe\""),
+            "{stored}"
+        );
+        // A path with a space keeps its quotes (git escapes them when it writes
+        // the value back).
+        set_alias_in("smith", r"C:\Program Files\commitsmith.exe", Some(&config)).unwrap();
+        let stored = std::fs::read_to_string(&config).unwrap();
+        assert!(
+            stored.contains(r#"!\"C:/Program Files/commitsmith.exe\""#),
+            "{stored}"
+        );
+        // Removing takes the key out again and is fine to repeat.
+        remove_alias_in("smith", Some(&config)).unwrap();
+        remove_alias_in("smith", Some(&config)).unwrap();
+        let gone = std::fs::read_to_string(&config).unwrap_or_default();
+        assert!(!gone.contains("smith"), "{gone}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

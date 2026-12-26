@@ -50,23 +50,40 @@ enum Command {
         #[arg(long, requires = "file", conflicts_with = "message")]
         fix: bool,
     },
+    /// Make `git <name>` start this binary (a git alias in your global config)
+    ///
+    /// Needs no PATH entry and no administrator: the alias is written to your
+    /// own global git config. Without a name it is `smith`.
+    Alias {
+        /// Alias name (default: smith)
+        name: Option<String>,
+        /// Remove the alias instead of setting it
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Some(Command::Check {
-        file,
-        message,
-        strict,
-        fix,
-    }) = cli.command
-    {
-        return cli::check::run(cli::check::Check {
-            file,
-            message,
-            strict,
-            fix,
-        });
+    if let Some(command) = cli.command {
+        return match command {
+            Command::Check {
+                file,
+                message,
+                strict,
+                fix,
+            } => cli::check::run(cli::check::Check {
+                file,
+                message,
+                strict,
+                fix,
+            }),
+            Command::Alias { name, remove } => {
+                let binary =
+                    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("commitsmith"));
+                cli::alias::run(name.as_deref(), remove, &binary)
+            }
+        };
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let (config, _warnings) = Config::load(&cwd);

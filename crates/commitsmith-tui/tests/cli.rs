@@ -83,6 +83,7 @@ fn the_help_names_the_commit_flag() {
     assert!(text.contains("--commit"), "{text}");
     assert!(text.contains("-c"), "{text}");
     assert!(text.contains("check"), "the subcommand is listed: {text}");
+    assert!(text.contains("alias"), "the subcommand is listed: {text}");
 }
 
 #[test]
@@ -272,4 +273,63 @@ fn check_help_lists_the_flags() {
         assert!(text.contains(flag), "{flag} missing in {text}");
     }
     assert!(text.contains("Examples:"), "{text}");
+}
+
+/// Runs `commitsmith alias <args>` against a throwaway global git config, so
+/// the developer's own config is never touched.
+fn alias(dir: &Path, args: &[&str]) -> Output {
+    binary()
+        .arg("alias")
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", dir.join("gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn alias_sets_and_removes_a_global_git_alias() {
+    let dir = Scratch::new("alias");
+    let set = alias(&dir, &[]);
+    assert!(set.status.success(), "{set:?}");
+    let said = stdout(&set);
+    assert!(said.contains("git smith -> "), "{said}");
+    assert!(said.contains("commitsmith"), "{said}");
+    let config = std::fs::read_to_string(dir.join("gitconfig")).unwrap();
+    assert!(config.contains("[alias]"), "{config}");
+    assert!(config.contains("smith = !"), "{config}");
+
+    let named = alias(&dir, &["cs"]);
+    assert!(named.status.success(), "{named:?}");
+    let config = std::fs::read_to_string(dir.join("gitconfig")).unwrap();
+    assert!(config.contains("cs = !"), "{config}");
+
+    let removed = alias(&dir, &["--remove"]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(
+        stdout(&removed).contains("removed git smith"),
+        "{removed:?}"
+    );
+    let config = std::fs::read_to_string(dir.join("gitconfig")).unwrap();
+    assert!(!config.contains("smith = !"), "{config}");
+    assert!(
+        config.contains("cs = !"),
+        "only the named one goes: {config}"
+    );
+    let again = alias(&dir, &["--remove"]);
+    assert!(again.status.success(), "removing twice is fine: {again:?}");
+
+    let gone = alias(&dir, &["--remove", "cs"]);
+    assert!(gone.status.success(), "{gone:?}");
+    let config = std::fs::read_to_string(dir.join("gitconfig")).unwrap_or_default();
+    assert!(!config.contains("cs = !"), "{config}");
+}
+
+#[test]
+fn alias_refuses_a_name_that_is_not_a_config_key() {
+    let dir = Scratch::new("alias-bad");
+    let bad = alias(&dir, &["My Alias"]);
+    assert_eq!(bad.status.code(), Some(1), "{bad:?}");
+    assert!(stderr(&bad).contains("not an alias name"), "{bad:?}");
+    assert!(!dir.join("gitconfig").exists(), "nothing was written");
 }
