@@ -11,6 +11,7 @@ use commitsmith_core::application::form::Form;
 use commitsmith_core::application::history::{self, Basis, HistoryView, build_plan};
 use commitsmith_core::application::repo::RepoInfo;
 use commitsmith_core::domain::commit as commit_domain;
+use commitsmith_core::domain::errors::GitError;
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::prefill;
 use commitsmith_core::domain::release;
@@ -227,20 +228,28 @@ impl Session {
         }
     }
 
-    /// The branch list as the snapshot shows it.
+    /// The branch list as the snapshot shows it. With an upstream the counts are
+    /// numbers — `0`/`0` when in sync, because git prints no track line then;
+    /// only a branch without an upstream has `None`/`None`.
     fn branch_dtos(&self) -> Vec<BranchDto> {
         self.branches
             .branches
             .iter()
             .map(|branch| {
-                let sync = self.branches.sync_of(&branch.name);
+                let (ahead, behind) = match branch.upstream {
+                    Some(_) => {
+                        let (ahead, behind) = self.branches.sync_of(&branch.name).unwrap_or((0, 0));
+                        (Some(ahead), Some(behind))
+                    }
+                    None => (None, None),
+                };
                 BranchDto {
                     name: branch.name.clone(),
                     head: branch.is_head,
                     remote: branch.is_remote,
                     upstream: branch.upstream.clone(),
-                    ahead: sync.map(|(ahead, _)| ahead),
-                    behind: sync.map(|(_, behind)| behind),
+                    ahead,
+                    behind,
                 }
             })
             .collect()
@@ -434,15 +443,17 @@ impl Session {
                     .iter()
                     .find(|branch| branch.name == name || branch.checkout_name() == name)
                     .ok_or_else(|| Failure::bad_request(format!("no branch `{name}`")))?;
-                if branch.is_head {
+                let target = branch.checkout_name();
+                // A remote row (`origin/main`) resolves to its local branch; when
+                // that is HEAD, git would exit 0 with "Already on ..." and the
+                // server would report a change that did not happen.
+                if branch.is_head || target == self.branch {
                     return Err(Failure::conflict(format!(
                         "`{}` is already checked out",
                         branch.name
                     )));
                 }
-                let target = branch.checkout_name();
-                git::checkout(&self.root, &target)
-                    .map_err(|error| Failure::conflict(error.reason()))?;
+                git::checkout(&self.root, &target).map_err(git_failure)?;
                 self.after_branch_change();
                 self.message = Some(format!("checked out `{target}`"));
                 Ok(())
@@ -452,14 +463,17 @@ impl Session {
                 if name.is_empty() {
                     return Err(Failure::bad_request("branch name is empty"));
                 }
-                git::create_branch(&self.root, name)
-                    .map_err(|error| Failure::conflict(error.reason()))?;
+                git::create_branch(&self.root, name).map_err(git_failure)?;
                 self.after_branch_change();
                 self.message = Some(format!("created and checked out `{name}`"));
                 Ok(())
             }
             Action::Stage { paths } => self.change_index(&paths, true),
             Action::Unstage { paths } => self.change_index(&paths, false),
+            Action::Refresh => {
+                self.after_branch_change();
+                Ok(())
+            }
             Action::Diff { path, staged } => {
                 let file = self
                     .files
@@ -494,7 +508,7 @@ impl Session {
         } else {
             git::unstage(&self.root, paths)
         };
-        result.map_err(|error| Failure::conflict(error.reason()))?;
+        result.map_err(git_failure)?;
         self.refresh_workspace();
         self.diff = None;
         Ok(())
@@ -506,6 +520,7 @@ impl Session {
         if let Some(info) = git::open(&self.root) {
             self.branch = info.branch;
         }
+        self.fixed.clear();
         self.seed_type();
         self.seed_footer();
         self.revalidate();
@@ -679,6 +694,15 @@ impl Session {
             self.message = Some(plan.headline());
         }
         self.view.plan = Some(plan);
+    }
+}
+
+/// git that could not even be started is a server problem (500); everything
+/// git refused is a state conflict (409) with git's own reason.
+fn git_failure(error: GitError) -> Failure {
+    match error {
+        GitError::Io { .. } => Failure::internal(error.reason()),
+        other => Failure::conflict(other.reason()),
     }
 }
 
@@ -1190,31 +1214,56 @@ mod tests {
     }
 
     #[test]
-    fn checkout_changes_branch_reseeds_type_footer_and_refuses_twice() {
+    fn checkout_changes_branch_reseeds_type_footer_history_and_plan() {
         let dir = repository("workspace-checkout", "main");
-        git(&dir, &["branch", "feature/ABC-12"]).unwrap();
+        // A branch of its own: kind `fix`, its own ticket, one commit more.
+        git(&dir, &["checkout", "-q", "-b", "fix/ABC-12"]).unwrap();
+        std::fs::write(dir.join("c.txt"), "c\n").unwrap();
+        git(&dir, &["add", "c.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "fix: the thing"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
         let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        assert_eq!(
+            session.snapshot().form.kind,
+            "feat",
+            "main seeds the first type"
+        );
+        assert_eq!(session.snapshot().history.total, 1);
+
         let snapshot = session
             .apply(Action::Checkout {
-                name: "feature/ABC-12".to_string(),
+                name: "fix/ABC-12".to_string(),
             })
             .unwrap();
-        assert_eq!(snapshot.repo.as_ref().unwrap().branch, "feature/ABC-12");
+        assert_eq!(snapshot.revision, 1);
+        assert_eq!(snapshot.repo.as_ref().unwrap().branch, "fix/ABC-12");
+        assert_eq!(snapshot.form.kind, "fix", "the branch implies the type");
         assert_eq!(snapshot.form.footer, "Refs ABC-12");
+        assert_eq!(snapshot.history.total, 2, "history reloaded for the branch");
+        assert!(
+            snapshot
+                .plan
+                .as_ref()
+                .unwrap()
+                .headline
+                .contains("2 commits"),
+            "{:?}",
+            snapshot.plan
+        );
         let heads: Vec<_> = snapshot
             .branches
             .iter()
             .filter(|branch| branch.head)
             .collect();
         assert_eq!(heads.len(), 1);
-        assert_eq!(heads[0].name, "feature/ABC-12");
+        assert_eq!(heads[0].name, "fix/ABC-12");
         assert_eq!(
             snapshot.message.as_deref(),
-            Some("checked out `feature/ABC-12`")
+            Some("checked out `fix/ABC-12`")
         );
 
         let refused = failure(session.apply(Action::Checkout {
-            name: "feature/ABC-12".to_string(),
+            name: "fix/ABC-12".to_string(),
         }));
         assert_eq!(refused.status(), 409);
         assert!(refused.message().contains("already checked out"));
@@ -1222,8 +1271,97 @@ mod tests {
             name: "nope".to_string(),
         }));
         assert_eq!(refused.status(), 400);
-        // A failed action changed nothing.
-        assert_eq!(session.snapshot().branches, snapshot.branches);
+        // A failed action changed nothing and did not move the revision.
+        let after = session.snapshot();
+        assert_eq!(after.branches, snapshot.branches);
+        assert_eq!(after.revision, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_remote_row_that_resolves_to_the_current_branch_is_a_conflict() {
+        let dir = repository("workspace-remote-head", "main");
+        let head = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        git(
+            &dir,
+            &["update-ref", "refs/remotes/origin/main", head.trim()],
+        )
+        .unwrap();
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        let snapshot = session.snapshot();
+        let remote = snapshot
+            .branches
+            .iter()
+            .find(|branch| branch.name == "origin/main")
+            .expect("the remote row is listed");
+        assert!(remote.remote && !remote.head);
+        let refused = failure(session.apply(Action::Checkout {
+            name: "origin/main".to_string(),
+        }));
+        assert_eq!(refused.status(), 409);
+        assert!(
+            refused.message().contains("already checked out"),
+            "{}",
+            refused.message()
+        );
+        assert_eq!(session.snapshot().revision, 0, "nothing happened");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_dirty_checkout_conflict_leaves_the_session_untouched() {
+        let dir = repository("workspace-dirty", "main");
+        git(&dir, &["checkout", "-q", "-b", "other"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "other\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "fix: other"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "local change\n").unwrap();
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        let refused = failure(session.apply(Action::Checkout {
+            name: "other".to_string(),
+        }));
+        assert_eq!(refused.status(), 409);
+        assert!(
+            refused.message().contains("overwritten")
+                || refused.message().to_lowercase().contains("local changes"),
+            "{}",
+            refused.message()
+        );
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.repo.unwrap().branch, "main");
+        assert_eq!(snapshot.revision, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refresh_picks_up_what_changed_outside() {
+        let dir = repository("workspace-refresh", "main");
+        let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+        assert!(session.snapshot().files.is_empty());
+        std::fs::write(dir.join("later.txt"), "x\n").unwrap();
+        git(&dir, &["branch", "externally-made"]).unwrap();
+        let snapshot = session.apply(Action::Refresh).unwrap();
+        assert_eq!(snapshot.revision, 1);
+        assert!(
+            snapshot
+                .files
+                .iter()
+                .any(|file| file.path == "later.txt" && file.staged == StagedStateDto::Unstaged)
+        );
+        assert!(
+            snapshot
+                .branches
+                .iter()
+                .any(|branch| branch.name == "externally-made")
+        );
+        // And the now-listed branch can be checked out without reopening.
+        let snapshot = session
+            .apply(Action::Checkout {
+                name: "externally-made".to_string(),
+            })
+            .unwrap();
+        assert_eq!(snapshot.repo.unwrap().branch, "externally-made");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1233,20 +1371,24 @@ mod tests {
         let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
         let snapshot = session
             .apply(Action::CreateBranch {
-                name: "feat/TICKET-9/add-things".to_string(),
+                name: "fix/TICKET-9/hot-fix".to_string(),
             })
             .unwrap();
+        assert_eq!(snapshot.revision, 1);
         assert_eq!(
             snapshot.repo.as_ref().unwrap().branch,
-            "feat/TICKET-9/add-things"
+            "fix/TICKET-9/hot-fix"
         );
-        assert_eq!(snapshot.form.kind, "feat");
+        assert_eq!(
+            snapshot.form.kind, "fix",
+            "the new branch implies its type, not the old first type"
+        );
         assert_eq!(snapshot.form.footer, "Refs TICKET-9");
         assert!(
             snapshot
                 .branches
                 .iter()
-                .any(|b| b.name == "feat/TICKET-9/add-things" && b.head)
+                .any(|b| b.name == "fix/TICKET-9/hot-fix" && b.head)
         );
         assert!(
             snapshot

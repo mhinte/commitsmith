@@ -72,8 +72,11 @@ Aktionen: `set_field` (`field`: `kind`/`scope`/`subject`/`body`/`footer`/`breaki
 `value`), `pick_type`, `pick_scope`, `reuse` (`id`), `repair`, `commit`, `write`,
 `history_basis` (`basis`: `auto`/`tag`/`branch`/`recent`/`next`), `history_select`
 (`id`), `export`, `checkout` (`name`), `create_branch` (`name`), `stage`/`unstage`
-(`paths`), `diff` (`path`, `staged`). Der Snapshot enthält `revision` (steigt bei
-jeder erfolgreichen Aktion genau einmal; Lesen ändert sie nicht), `repo`,
+(`paths`; bei Umbenennungen beide Pfade `origin` und `path` wie in der TUI),
+`diff` (`path`, `staged`), `refresh` (liest Branch, Dateien, History und Plan
+neu — für Änderungen außerhalb des Servers). Der Snapshot enthält `revision`
+(jede erfolgreiche Aktion erhöht sie genau einmal, auch `diff`/`history_select`/
+`refresh`; `GET /api/snapshot` ändert sie nicht), `repo`,
 `config`, `form`, `issues`, `fixed`, `history`, `plan`, `branches` (`name`,
 `head`, `remote`, `upstream`, `ahead`, `behind`), `files` (`path`, `origin`,
 `index`, `worktree`, `staged`: `staged`/`partial`/`unstaged`), `diff` (`path`,

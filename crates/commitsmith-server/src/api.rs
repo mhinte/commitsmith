@@ -163,6 +163,8 @@ pub enum Action {
     Unstage { paths: Vec<String> },
     /// Load the diff of a changed file into the snapshot.
     Diff { path: String, staged: bool },
+    /// Read branch, files, history and plan again (something changed outside).
+    Refresh,
 }
 
 /// One entry of the repository allowlist.
@@ -473,6 +475,7 @@ mod tests {
                     staged: true,
                 },
             ),
+            (r#"{"action":"refresh"}"#, Action::Refresh),
         ];
         for (text, expected) in cases {
             assert_eq!(parse(text).unwrap(), expected, "{text}");

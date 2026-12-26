@@ -66,7 +66,26 @@ eine zweite Implementierung.
   400/409-Fälle, Diff schließt nach Schreibzugriff).
 - [x] **Task 3 — HTTP + README.** Ein `tests/http.rs`-Durchlauf über
   Branches/Staging/Diff; README-Aktionen und Snapshot-Felder ergänzen.
-- [ ] **Task 4 — Review** (read-only Subagent), Fixes, Gate, PR.
+- [x] **Task 4 — Review** (read-only Subagent), Fixes, Gate, PR.
+
+## Review-Fixes (26.12.)
+
+- **Important — Remote-Zeile auf den aktuellen Branch:** `checkout`
+  `origin/main`, während `main` ausgecheckt ist, lieferte 200 + „checked out"
+  ohne Wirkung. Jetzt zählt das aufgelöste Ziel (`checkout_name()`): ist es
+  HEAD → 409 `already checked out`; Test mit `refs/remotes/origin/main`.
+- **Important — kein Refresh:** neue Aktion `refresh` (dieselbe Aktualisierung
+  wie nach einem Branch-Wechsel: Branch, Typ/Footer, History, Plan, Dateien;
+  Diff zu, `fixed` leer). Test: extern angelegte Datei/Branch erscheint danach.
+- **Important — Tests pinnen Reseed/Revision:** Checkout-Test nutzt Branch
+  `fix/ABC-12` mit eigenem Commit (Typ `feat` → `fix`, Footer `Refs ABC-12`,
+  History 1 → 2, Plan „2 commits", `revision` 1, Fehler lassen `revision` 1);
+  Create-Branch-Test `fix/TICKET-9/hot-fix` (Typ `fix`); neuer Test für
+  verschmutzten Checkout (409, Session unverändert) und Remote-Head.
+- **Nits:** `ahead`/`behind` sind bei Upstream immer Zahlen (`0`/`0` bei
+  Gleichstand, `None` nur ohne Upstream); `after_branch_change` leert `fixed`;
+  README nennt beide Pfade bei Umbenennungen und präzisiert `revision`;
+  `GitError::Io` → 500 (git fehlt) statt 409.
 
 ## Review Focus
 
