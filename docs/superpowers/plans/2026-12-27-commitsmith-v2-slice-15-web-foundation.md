@@ -109,6 +109,7 @@ vitest getestet.
 - Stand danach: Web **27 Tests** (format 8, pickerState 6, persist 4, theme 6,
   focus 3), Build grün; Rust unverändert 530.
 
+## Umsetzungsnotizen
 
 - `caretOf` muss `selectionStart/End` prüfen: das DOM-Typing erlaubt `null`
   (number inputs) — auf `null` antwortet die Funktion mit `null`.
