@@ -1,12 +1,43 @@
-// History list, release basis and the release plan.
+// History: client-side search over the loaded window on the left; on the
+// right the facts of the selected commit and the collapsible release card
+// (basis switch, plan text, export).
 
 import { h } from "../dom";
-import type { Basis, Snapshot } from "../api";
+import type { Basis, HistoryEntryDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
+import { filterEntries } from "../features/history/search";
 import { entryLabel } from "../format";
-import { act } from "../state/store";
+import { act, requestRender, state } from "../state/store";
 
-export function historyView(snapshot: Snapshot): HTMLElement {
+function entryDetail(entry: HistoryEntryDto | null): HTMLElement {
+  if (!entry) {
+    return panel("Commit", h("div", { class: "empty" }, "keinen Commit ausgewählt"));
+  }
+  const header = entry.kind
+    ? `${entry.kind}${entry.scope ? `(${entry.scope})` : ""}: ${entry.summary}`
+    : entry.summary;
+  const fact = (label: string, value: string) =>
+    h("div", { class: "fact" }, h("span", { class: "fact-label" }, label), h("span", { class: "fact-value" }, value));
+  return panel(
+    `Commit · ${entry.short_id}`,
+    h("div", { class: "commit-header" }, header),
+    fact("Datum", entry.date),
+    fact("Autor", entry.author),
+    entry.mark
+      ? h(
+          "div",
+          { class: "mark" },
+          h("span", { class: `chip sev-${entry.mark.severity}` }, entry.mark.severity),
+          ...entry.mark.issues.map((issue) =>
+            h("div", { class: `sev-${issue.severity} mono` }, `${issue.field}: ${issue.message}`),
+          ),
+        )
+      : null,
+  );
+}
+
+function releaseCard(snapshot: Snapshot): HTMLElement {
+  const plan = snapshot.plan;
   const bases: [Basis, string][] = [
     ["auto", "auto"],
     ["tag", "seit Tag"],
@@ -14,32 +45,86 @@ export function historyView(snapshot: Snapshot): HTMLElement {
     ["recent", "letzte 20"],
     ["next", "weiter"],
   ];
-  const active = snapshot.plan?.basis?.kind ?? null;
-  const basisRow = h(
+  const active = plan?.basis?.kind ?? null;
+  const body = state.releaseOpen
+    ? [
+        h(
+          "div",
+          { class: "row" },
+          ...bases.map(([basis, label]) =>
+            h(
+              "button",
+              {
+                class: `mini${basis === active ? " primary" : ""}`,
+                onclick: () => {
+                  void act({ action: "history_basis", basis });
+                },
+              },
+              label,
+            ),
+          ),
+          h("span", { class: "grow" }),
+          h("button", { onclick: () => void act({ action: "export" }) }, "Notiz exportieren"),
+        ),
+        plan
+          ? h(
+              "div",
+              { class: "release-body" },
+              h("div", { class: "hint" }, plan.headline),
+              h("pre", {}, plan.lines.join("\n")),
+            )
+          : h("div", { class: "empty" }, "kein Plan"),
+      ]
+    : [];
+  const label = plan?.label ? ` · ${plan.label}` : "";
+  return h(
     "div",
-    { class: "row" },
-    ...bases.map(([basis, label]) =>
+    { class: "panel release-card" },
+    h(
+      "div",
+      { class: "card-head" },
+      h("h2", {}, `Release-Plan${label}`),
       h(
         "button",
         {
-          class: basis === active ? "primary" : "",
+          class: "mini",
+          "data-focus": "release:toggle",
+          "aria-expanded": state.releaseOpen ? "true" : "false",
           onclick: () => {
-            void act({ action: "history_basis", basis });
+            state.releaseOpen = !state.releaseOpen;
+            requestRender();
           },
         },
-        label,
+        state.releaseOpen ? "einklappen" : "aufklappen",
       ),
     ),
-    h("button", { onclick: () => void act({ action: "export" }) }, "Notiz exportieren"),
+    ...body,
   );
+}
 
-  const list = h(
-    "div",
-    { class: "list" },
-    ...snapshot.history.entries.map((entry) => {
-      const mark = entry.mark ? entry.mark.severity : "—";
-      const severity = entry.mark ? entry.mark.severity : "info";
-      return h(
+export function historyView(snapshot: Snapshot): HTMLElement {
+  const filtered = filterEntries(snapshot.history.entries, state.historyQuery);
+  const selected =
+    snapshot.history.entries.find((entry) => entry.id === snapshot.history.selected) ?? null;
+
+  const search = h("input", {
+    type: "search",
+    class: "history-search",
+    "data-focus": "history-search",
+    placeholder: "Commits durchsuchen …",
+    value: state.historyQuery,
+    oninput: (event: Event) => {
+      state.historyQuery = (event.target as HTMLInputElement).value;
+      requestRender();
+    },
+  });
+
+  const list = h("div", { class: "list history-list" });
+  for (const entry of filtered) {
+    const mark = entry.mark ? entry.mark.severity : "—";
+    const severity = entry.mark ? entry.mark.severity : "info";
+    list.append(
+      h(
         "button",
         {
           class: `list-row${snapshot.history.selected === entry.id ? " selected" : ""}`,
@@ -50,25 +135,23 @@ export function historyView(snapshot: Snapshot): HTMLElement {
         h("span", { class: `badge sev-${severity}` }, mark),
         h("span", { class: "grow" }, entryLabel(entry)),
         h("span", { class: "muted" }, entry.date),
-      );
-    }),
-  );
-  if (snapshot.history.entries.length === 0) {
-    list.append(h("div", { class: "empty" }, "keine Commits"));
+      ),
+    );
   }
-
-  const plan = snapshot.plan
-    ? panel(
-        `Release-Plan${snapshot.plan.label ? ` · ${snapshot.plan.label}` : ""}`,
-        h("div", { class: "hint" }, snapshot.plan.headline),
-        h("pre", {}, snapshot.plan.lines.join("\n")),
-      )
-    : panel("Release-Plan", h("div", { class: "empty" }, "kein Plan"));
+  if (filtered.length === 0) {
+    list.append(
+      h(
+        "div",
+        { class: "empty" },
+        snapshot.history.entries.length === 0 ? "keine Commits" : "keine Commits im Filter",
+      ),
+    );
+  }
 
   return h(
     "div",
-    {},
-    h("div", { class: "panel" }, basisRow),
-    h("div", { class: "split" }, panel(`History (${snapshot.history.total})`, list), plan),
+    { class: "split history-split" },
+    panel(`History (${filtered.length} von ${snapshot.history.total})`, search, list),
+    h("div", { class: "history-side" }, entryDetail(selected), releaseCard(snapshot)),
   );
 }

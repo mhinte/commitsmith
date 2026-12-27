@@ -1,10 +1,10 @@
 // Shell cache for the commitsmith PWA. API calls always go to the network;
 // navigations and assets are network-first with a cached fallback so the shell
 // still starts when the server is briefly away.
-const CACHE = "commitsmith-shell-v1";
+const CACHE = "commitsmith-shell-v2";
 // Only these paths are cached: the shell itself and the hashed assets. A SPA
 // route like /history/x would otherwise pile up identical copies of index.html.
-const SHELL = new Set(["/", "/index.html", "/manifest.webmanifest", "/icon.svg"]);
+const SHELL = new Set(["/", "/index.html", "/manifest.webmanifest", "/icon.svg", "/boot.js"]);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

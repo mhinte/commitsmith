@@ -4,9 +4,21 @@
 
 import { ApiError, api, messageOf, type Action, type RepoEntryDto, type Snapshot } from "../api";
 import type { PickerState } from "../features/browser/pickerState";
+import type { FileScope } from "../features/files/fileList";
 import { loadRaw, saveRaw, type StoredKey } from "./persist";
+import {
+  applyTheme,
+  applyThemeColor,
+  readThemeMode,
+  resolveTheme,
+  systemPrefersDark,
+  writeThemeMode,
+  type Theme,
+  type ThemeMode,
+} from "./theme";
 
 export type View = "commit" | "branches" | "history";
+export type MenuId = "theme" | "overflow";
 
 const LAST_REPO_KEY: StoredKey = "commitsmith.repo";
 
@@ -20,7 +32,25 @@ export interface State {
   picker: PickerState | null;
   /** Monotonic across dialog opens, so a reopened dialog ignores old answers. */
   pickerSeq: number;
+  themeMode: ThemeMode;
+  theme: Theme;
+  menu: MenuId | null;
+  /** Focus target for after the next render (menu closed, dialog dismissed). */
+  pendingFocus: string | null;
+  commitDetails: boolean;
+  fileFilter: string;
+  fileScope: FileScope;
+  selectedBranch: string | null;
+  historyQuery: string;
+  releaseOpen: boolean;
+  /** The server answered 401: the optional token is needed before anything works. */
+  needsToken: boolean;
+  tokenDialog: boolean;
+  /** Number of queued requests still running (drives the "lade …" bar). */
+  busy: number;
 }
+
+const initialThemeMode = readThemeMode();
 
 export const state: State = {
   repos: null,
@@ -31,6 +61,19 @@ export const state: State = {
   chosenRepo: null,
   picker: null,
   pickerSeq: 0,
+  themeMode: initialThemeMode,
+  theme: resolveTheme(initialThemeMode, systemPrefersDark()),
+  menu: null,
+  pendingFocus: null,
+  commitDetails: false,
+  fileFilter: "",
+  fileScope: "all",
+  selectedBranch: null,
+  historyQuery: "",
+  releaseOpen: true,
+  needsToken: false,
+  tokenDialog: false,
+  busy: 0,
 };
 
 let rerender: () => void = () => {};
@@ -52,13 +95,25 @@ function enqueue(task: () => Promise<void>): Promise<void> {
   return chain;
 }
 
+function recordError(error: unknown): void {
+  state.error = messageOf(error);
+  if (error instanceof ApiError && error.status === 401) {
+    state.needsToken = true;
+  }
+}
+
 export function act(action: Action): Promise<void> {
   return enqueue(async () => {
+    state.busy += 1;
+    requestRender();
     try {
       state.snapshot = await api.action(action);
       state.error = null;
+      state.needsToken = false;
     } catch (error) {
-      state.error = messageOf(error);
+      recordError(error);
+    } finally {
+      state.busy -= 1;
     }
     requestRender();
   });
@@ -70,8 +125,13 @@ async function openRepoNow(path: string): Promise<void> {
     saveRaw(LAST_REPO_KEY, path);
     state.chosenRepo = path;
     state.error = null;
+    state.needsToken = false;
   } catch (error) {
-    state.error = messageOf(error);
+    recordError(error);
+    // The previous session stays open; the selector points back at it.
+    if (state.snapshot) {
+      state.chosenRepo = state.snapshot.repo?.path ?? null;
+    }
   }
   requestRender();
 }
@@ -93,17 +153,19 @@ async function bootNow(): Promise<void> {
     const repos = await api.repos();
     state.repos = repos.repos;
     state.reposMessage = repos.message;
+    state.needsToken = false;
   } catch (error) {
-    state.error = messageOf(error);
+    recordError(error);
   }
   try {
     state.snapshot = await api.snapshot();
     state.chosenRepo = state.snapshot.repo?.path ?? null;
+    state.needsToken = false;
   } catch (error) {
     state.snapshot = null;
     // "no repository open" is the normal start; anything else is worth a banner.
     if (!(error instanceof ApiError && error.status === 409)) {
-      state.error = messageOf(error);
+      recordError(error);
     }
   }
   const last = loadRaw(LAST_REPO_KEY);
@@ -116,5 +178,62 @@ async function bootNow(): Promise<void> {
     return;
   }
   state.chosenRepo = state.chosenRepo ?? listedLast?.path ?? valid[0]?.path ?? null;
+  requestRender();
+}
+
+// --- UI state: theme, menus, dialogs ---------------------------------------
+
+export function setTheme(mode: ThemeMode): void {
+  state.themeMode = mode;
+  writeThemeMode(mode);
+  state.theme = applyTheme(mode);
+  applyThemeColor(state.theme);
+  state.menu = null;
+  state.pendingFocus = "menu:theme:trigger";
+  requestRender();
+}
+
+/** The OS switched light/dark while the mode is `system`. */
+export function applySystemTheme(): void {
+  if (state.themeMode !== "system") {
+    return;
+  }
+  state.theme = applyTheme(state.themeMode);
+  applyThemeColor(state.theme);
+  requestRender();
+}
+
+export function toggleMenu(id: MenuId): void {
+  if (state.menu === id) {
+    state.menu = null;
+    state.pendingFocus = `menu:${id}:trigger`;
+  } else {
+    state.menu = id;
+    // The renderer moves the keyboard onto the first item of the opened menu.
+    state.pendingFocus = null;
+  }
+  requestRender();
+}
+
+export function closeMenu(): void {
+  if (!state.menu) {
+    return;
+  }
+  const id = state.menu;
+  state.menu = null;
+  state.pendingFocus = `menu:${id}:trigger`;
+  requestRender();
+}
+
+export function openTokenDialog(): void {
+  state.menu = null;
+  state.pendingFocus = null;
+  state.tokenDialog = true;
+  requestRender();
+}
+
+export function closeTokenDialog(): void {
+  state.tokenDialog = false;
+  state.pendingFocus = "menu:overflow:trigger";
   requestRender();
 }

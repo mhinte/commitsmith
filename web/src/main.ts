@@ -1,24 +1,37 @@
-// Start: styles, theme, renderer wiring, the Escape key for the dialog, the
+// Start: styles, theme, renderer wiring, the Escape chain for dialog/menu, the
 // service worker and the first boot. Everything else lives in modules.
 
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/layout.css";
 import "./styles/components.css";
+import "./styles/views/commit.css";
+import "./styles/views/branches.css";
+import "./styles/views/history.css";
 import "./styles/views/picker.css";
 
 import { render } from "./app";
 import { closePicker, pickerOpen } from "./features/browser/picker";
-import { boot, setRerender } from "./state/store";
-import { applyTheme } from "./state/theme";
+import { applySystemTheme, boot, closeMenu, closeTokenDialog, setRerender, state } from "./state/store";
+import { applyTheme, applyThemeColor, watchSystemTheme } from "./state/theme";
 
 setRerender(render);
-applyTheme();
+applyThemeColor(applyTheme());
+watchSystemTheme(applySystemTheme);
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && pickerOpen()) {
+  if (event.key !== "Escape") {
+    return;
+  }
+  if (pickerOpen()) {
     event.preventDefault();
     closePicker();
+  } else if (state.tokenDialog) {
+    event.preventDefault();
+    closeTokenDialog();
+  } else if (state.menu) {
+    event.preventDefault();
+    closeMenu();
   }
 });
 

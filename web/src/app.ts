@@ -1,11 +1,12 @@
 // The one place that draws: rebuilds #app from the state, restores focus and
-// caret, and mounts the repository dialog as an overlay on top of an inert page.
+// caret, mounts menus and dialogs, and keeps the page inert while a dialog is open.
 
 import { clear, focusedKey, h, caretOf, restoreFocus } from "./dom";
-import { pickerView } from "./features/browser/picker";
-import { state } from "./state/store";
 import { panel } from "./components/panel";
-import { header, nav } from "./views/AppShell";
+import { pickerView } from "./features/browser/picker";
+import { tokenDialogView } from "./features/token/tokenDialog";
+import { state } from "./state/store";
+import { sidebar, topbar } from "./views/AppShell";
 import { branchesView } from "./views/BranchesView";
 import { commitView } from "./views/CommitView";
 import { historyView } from "./views/HistoryView";
@@ -22,13 +23,16 @@ export function render(): void {
   const active = document.activeElement;
   const focusKey = focusedKey(active);
   const selection = caretOf(active);
+  const dialogOpen = state.picker !== null || state.tokenDialog;
   clear(app);
-  // While the dialog is open the page behind it is inert: no Tab stops, no clicks.
-  const page = h("div", { class: "page" }, header(), nav());
+
+  const page = h("div", { class: "page" });
+  page.append(topbar());
+
+  const main = h("main", { class: "main" });
   if (state.error) {
-    page.append(h("div", { class: "banner error" }, state.error));
+    main.append(h("div", { class: "banner error", role: "alert" }, state.error));
   }
-  const main = h("main");
   if (!state.snapshot) {
     const message =
       state.repos !== null && state.repos.length === 0
@@ -58,14 +62,16 @@ export function render(): void {
       main.append(historyView(snapshot));
     }
   }
-  page.append(main);
-  if (state.picker) {
+  page.append(h("div", { class: "shell" }, sidebar(), main));
+
+  if (dialogOpen) {
     page.setAttribute("inert", "");
   }
   app.append(page);
-  if (focusKey) {
+  if (focusKey && !dialogOpen) {
     restoreFocus(app, focusKey, selection);
   }
+
   if (state.picker) {
     app.append(pickerView());
     // The dialog takes the keyboard: its path field unless focus already sits
@@ -74,6 +80,23 @@ export function render(): void {
     const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
     if (field && !inside) {
       field.focus({ preventScroll: true });
+    }
+  } else if (state.tokenDialog) {
+    app.append(tokenDialogView());
+    const field = app.querySelector<HTMLElement>('[data-focus="token"]');
+    if (field) {
+      field.focus({ preventScroll: true });
+    }
+  } else if (state.pendingFocus) {
+    const target = app.querySelector<HTMLElement>(`[data-focus="${state.pendingFocus}"]`);
+    state.pendingFocus = null;
+    target?.focus({ preventScroll: true });
+  } else if (state.menu) {
+    // A freshly opened menu takes the keyboard on its first enabled item.
+    const items = [...app.querySelectorAll<HTMLElement>('.menu.open [role="menuitem"]:not(:disabled)')];
+    const inside = items.some((item) => item.contains(document.activeElement));
+    if (!inside) {
+      items[0]?.focus({ preventScroll: true });
     }
   }
 }

@@ -5,6 +5,7 @@ import {
   isThemeMode,
   readThemeMode,
   resolveTheme,
+  themeColor,
   writeThemeMode,
   type ThemeRoot,
 } from "./theme";
@@ -56,6 +57,13 @@ describe("stored theme mode", () => {
     const storage = fakeStorage();
     writeThemeMode("light", storage);
     expect(storage.data["commitsmith.theme"]).toBe("light");
+  });
+});
+
+describe("theme colour", () => {
+  it("names the browser chrome colour per resolved theme", () => {
+    expect(themeColor("dark")).toBe("#11131a");
+    expect(themeColor("light")).toBe("#f4f5f9");
   });
 });
 

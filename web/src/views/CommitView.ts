@@ -1,15 +1,15 @@
-// The commit form: message fields, checks, reuse and preview. (The file list
-// and the diff still live in BranchesView; slice 16 moves them below the bar.)
+// The commit view: the commit bar on top, the working-copy file list and the
+// diff of the selected file below it.
 
 import { h } from "../dom";
-import type { Snapshot } from "../api";
-import { textField, fieldRow } from "../components/field";
-import { issueList } from "../components/issues";
+import type { FileDto, Snapshot } from "../api";
+import { fieldRow, textField } from "../components/field";
 import { panel } from "../components/panel";
+import { fileStatusLetter, filterFiles, splitPath, type FileScope } from "../features/files/fileList";
 import { previewText } from "../format";
-import { act } from "../state/store";
+import { act, requestRender, state } from "../state/store";
 
-export function commitView(snapshot: Snapshot): HTMLElement {
+function commitBar(snapshot: Snapshot): HTMLElement {
   const form = snapshot.form;
   const config = snapshot.config;
 
@@ -17,7 +17,9 @@ export function commitView(snapshot: Snapshot): HTMLElement {
     "select",
     {
       id: "field-type",
+      class: "type-select",
       "data-focus": "type",
+      title: "Typ",
       onchange: (event: Event) => {
         void act({ action: "pick_type", kind: (event.target as HTMLSelectElement).value });
       },
@@ -29,16 +31,37 @@ export function commitView(snapshot: Snapshot): HTMLElement {
   const scopes = h("datalist", { id: "scopes" }, ...config.scopes.map((scope) => h("option", { value: scope })));
   const scopeInput = textField("scope", form.scope);
   scopeInput.setAttribute("list", "scopes");
+  scopeInput.classList.add("scope-input");
+  scopeInput.setAttribute("placeholder", "scope");
+  const scopeHint = config.scopes.length > 0 ? "Vorschläge aus der Konfiguration" : "optional";
 
-  const formPanel = panel(
-    "Nachricht",
-    fieldRow("type", typeSelect, config.types.find((type) => type.name === form.kind)?.description ?? ""),
-    fieldRow("scope", scopeInput, config.scopes.length > 0 ? "Vorschläge aus der Konfiguration" : "optional"),
-    scopes,
-    fieldRow("subject", textField("subject", form.subject), `max ${config.max_subject}, empfohlen ${config.recommended_subject}`),
-    fieldRow("body", textField("body", form.body, true)),
-    fieldRow("breaking", textField("breaking", form.breaking, true), "optional"),
-    fieldRow("footer", textField("footer", form.footer), `z. B. ${config.reference} ABC-12`),
+  const subject = textField("subject", form.subject);
+  subject.classList.add("subject-input");
+  subject.setAttribute("placeholder", "subject");
+
+  const severity = snapshot.issues.some((issue) => issue.severity === "error")
+    ? "err"
+    : snapshot.issues.some((issue) => issue.severity === "warning")
+      ? "warn"
+      : "";
+  const counter = h(
+    "span",
+    { class: `counter${form.subject.length > config.max_subject ? " over" : ""}` },
+    `${form.subject.length}/${config.max_subject}`,
+  );
+
+  const detailsToggle = h(
+    "button",
+    {
+      class: "details-toggle",
+      "data-focus": "commit:details",
+      "aria-expanded": state.commitDetails ? "true" : "false",
+      onclick: () => {
+        state.commitDetails = !state.commitDetails;
+        requestRender();
+      },
+    },
+    `${state.commitDetails ? "▾" : "▸"} Body · Breaking · Footer · Vorlage · Vorschau`,
   );
 
   const reuseSelect = h(
@@ -60,23 +83,215 @@ export function commitView(snapshot: Snapshot): HTMLElement {
     ),
   );
 
-  const actionsPanel = panel(
-    "Prüfen und abschließen",
-    issueList(snapshot.issues),
-    snapshot.fixed.length > 0
-      ? h("div", { class: "hint" }, `Repariert: ${snapshot.fixed.join(", ")}`)
-      : null,
-    h(
-      "div",
-      { class: "row" },
-      h("button", { onclick: () => void act({ action: "repair" }) }, "Reparieren"),
-      h("button", { onclick: () => void act({ action: "write" }) }, "Nur schreiben"),
-      h("button", { class: "primary", onclick: () => void act({ action: "commit" }) }, "Commit"),
+  const details = state.commitDetails
+    ? h(
+        "div",
+        { class: "commit-details" },
+        fieldRow("body", textField("body", form.body, true)),
+        fieldRow("breaking", textField("breaking", form.breaking, true), "optional"),
+        fieldRow("footer", textField("footer", form.footer), `z. B. ${config.reference} ABC-12`),
+        h("div", { class: "row" }, reuseSelect),
+        scopes,
+        h("h2", { class: "subhead" }, "Vorschau"),
+        h("pre", {}, previewText(form)),
+      )
+    : null;
+
+  const actions = h(
+    "div",
+    { class: "commit-actions" },
+    h("span", { class: `lint-dot ${severity}`, title: "Hinweise zur Nachricht" }),
+    ...snapshot.issues.map((issue) =>
+      h("span", { class: `chip sev-${issue.severity}`, title: issue.message }, `${issue.field}: ${issue.message}`),
     ),
-    h("div", { class: "row" }, reuseSelect),
-    h("h2", { class: "subhead" }, "Vorschau"),
-    h("pre", {}, previewText(form)),
+    snapshot.issues.length === 0
+      ? h("span", { class: "chip ok" }, "keine Befunde")
+      : null,
+    snapshot.fixed.length > 0
+      ? h("span", { class: "chip ok" }, `Repariert: ${snapshot.fixed.join(", ")}`)
+      : null,
+    h("span", { class: "grow" }),
+    snapshot.issues.length > 0
+      ? h("button", { onclick: () => void act({ action: "repair" }) }, "Reparieren")
+      : null,
+    h("button", { onclick: () => void act({ action: "write" }) }, "Nur schreiben"),
+    h("button", { class: "primary", onclick: () => void act({ action: "commit" }) }, "Commit"),
   );
 
-  return h("div", { class: "split" }, formPanel, actionsPanel);
+  return h(
+    "section",
+    { class: "commit-bar", "aria-label": "Commit-Leiste" },
+    h("div", { class: "commit-row" }, typeSelect, scopeInput, subject, counter),
+    h("div", { class: "row" }, detailsToggle),
+    details,
+    actions,
+    h("div", { class: "commit-hints" }, h("span", { class: "hint" }, `scope: ${scopeHint}`)),
+  );
+}
+
+function fileRow(file: FileDto, selected: boolean): HTMLElement {
+  const paths = file.origin ? [file.origin, file.path] : [file.path];
+  const [dir, name] = splitPath(file.path);
+  const letter = fileStatusLetter(file);
+  const badgeClass =
+    file.staged === "staged" ? "badge staged" : file.staged === "partial" ? "badge partial" : "badge";
+  return h(
+    "div",
+    { class: "file-row" },
+    h("span", { class: badgeClass, title: `Status ${letter} · ${file.staged}` }, letter),
+    h(
+      "button",
+      {
+        class: `list-row file-row-main${selected ? " selected" : ""}`,
+        title: `Diff laden: ${file.path}`,
+        onclick: () => {
+          void act({ action: "diff", path: file.path, staged: file.index !== null });
+        },
+      },
+      file.origin ? h("span", { class: "file-dir" }, `${file.origin} → `) : null,
+      dir ? h("span", { class: "file-dir" }, dir) : null,
+      h("span", { class: "file-name" }, name),
+    ),
+    file.staged === "partial" ? h("span", { class: "badge partial" }, "teilweise") : null,
+    file.staged !== "staged"
+      ? h(
+          "button",
+          {
+            class: "mini",
+            title: "Datei stagen",
+            onclick: () => {
+              void act({ action: "stage", paths });
+            },
+          },
+          "Stage",
+        )
+      : null,
+    file.staged !== "unstaged"
+      ? h(
+          "button",
+          {
+            class: "mini",
+            title: "Datei unstagen",
+            onclick: () => {
+              void act({ action: "unstage", paths });
+            },
+          },
+          "Unstage",
+        )
+      : null,
+  );
+}
+
+function filesPanel(snapshot: Snapshot): HTMLElement {
+  const counts = { all: snapshot.files.length };
+  const filtered = filterFiles(snapshot.files, state.fileScope, state.fileFilter);
+  const allPaths = snapshot.files.flatMap((file) => (file.origin ? [file.origin, file.path] : [file.path]));
+
+  const filterInput = h("input", {
+    type: "search",
+    class: "file-filter",
+    "data-focus": "file-filter",
+    placeholder: "Datei suchen …",
+    value: state.fileFilter,
+    oninput: (event: Event) => {
+      state.fileFilter = (event.target as HTMLInputElement).value;
+      requestRender();
+    },
+  });
+
+  const scopes: [FileScope, string][] = [
+    ["all", `Alle ${counts.all}`],
+    ["staged", "Gestaged"],
+    ["open", "Offen"],
+  ];
+  const scopeRow = h(
+    "div",
+    { class: "scope-toggle", role: "group", "aria-label": "Dateifilter" },
+    ...scopes.map(([scope, label]) =>
+      h(
+        "button",
+        {
+          class: `mini${state.fileScope === scope ? " primary" : ""}`,
+          "data-focus": `file-scope:${scope}`,
+          "aria-pressed": state.fileScope === scope ? "true" : "false",
+          onclick: () => {
+            state.fileScope = scope;
+            requestRender();
+          },
+        },
+        label,
+      ),
+    ),
+  );
+
+  const bulkRow = h(
+    "div",
+    { class: "row file-bulk" },
+    h(
+      "button",
+      {
+        class: "mini",
+        disabled: snapshot.files.length === 0,
+        onclick: () => void act({ action: "stage", paths: allPaths }),
+      },
+      "Alles stagen",
+    ),
+    h(
+      "button",
+      {
+        class: "mini",
+        disabled: snapshot.files.length === 0,
+        onclick: () => void act({ action: "unstage", paths: allPaths }),
+      },
+      "Alles entstagen",
+    ),
+  );
+
+  const list = h("div", { class: "list file-list" });
+  for (const file of filtered) {
+    list.append(fileRow(file, snapshot.diff?.path === file.path));
+  }
+  if (filtered.length === 0) {
+    list.append(
+      h(
+        "div",
+        { class: "empty" },
+        snapshot.files.length === 0 ? "keine Änderungen" : "keine Dateien im Filter",
+      ),
+    );
+  }
+
+  return panel(
+    `Dateien (${filtered.length})`,
+    filterInput,
+    scopeRow,
+    bulkRow,
+    list,
+  );
+}
+
+function diffPanel(snapshot: Snapshot): HTMLElement {
+  const title = snapshot.diff
+    ? `Diff · ${snapshot.diff.path} (${snapshot.diff.staged ? "index" : "worktree"})`
+    : "Diff";
+  return h(
+    "div",
+    { class: "panel diff-panel" },
+    h("h2", {}, title),
+    state.busy > 0 ? h("div", { class: "loading-bar" }, "lade …") : null,
+    snapshot.diff
+      ? snapshot.diff.text.trim()
+        ? h("pre", { class: "diff-text" }, snapshot.diff.text)
+        : h("div", { class: "empty" }, "kein Unterschied (z. B. neue, noch ungetrackte Datei)")
+      : h("div", { class: "empty" }, "Datei anklicken, um den Diff zu laden"),
+  );
+}
+
+export function commitView(snapshot: Snapshot): HTMLElement {
+  return h(
+    "div",
+    { class: "commit-view" },
+    commitBar(snapshot),
+    h("div", { class: "split work" }, filesPanel(snapshot), diffPanel(snapshot)),
+  );
 }

@@ -1,0 +1,55 @@
+/* History view: search + list on the left, commit facts + release card right. */
+
+.history-search {
+  margin-bottom: var(--space-2);
+}
+
+.history-list {
+  max-height: 62vh;
+  overflow-y: auto;
+}
+
+.history-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.commit-header {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  margin-bottom: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: var(--space-2);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.card-head h2 {
+  margin: 0;
+}
+
+.release-body {
+  margin-top: var(--space-2);
+}
+
+.release-body pre {
+  max-height: 320px;
+  padding: var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin-top: var(--space-2);
+}

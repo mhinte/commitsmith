@@ -3,6 +3,7 @@
 // uses the normal open path. The state lives in the store (`state.picker`).
 
 import { api, messageOf } from "../../api";
+import { modal } from "../../components/modal";
 import { h } from "../../dom";
 import { openRepo, requestRender, state } from "../../state/store";
 import { beginBrowse, openedPicker, settleBrowse } from "./pickerState";
@@ -149,25 +150,11 @@ export function pickerView(): HTMLElement {
       "Öffnen",
     ),
   );
-  const backdrop = h(
-    "div",
-    {
-      class: "modal-backdrop",
-      onclick: (event: MouseEvent) => {
-        if (event.target === event.currentTarget) {
-          closePicker();
-        }
-      },
-    },
-    h(
-      "div",
-      { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "picker-title" },
-      h(
-        "div",
-        { class: "modal-head" },
-        h("h2", { id: "picker-title" }, "Repository wählen"),
-        h("button", { class: "close", title: "Schließen (Esc)", onclick: closePicker }, "×"),
-      ),
+  return modal({
+    id: "picker",
+    title: "Repository wählen",
+    onClose: closePicker,
+    children: [
       h("div", { class: "row" }, up, pathInput, go),
       roots,
       note,
@@ -178,7 +165,6 @@ export function pickerView(): HTMLElement {
         "Nur Ordner innerhalb der Suchwurzeln erscheinen; versteckte Ordner (mit Punkt) per Pfad anspringen.",
       ),
       footer,
-    ),
-  );
-  return backdrop;
+    ],
+  });
 }
