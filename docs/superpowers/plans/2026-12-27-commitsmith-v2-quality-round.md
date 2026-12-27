@@ -48,7 +48,7 @@ v0.3.1.
 - [x] **Task 5 — Doku & Gate.** Analyse- und Plandatei; `cargo fmt --all
   --check`, `cargo clippy --workspace --all-targets -D warnings`,
   `cargo test --quiet` (510), `npm run build`.
-- [ ] **Task 6 — Review, Merge, Release.** Read-only Review-Subagent, Befunde
+- [x] **Task 6 — Review, Merge, Release.** Read-only Review-Subagent, Befunde
   abarbeiten, PR mergen, `chore(release): 0.3.1`, Tag `v0.3.1`, Release-Assets
   prüfen (beide Binaries, `web/`, SHA256).
 
