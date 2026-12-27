@@ -70,7 +70,7 @@ JSON-Vertrag bleiben unverändert.
   `style.css`; `npm run build`.
 - [x] **Task 5 — Container & Doku.** `Dockerfile`, `.dockerignore`, README
   „Betrieb“ (LAN/Token/Host/Caddy/Container), Moduldoku `lib.rs`/`routes.rs`.
-- [ ] **Task 6 — Gate, PR, Review, Fixes.** fmt/clippy/`cargo test --quiet`/
+- [x] **Task 6 — Gate, PR, Review, Fixes.** fmt/clippy/`cargo test --quiet`/
   `npm run build`; read-only Review; Befunde abarbeiten; Merge/Release nur nach
   Marc.
 
