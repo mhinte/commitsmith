@@ -7,7 +7,7 @@ mit einem PR umgesetzt (`docs/superpowers/plans/2026-12-27-commitsmith-v2-qualit
 
 ## Kennzahlen (vorher → nachher)
 
-- Tests: **497 → 506** (core 240 → 247, tui 212, server 45 → 47).
+- Tests: **497 → 510** (core 240 → 251, tui 212, server 45 → 47).
 - Größte Dateien: `app/mod.rs` 1.575 → **1.403** (+ `app/new_branch.rs` 186),
   `session.rs` 1.325 → **607** (+ `session_tests.rs` 719),
   `api.rs` 650 → 754, neu `application/composer.rs` 390.
@@ -103,7 +103,7 @@ mit einem PR umgesetzt (`docs/superpowers/plans/2026-12-27-commitsmith-v2-qualit
 3. TUI: New-Branch-Popup (Typen, Namensfehler, Tasten) in `app/new_branch.rs`.
 4. Sieben tote öffentliche Einträge entfernt; ungenutzte Importe bereinigt.
 5. Gate: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -D
-   warnings`, `cargo test --quiet` (506), `npm run build` grün.
+   warnings`, `cargo test --quiet` (510), `npm run build` grün.
 
 ## Empfehlung für danach
 

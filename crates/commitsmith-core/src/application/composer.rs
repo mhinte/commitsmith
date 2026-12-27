@@ -45,7 +45,6 @@ impl Composer {
         };
         composer.seed_type();
         composer.seed_footer();
-        composer.revalidate();
         composer
     }
 
@@ -116,6 +115,18 @@ impl Composer {
         true
     }
 
+    /// The type field's left/right keys: the next kind of the profile. A
+    /// manual change like a picker pick; unknown kinds are never produced.
+    pub fn cycle_type(&mut self, forward: bool) -> bool {
+        let types = self.config.type_names();
+        if !self.form.cycle_type(&types, forward) {
+            return false;
+        }
+        self.fixes.clear();
+        self.revalidate();
+        true
+    }
+
     /// A picked (or typed) scope.
     pub fn pick_scope(&mut self, scope: String) {
         self.form.set(Field::Scope, scope);
@@ -136,9 +147,11 @@ impl Composer {
         self.revalidate();
     }
 
-    /// Runs the repair over the rendered message and loads the result back. A
-    /// message that does not parse stays as the user wrote it.
+    /// Runs the repair over the rendered message and loads the result back,
+    /// replacing the report of the previous repair. A message that does not
+    /// parse stays as the user wrote it (and the report stays empty).
     pub fn repair(&mut self) {
+        self.fixes.clear();
         let rendered = self.form.commit.render();
         let repaired = repair::repair(&rendered);
         if repaired.fixes.is_empty() {
@@ -154,7 +167,6 @@ impl Composer {
     /// The finishing path: repair first, then refuse while an error is left
     /// (handing the first one back), otherwise the rendered message.
     pub fn finish(&mut self) -> Result<String, Issue> {
-        self.fixes.clear();
         self.repair();
         self.revalidate();
         if let Some(issue) = self
@@ -165,6 +177,12 @@ impl Composer {
             return Err(issue.clone());
         }
         Ok(self.form.commit.render())
+    }
+
+    /// Notes a branch without reseeding: after a commit the draft stays as it
+    /// was written, and the next refresh reseeds through [`Self::set_branch`].
+    pub fn note_branch(&mut self, branch: &str) {
+        self.branch = branch.to_string();
     }
 
     /// HEAD moved: reseed the type while it is untouched and the footer while
@@ -372,6 +390,101 @@ mod tests {
                 .iter()
                 .any(|issue| issue.severity == crate::domain::validate::Severity::Error)
         );
+    }
+
+    #[test]
+    fn set_branch_revalidates_even_when_the_footer_is_typed() {
+        let mut composer = Composer::new(conventional(), "main");
+        composer
+            .form_mut()
+            .set(Field::Subject, "add a thing".to_string());
+        composer.edited(Field::Subject);
+        composer
+            .form_mut()
+            .set(Field::Footer, "Refs TICKET-9".to_string());
+        composer.edited(Field::Footer);
+        assert!(
+            composer
+                .issues()
+                .iter()
+                .all(|issue| issue.severity != crate::domain::validate::Severity::Error)
+        );
+        // A raw edit the next validation would catch; changing the branch must
+        // re-check even though the typed footer keeps its text.
+        composer.form_mut().commit.subject.clear();
+        composer.set_branch("fix/TICKET-2/y");
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-9");
+        assert!(
+            composer
+                .issues()
+                .iter()
+                .any(|issue| issue.field == "subject"
+                    && issue.severity == crate::domain::validate::Severity::Error)
+        );
+    }
+
+    #[test]
+    fn set_field_with_an_empty_footer_brings_the_suggestion_back() {
+        let mut composer = Composer::new(conventional(), "feat/TICKET-4/x");
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-4");
+        composer.set_field(Field::Footer, "Refs TICKET-9".to_string());
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-9");
+        composer.set_field(Field::Footer, String::new());
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-4");
+        composer.set_field(Field::Footer, "   ".to_string());
+        assert_eq!(
+            composer.form().commit.footer,
+            "Refs TICKET-4",
+            "whitespace alone counts as empty, as in the TUI's edited()"
+        );
+    }
+
+    #[test]
+    fn pick_type_and_cycle_type_clear_the_repair_report() {
+        let mut composer = Composer::new(conventional(), "main");
+        composer
+            .form_mut()
+            .set(Field::Subject, "add a thing.".to_string());
+        composer.edited(Field::Subject);
+        composer.finish().expect("repaired");
+        assert!(!composer.fixes().is_empty());
+        assert!(composer.pick_type("fix"));
+        assert!(composer.fixes().is_empty());
+        assert_eq!(composer.form().commit.kind, "fix");
+
+        composer
+            .form_mut()
+            .set(Field::Subject, "add a thing.".to_string());
+        composer.edited(Field::Subject);
+        composer.finish().expect("repaired");
+        assert!(!composer.fixes().is_empty());
+        assert!(composer.cycle_type(true));
+        assert!(composer.fixes().is_empty());
+        assert_eq!(
+            composer.form().commit.kind,
+            "docs",
+            "the next kind of the profile after fix"
+        );
+    }
+
+    #[test]
+    fn note_branch_keeps_the_draft_until_the_next_set_branch() {
+        let mut composer = Composer::new(conventional(), "main");
+        composer
+            .form_mut()
+            .set(Field::Subject, "add a thing".to_string());
+        composer.edited(Field::Subject);
+        composer.note_branch("fix/TICKET-8/x");
+        assert_eq!(composer.branch(), "fix/TICKET-8/x");
+        assert_eq!(
+            composer.form().commit.kind,
+            "feat",
+            "a commit must not reseed the draft"
+        );
+        assert_eq!(composer.form().commit.footer, "");
+        composer.set_branch("fix/TICKET-8/x");
+        assert_eq!(composer.form().commit.kind, "fix");
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-8");
     }
 
     #[test]

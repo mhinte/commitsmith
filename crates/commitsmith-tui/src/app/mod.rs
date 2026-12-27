@@ -568,9 +568,15 @@ impl App {
     /// again as far as the user has not touched them.
     pub fn set_branch(&mut self, branch: String) {
         if let Some(repo) = self.repo.as_mut() {
-            repo.branch = branch.clone();
+            repo.branch = branch;
         }
-        self.composer.set_branch(&branch);
+        // Seeding reads the repo's branch; a repo-less App has no branch to seed from.
+        let seen = self
+            .repo
+            .as_ref()
+            .map(|repo| repo.branch.clone())
+            .unwrap_or_default();
+        self.composer.set_branch(&seen);
     }
 
     /// Rows of the branch list: head marker, name, and how far a local branch
@@ -1173,10 +1179,7 @@ impl App {
     /// Left and right: the cursor in text, the next type in the type field.
     fn left_right(&mut self, field: Field, delta: isize) {
         if field == Field::Type {
-            let types = self.composer.config().type_names();
-            if self.composer.form_mut().cycle_type(&types, delta > 0) {
-                self.composer.revalidate();
-            }
+            self.composer.cycle_type(delta > 0);
         } else {
             self.composer.form_mut().move_cursor(field, delta);
         }
@@ -1202,10 +1205,7 @@ impl App {
 
     /// The branch the repository is on, or an empty string without one.
     fn branch(&self) -> &str {
-        self.repo
-            .as_ref()
-            .map(|repo| repo.branch.as_str())
-            .unwrap_or_default()
+        self.composer.branch()
     }
 
     /// The stops the focus can reach in the current section; the sidebar is

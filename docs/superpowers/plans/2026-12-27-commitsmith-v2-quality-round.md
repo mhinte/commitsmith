@@ -47,7 +47,7 @@ v0.3.1.
   `session.rs` und README nachgezogen.
 - [x] **Task 5 — Doku & Gate.** Analyse- und Plandatei; `cargo fmt --all
   --check`, `cargo clippy --workspace --all-targets -D warnings`,
-  `cargo test --quiet` (506), `npm run build`.
+  `cargo test --quiet` (510), `npm run build`.
 - [ ] **Task 6 — Review, Merge, Release.** Read-only Review-Subagent, Befunde
   abarbeiten, PR mergen, `chore(release): 0.3.1`, Tag `v0.3.1`, Release-Assets
   prüfen (beide Binaries, `web/`, SHA256).
@@ -55,6 +55,30 @@ v0.3.1.
 ## Ergebnis (Verhalten)
 
 Das Verhalten ist gepinnt durch die unveränderten Tests: TUI 168 + 25 + 1 + 18,
-Server 35 + 1 + 3 + 8, Kern 244 + 3. Einzige bewusste Verfeinerung: nach einem
+Server 35 + 1 + 3 + 8, Kern 248 + 3. Einzige bewusste Verfeinerung: nach einem
 Branchwechsel werden die Befunde immer neu geprüft (vorher in der TUI nur, wenn
 auch der Footer neu befüllt wurde); der Server tat das bereits.
+
+## Review-Fixes (Reviewer-Verdict: approve with minor changes, 0 kritische Befunde)
+
+- **Toter Accessor / doppelte Branch-Quelle:** `Session` hält kein eigenes
+  `branch`-Feld mehr; `Session::branch()` liest `composer.branch()`. Der
+  Commit-Pfad nutzt `Composer::note_branch()` (Branch merken ohne Neu-Seeding,
+  wie bisher), `after_branch_change` setzt `set_branch`. Die TUI liest
+  `App::branch()` aus dem Composer; `repo.branch` bleibt nur Anzeige und wird
+  in `set_branch` synchron gehalten (repo-loses App seedet wie bisher aus „“).
+- **Deklarierte Verfeinerung gepinnt:** Test
+  `set_branch_revalidates_even_when_the_footer_is_typed` (Fehler nach rohem
+  Edit erscheint nach Branchwechsel auch bei getipptem Footer).
+- **Regel ganz im Composer:** `Composer::cycle_type()` für die Pfeiltasten im
+  Typfeld (räumt den Reparaturbericht wie `pick_type`), `Composer::repair()`
+  leert den Bericht selbst; Server-Repair ruft nur noch `repair` + `revalidate`.
+- **Mehr Tests:** leerer Footer über `set_field` (auch nur Leerzeichen),
+  `pick_type`/`cycle_type` räumen `fixes`, `note_branch` seedet nicht,
+  `branch_dtos` 0/0-Fall ohne Track-Zeile; irreführenden Testnamen korrigiert.
+- **Bewusst so gelassen:** `Composer` hält `Config` (Daten; Präzedenz in
+  `overlay.rs`/`history.rs`, ein Settings-Interface wäre YAGNI); `apply` klont
+  den ganzen Composer (einfacher, korrekter Rollback); `seed_footer` validiert
+  am Ende (für `set_branch` nötig, doppelte Aufrufe in `new` entfernt).
+- **Gate nach Fixes:** fmt, clippy `-D warnings`, `cargo test --quiet`
+  (**510** Tests: Kern 248 + 3, TUI 212, Server 35 + 1 + 3 + 8), `npm run build`.

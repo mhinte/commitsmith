@@ -73,7 +73,6 @@ impl Failure {
 pub struct Session {
     root: PathBuf,
     name: String,
-    branch: String,
     composer: Composer,
     revision: u64,
     message: Option<String>,
@@ -112,7 +111,6 @@ impl Session {
         let mut session = Self {
             root,
             name,
-            branch,
             composer,
             revision: 0,
             message: warnings.first().cloned(),
@@ -137,7 +135,7 @@ impl Session {
     }
 
     pub fn branch(&self) -> &str {
-        &self.branch
+        self.composer.branch()
     }
 
     pub fn revision(&self) -> u64 {
@@ -188,7 +186,7 @@ impl Session {
             repo: Some(RepoDto {
                 name: self.name.clone(),
                 path: self.root.display().to_string(),
-                branch: self.branch.clone(),
+                branch: self.branch().to_string(),
             }),
             config: ConfigDto {
                 types: self
@@ -268,7 +266,6 @@ impl Session {
                 Ok(())
             }
             Action::Repair => {
-                self.composer.clear_fixes();
                 self.composer.repair();
                 self.composer.revalidate();
                 Ok(())
@@ -284,7 +281,9 @@ impl Session {
                     Ok(said) => {
                         self.message = Some(said.combined().trim().to_string());
                         if let Some(info) = git::open(&self.root) {
-                            self.branch = info.branch;
+                            // A commit does not reseed the draft; the next
+                            // refresh does it if HEAD really moved.
+                            self.composer.note_branch(&info.branch);
                         }
                         self.reload_history();
                         self.rebuild_plan(self.view.basis, false);
@@ -363,7 +362,7 @@ impl Session {
                 // A remote row (`origin/main`) resolves to its local branch; when
                 // that is HEAD, git would exit 0 with "Already on ..." and the
                 // server would report a change that did not happen.
-                if branch.is_head || target == self.branch {
+                if branch.is_head || target == self.branch() {
                     return Err(Failure::conflict(format!(
                         "`{}` is already checked out",
                         branch.name
@@ -434,10 +433,11 @@ impl Session {
     /// follow, as the TUI's `set_branch` and reload do after a checkout.
     fn after_branch_change(&mut self) {
         if let Some(info) = git::open(&self.root) {
-            self.branch = info.branch;
+            self.composer.note_branch(&info.branch);
         }
+        let branch = self.branch().to_string();
+        self.composer.set_branch(&branch);
         self.composer.clear_fixes();
-        self.composer.set_branch(&self.branch);
         self.reload_history();
         self.rebuild_plan(self.view.basis, false);
         self.refresh_workspace();

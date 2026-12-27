@@ -737,6 +737,12 @@ mod tests {
                     upstream: None,
                 },
                 BranchInfo {
+                    name: "without-sync".into(),
+                    is_head: false,
+                    is_remote: false,
+                    upstream: Some("origin/gone".into()),
+                },
+                BranchInfo {
                     name: "origin/main".into(),
                     is_head: false,
                     is_remote: true,
@@ -749,6 +755,11 @@ mod tests {
         assert_eq!((dtos[0].ahead, dtos[0].behind), (Some(2), Some(1)));
         assert!(dtos[0].head);
         assert_eq!((dtos[1].ahead, dtos[1].behind), (None, None));
-        assert!(dtos[2].remote);
+        assert_eq!(
+            (dtos[2].ahead, dtos[2].behind),
+            (Some(0), Some(0)),
+            "an upstream without a track line counts as in sync"
+        );
+        assert!(dtos[3].remote);
     }
 }
