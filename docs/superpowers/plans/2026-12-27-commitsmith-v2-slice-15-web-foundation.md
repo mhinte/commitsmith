@@ -101,11 +101,12 @@ vitest getestet.
   Speicher-/Root-Injektion ist optional (`storage?`, `prefersDark?`).
 - **Überflüssige Exporte entfernt** (`enqueue`, `openRepoNow`, `LAST_REPO_KEY`);
   `writeThemeMode` wartet auf den Theme-Schalter in Scheibe 16.
-- **Klarstellung zur Verifikation:** Der Zeile-für-Zeile-Vergleich der DOM-Ausgabe
-  mit `b233288` ist beim Review erfolgt; der **automatische Vorher/Nachher-Abzug**
-  von `#app` auf einem festen Smoke-Repo (Design §Scheibe 15) ist noch offen und
-  wird mit dem Browser-Skript beim Merge nachgeholt — in jenem Turn war der
-  Browser gesperrt. `saveRaw` schluckt Quota-Fehler bewusst (Design-Fokus 4).
+- **Vorher/Nachher-Abzug gemacht:** alter Build `b233288` und neuer Build
+  (Kopf dieses Branch) gegen dasselbe Smoke-Repo im Browser aufgerufen;
+  `#app`-`innerHTML` ist für Commit (3154 Zeichen), Branches (1215), History (1331)
+  und den Picker (1101) **identisch** (nur `rev X` normalisiert). Damit ist die
+  „keine sichtbare Änderung“-Behauptung belegt; der Zeile-für-Zeile-Vergleich beim
+  Review kam dazu. `saveRaw` schluckt Quota-Fehler bewusst (Design-Fokus 4).
 - Stand danach: Web **27 Tests** (format 8, pickerState 6, persist 4, theme 6,
   focus 3), Build grün; Rust unverändert 530.
 
