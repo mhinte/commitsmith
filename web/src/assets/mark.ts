@@ -1,7 +1,8 @@
-// The brand mark: a commit graph — the parent node (hollow), a bend up to the
-// child node (filled, like a made commit) and a small diamond spark on top.
-// One geometry for the top bar, the empty-state card and the sidebar; colours
-// come from the theme tokens, so the mark follows light and dark.
+// The brand mark: the smith's half of the name — a commit graph (hollow
+// parent node, bend, filled child node) being forged, a hammer striking the
+// filled node with sparks flying. One geometry for the top bar and the
+// favicon; colours come from the theme tokens, so the mark follows light and
+// dark.
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -26,17 +27,31 @@ export function logoMark(size: number, className = "logo-mark"): HTMLElement {
   const root = svg("svg", { viewBox: "0 0 64 64", width: "100%", height: "100%", focusable: "false" });
   root.append(
     svg("path", {
-      d: "M17 42 H27 a8 8 0 0 0 8 -8 V30 a8 8 0 0 1 8 -8 H47",
+      d: "M14 45 H22 a8 8 0 0 0 8 -8 V33 a8 8 0 0 1 8 -8 H38",
       fill: "none",
       stroke: "var(--accent)",
       "stroke-width": "4.5",
       "stroke-linecap": "round",
       "stroke-linejoin": "round",
     }),
-    svg("circle", { cx: "17", cy: "42", r: "6.5", fill: "none", stroke: "var(--accent)", "stroke-width": "4" }),
-    svg("circle", { cx: "47", cy: "22", r: "7", fill: "var(--accent)" }),
-    svg("path", { d: "M32 8 l4 4 l-4 4 l-4 -4 z", fill: "var(--warn)" }),
+    svg("circle", { cx: "14", cy: "45", r: "6.5", fill: "none", stroke: "var(--accent)", "stroke-width": "3.6" }),
+    svg("circle", { cx: "43", cy: "24", r: "7", fill: "var(--accent)" }),
+    svg("path", {
+      d: "M34 17 l-3.5 -3.5 M36 13.5 l-1.5 -4",
+      fill: "none",
+      stroke: "var(--warn)",
+      "stroke-width": "2.4",
+      "stroke-linecap": "round",
+    }),
   );
+
+  const hammer = svg("g", { transform: "translate(44 12) rotate(-28)" });
+  hammer.append(
+    svg("rect", { x: "-12", y: "-5", width: "24", height: "10", rx: "3", fill: "var(--text)" }),
+    svg("rect", { x: "-2.5", y: "5", width: "5", height: "27", rx: "2.5", fill: "var(--warn)" }),
+  );
+  root.append(hammer);
+
   box.append(root);
   return box;
 }
