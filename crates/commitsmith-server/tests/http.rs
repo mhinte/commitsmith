@@ -843,6 +843,39 @@ async fn the_repository_dialog_browses_inside_its_roots_and_opens_a_picked_repo(
             .unwrap()
             .starts_with("no such directory")
     );
+    // A dot-dot walk out of the root is refused at HTTP level too.
+    let (status, json) = call(
+        &router,
+        "GET",
+        &format!("/api/browse?path={}/../..", root.join("repos").display()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "outside the browse roots");
+    // A broken query string is the JSON error shape like everything else.
+    let (status, json) = call(&router, "GET", "/api/browse?path=a&path=b", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        json["error"].as_str().unwrap().starts_with("bad query"),
+        "{json}"
+    );
+
+    // A symlink inside the root pointing outside is not offered at all.
+    #[cfg(unix)]
+    {
+        let escape = root.join("escape");
+        std::os::unix::fs::symlink(&outside, &escape).unwrap();
+        let (status, listing) = call(&router, "GET", "/api/browse", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let names: Vec<&str> = listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert!(!names.contains(&"escape"), "{names:?}");
+    }
 
     // A picked repository opens without being on the allowlist …
     let body = serde_json::json!({"repo": demo.display().to_string()}).to_string();

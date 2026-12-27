@@ -22,7 +22,10 @@ impl BrowseRoots {
     pub fn new(raw: &[PathBuf]) -> Self {
         let mut roots: Vec<PathBuf> = Vec::new();
         for entry in raw {
-            let expanded = repos::expand(&entry.display().to_string());
+            let expanded = match entry.to_str() {
+                Some(raw) => repos::expand(raw),
+                None => entry.clone(),
+            };
             if let Some(canonical) = canonical_dir(&expanded) {
                 if !roots.contains(&canonical) {
                     roots.push(canonical);
@@ -76,7 +79,12 @@ impl BrowseRoots {
         let mut entries: Vec<BrowseEntryDto> = reader
             .filter_map(Result::ok)
             .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-            .filter(|entry| canonical_dir(&entry.path()).is_some())
+            // Names that are not UTF-8 could not be sent back as a path.
+            .filter(|entry| entry.file_name().to_str().is_some())
+            // A symlink pointing outside the roots is no entry of this tree: it
+            // would show a repo badge and then refuse to open. `contains`
+            // resolves the link before comparing.
+            .filter(|entry| self.contains(&entry.path()))
             .map(|entry| {
                 let path = entry.path();
                 BrowseEntryDto {
@@ -239,6 +247,66 @@ mod tests {
         );
         assert!(!empty.contains(&root));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn duplicate_roots_with_a_trailing_separator_collapse_and_a_dot_dir_is_reachable_by_path() {
+        let root = tree("dupe");
+        let with_slash = PathBuf::from(format!("{}/", root.display()));
+        let roots = BrowseRoots::new(&[root.clone(), with_slash, root.clone()]);
+        assert_eq!(roots.roots().len(), 1);
+        let hidden = roots
+            .listing(Some(&root.join(".hidden").display().to_string()))
+            .expect("a dot directory is hidden from listings but can be typed");
+        assert_eq!(
+            hidden.path,
+            root.join(".hidden")
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string()
+        );
+        assert!(!hidden.repo);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_leaving_the_root_are_not_listed_and_inner_ones_stay_usable() {
+        let outer = tree("link-outer");
+        let inside = tree("link-inner");
+        let outside_repo = outer.join("beta");
+        let escape = inside.join("escape");
+        std::os::unix::fs::symlink(&outside_repo, &escape).unwrap();
+        let inner = inside.join("inner-link");
+        std::os::unix::fs::symlink(inside.join("Alpine"), &inner).unwrap();
+        let roots = BrowseRoots::new(std::slice::from_ref(&inside));
+
+        let listing = roots.listing(None).unwrap();
+        let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(
+            !names.contains(&"escape"),
+            "a link leaving the root must not be offered: {names:?}"
+        );
+        assert!(
+            names.contains(&"inner-link"),
+            "an inner link stays: {names:?}"
+        );
+        assert!(roots.listing(Some(&escape.display().to_string())).is_err());
+        let walked = roots.listing(Some(&inner.display().to_string())).unwrap();
+        assert!(
+            walked.path.ends_with(
+                inside
+                    .canonicalize()
+                    .unwrap()
+                    .join("Alpine")
+                    .display()
+                    .to_string()
+                    .as_str()
+            ) || walked.path.contains("Alpine")
+        );
+        let _ = std::fs::remove_dir_all(&outer);
+        let _ = std::fs::remove_dir_all(&inside);
     }
 
     #[test]

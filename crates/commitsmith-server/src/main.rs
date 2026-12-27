@@ -53,11 +53,7 @@ struct Cli {
 
 /// The default browse root: the home directory, when one is known.
 fn home_roots() -> Vec<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .into_iter()
-        .collect()
+    commitsmith_server::repos::home().into_iter().collect()
 }
 
 fn main() -> ExitCode {
@@ -210,6 +206,16 @@ mod tests {
                 .is_none()
         );
         assert!(Cli::try_parse_from(["commitsmith-server", "--port", "http"]).is_err());
+    }
+
+    #[test]
+    fn the_default_browse_root_is_the_home_directory() {
+        let expected: Vec<PathBuf> = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .into_iter()
+            .collect();
+        assert_eq!(super::home_roots(), expected);
     }
 
     #[test]

@@ -131,29 +131,40 @@ interface PickerState {
   data: BrowseDto | null;
   error: string | null;
   loading: boolean;
+  /** What the path field shows: the typed value until a listing succeeds. */
+  input: string;
 }
 
 let picker: PickerState | null = null;
+/** Guards against an older listing answer overwriting a newer one. */
+let browseSeq = 0;
 
 // The dialog lists directories inside the server's browse roots. Listings are
 // read-only and go straight to the API; opening a picked repo uses openRepo.
 async function openPicker(): Promise<void> {
-  picker = { data: null, error: null, loading: true };
+  picker = { data: null, error: null, loading: true, input: "" };
   render();
   await browseTo(null);
 }
 
 async function browseTo(path: string | null): Promise<void> {
-  picker = { data: picker?.data ?? null, error: null, loading: true };
+  const seq = ++browseSeq;
+  const requested = path ?? picker?.input ?? "";
+  picker = { data: picker?.data ?? null, error: null, loading: true, input: requested };
   render();
   try {
     const data = await api.browse(path ?? undefined);
-    if (picker) {
-      picker = { data, error: null, loading: false };
+    if (seq === browseSeq && picker) {
+      picker = { data, error: null, loading: false, input: data.path };
     }
   } catch (error) {
-    if (picker) {
-      picker = { data: picker.data, error: messageOf(error), loading: false };
+    if (seq === browseSeq && picker) {
+      picker = {
+        data: picker.data,
+        error: messageOf(error),
+        loading: false,
+        input: requested,
+      };
     }
   }
   render();
@@ -177,7 +188,7 @@ function pickerView(): HTMLElement {
     class: "grow",
     "data-focus": "picker-path",
     placeholder: "/pfad/zum/repo",
-    value: current?.path ?? "",
+    value: picker?.input || current?.path || "",
     onkeydown: (event: KeyboardEvent) => {
       if (event.key === "Enter") {
         event.preventDefault();
@@ -244,8 +255,8 @@ function pickerView(): HTMLElement {
   }
   const note = picker?.error
     ? h("div", { class: "banner error" }, picker.error)
-    : !current && picker?.loading
-      ? h("div", { class: "empty" }, "lade …")
+    : picker?.loading
+      ? h("div", { class: "hint" }, "lade …")
       : null;
   const footer = h(
     "div",
@@ -283,8 +294,13 @@ function pickerView(): HTMLElement {
     },
     h(
       "div",
-      { class: "modal", role: "dialog", "aria-modal": "true" },
-      h("div", { class: "modal-head" }, h("h2", {}, "Repository wählen"), h("button", { class: "close", title: "Schließen (Esc)", onclick: closePicker }, "×")),
+      { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "picker-title" },
+      h(
+        "div",
+        { class: "modal-head" },
+        h("h2", { id: "picker-title" }, "Repository wählen"),
+        h("button", { class: "close", title: "Schließen (Esc)", onclick: closePicker }, "×"),
+      ),
       h("div", { class: "row" }, up, pathInput, go),
       roots,
       note,
@@ -396,8 +412,11 @@ function header(): HTMLElement {
     select.append(h("option", { value: "" }, "keine Repositories"));
   }
   // A repo picked in the dialog need not be on the allowlist; show it anyway.
+  // A repo picked in the dialog need not be on the allowlist; show it anyway.
+  // The server compares paths canonically for `open`, so a differently spelled
+  // allowlist entry of the same repo is not listed twice.
   const openRepoInfo = state.snapshot?.repo ?? null;
-  if (openRepoInfo && !repos.some((repo) => repo.path === openRepoInfo.path)) {
+  if (openRepoInfo && !repos.some((repo) => repo.open)) {
     select.append(
       h(
         "option",
@@ -828,9 +847,10 @@ function render(): void {
       : null;
   const selection = caret(active);
   clear(app);
-  app.append(header(), nav());
+  // While the dialog is open the page behind it is inert: no Tab stops, no clicks.
+  const page = h("div", { class: "page" }, header(), nav());
   if (state.error) {
-    app.append(h("div", { class: "banner error" }, state.error));
+    page.append(h("div", { class: "banner error" }, state.error));
   }
   const main = h("main");
   if (!state.snapshot) {
@@ -862,7 +882,11 @@ function render(): void {
       main.append(historyView(snapshot));
     }
   }
-  app.append(main);
+  page.append(main);
+  if (picker) {
+    page.setAttribute("inert", "");
+  }
+  app.append(page);
   if (focusKey) {
     const again = app.querySelector<HTMLElement>(`[data-focus="${focusKey}"]`);
     if (again) {
@@ -883,6 +907,13 @@ function render(): void {
   }
   if (picker) {
     app.append(pickerView());
+    // The dialog takes the keyboard: its path field unless focus already sits
+    // on a control inside the modal (after a listing, the old node is gone).
+    const field = app.querySelector<HTMLElement>('[data-focus="picker-path"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (field && !inside) {
+      field.focus({ preventScroll: true });
+    }
   }
 }
 

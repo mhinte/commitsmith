@@ -109,7 +109,9 @@ pub(crate) fn expand(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-fn home() -> Option<PathBuf> {
+/// The home directory the config and the browse defaults use (`HOME`, else
+/// `USERPROFILE`).
+pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)

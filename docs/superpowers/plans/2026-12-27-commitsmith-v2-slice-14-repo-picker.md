@@ -48,7 +48,7 @@ Datum: 2026-12-27. Basis: `main` bei `b8346db` (v0.4.0). Auftrag (Marc):
   `main.ts` (Zustand, Esc, Overlay, Option im Select, Leertext), CSS.
 - [x] **Task 5 — Doku & Gate.** README (Route-Tabelle, PWA-Abschnitt,
   `--browse-root`), dieser Plan; fmt/clippy/tests/`npm run build`; Browser-Smoke.
-- [ ] **Task 6 — PR, Review, Fixes.** Read-only Review, Befunde, CI grün;
+- [x] **Task 6 — PR, Review, Fixes.** Read-only Review, Befunde, CI grün;
   Merge/Release nach Marc.
 
 ## Review-Fokus
@@ -75,3 +75,28 @@ Datum: 2026-12-27. Basis: `main` bei `b8346db` (v0.4.0). Auftrag (Marc):
   Pfad `/etc` → Fehlerbanner im Dialog; Pfad-Sprung zurück; „Öffnen“ → Session
   `demo · main · rev 0`, Select zeigt `demo (main) · offen`; Reload behält das
   Repo (Session offen); Esc schließt den Dialog.
+
+## Review-Fixes (Verdikt: changes requested, minor; 0 kritische, 2 wichtige Befunde)
+
+- **Symlink-Einträge im Listing:** Ein Symlink innerhalb der Wurzel, der
+  außerhalb zeigt, erschien mit „Repo“-Badge und war dann nicht öffenbar.
+  `listing` filtert jetzt über `self.contains(&entry.path())` (kanonisiert vor
+  dem Vergleich) und überspringt Nicht-UTF-8-Namen; Unit-Test (Unix) für
+  äußeren Link (nicht gelistet, nicht blätterbar) und inneren Link (nutzbar).
+- **Dialog-Fokus/Accessible Name:** `aria-labelledby="picker-title"` (h2 mit
+  `id`), der Dialog setzt den Fokus beim Öffnen und nach jeder Navigation auf
+  das Pfadfeld (`data-focus="picker-path"`), die Seite dahinter ist während
+  des Dialogs `inert` (keine Tab-Stops, keine Klicks im Hintergrund).
+- **Nits umgesetzt:** Doppelte Select-Option vermieden (Server-`open`-Flag ist
+  kanonisch; Dialog-Repo erscheint nur, wenn kein Allowlist-Eintrag offen ist);
+  eine fehlgeschlagene Pfadeingabe bleibt im Feld stehen (Picker speichert
+  `input`); überlappende Listings sind per Sequenznummer abgesichert; „lade …“
+  erscheint auch bei vorhandener Liste; kaputte Query (`?path=a&path=b`) ist
+  jetzt 400-JSON `bad query: …`; `home_roots()` nutzt `repos::home()` (public
+  statt Duplikat); `BrowseRoots::new` expandiert nur UTF-8-Eingaben; TOCTOU-
+  Kommentar in `SessionManager::open`.
+- **Tests ergänzt:** Symlink-Fälle, Punkt-Ordner per Pfad erreichbar,
+  Wurzel-Dedupe mit Schlussschrägstrich, HTTP-`..`-Ausbruch, `bad query`,
+  Default-Wurzel = Home-Verzeichnis (main), Symlink im HTTP-Test (Unix gated).
+- **Bewusst nicht geändert:** Listing-Größenlimit/Sortierkosten (hinter Token,
+  Nit) und das `\?\`-Pfadformat auf Windows (bestehendes Verhalten).

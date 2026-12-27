@@ -601,6 +601,9 @@ impl SessionManager {
     /// command runs; a repository that cannot be opened leaves the previous
     /// session untouched.
     pub fn open(&mut self, path: &Path) -> Result<(), Failure> {
+        // The allow check canonicalizes the path; git then opens the spelling it
+        // was given. A writer inside a root could swap a directory for a symlink
+        // in between — the same trust as using the tool locally.
         if !self.allow.allows(path) && !self.roots.contains(path) {
             return Err(Failure::bad_request("not a configured repository"));
         }

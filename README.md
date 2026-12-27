@@ -76,7 +76,7 @@ Host-Prüfung.
 |---|---|
 | `GET /api/health` | `{"status":"ok","version":"…"}` |
 | `GET /api/repos` | Allowlist als `{"repos": [{name, path, branch, open, error}], "message": …}`; leer: `message: "no repositories configured"` |
-| `GET /api/browse[?path=…]` | Ordnerliste für den Repo-Dialog: `{"path", "parent", "repo", "roots", "entries": [{name, path, repo}]}`; 400 `no browse roots configured` / `outside the browse roots` / `no such directory: …` |
+| `GET /api/browse[?path=…]` | Ordnerliste für den Repo-Dialog: `{"path", "parent", "repo", "roots", "entries": [{name, path, repo}]}`; 400 `no browse roots configured` / `outside the browse roots` / `no such directory: …` / `cannot read …` / `bad query: …` |
 | `POST /api/open` | `{"repo": "<path>"}` — öffnet/wechselt, Antwort ist der Snapshot |
 | `POST /api/close` | schließt die Session (`{"closed": true}`) |
 | `GET /api/snapshot` | aktueller Zustand; 409 `no repository open` ohne Session |

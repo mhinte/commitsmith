@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{OriginalUri, Query, Request, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, HOST, REFERRER_POLICY, WWW_AUTHENTICATE,
@@ -255,8 +255,10 @@ async fn repos(State(manager): State<Shared>) -> Result<Json<ReposDto>, Refusal>
 /// directory inside the browse roots (default: the first root).
 async fn browse(
     State(manager): State<Shared>,
-    Query(query): Query<BrowseQuery>,
+    query: Result<Query<BrowseQuery>, QueryRejection>,
 ) -> Result<Json<BrowseDto>, Refusal> {
+    let Query(query) =
+        query.map_err(|error| Refusal(Failure::bad_request(format!("bad query: {error}"))))?;
     // Copy the roots out of the lock first: a listing must not wait behind a
     // long-running action (a commit hook, say).
     let roots = tokio::task::spawn_blocking(move || {
