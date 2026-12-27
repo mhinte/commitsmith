@@ -7,9 +7,8 @@ use commitsmith_core::application::Field;
 use commitsmith_core::application::history::LogMark;
 use commitsmith_core::domain::commit::Commit;
 use commitsmith_core::domain::history::PastCommit;
-use commitsmith_core::domain::repair::Fix;
 use commitsmith_core::domain::validate::{Issue, Severity};
-use commitsmith_core::domain::workspace::FileState;
+use commitsmith_core::domain::workspace::{BranchOverview, ChangedFile, FileState};
 use serde::{Deserialize, Serialize};
 
 /// What every error answer carries: `{"error": "..."}`.
@@ -386,9 +385,51 @@ pub struct Snapshot {
     pub message: Option<String>,
 }
 
-/// The repair fixes as the words a person reads.
-pub fn fixed_words(fixes: &[Fix]) -> Vec<String> {
-    fixes.iter().map(|fix| fix.what.clone()).collect()
+/// The branch list as the snapshot shows it. With an upstream the counts are
+/// numbers — `0`/`0` when in sync, because git prints no track line then;
+/// without one they are absent.
+pub fn branch_dtos(overview: &BranchOverview) -> Vec<BranchDto> {
+    overview
+        .branches
+        .iter()
+        .map(|branch| {
+            let (ahead, behind) = match branch.upstream {
+                Some(_) => {
+                    let (ahead, behind) = overview.sync_of(&branch.name).unwrap_or((0, 0));
+                    (Some(ahead), Some(behind))
+                }
+                None => (None, None),
+            };
+            BranchDto {
+                name: branch.name.clone(),
+                head: branch.is_head,
+                remote: branch.is_remote,
+                upstream: branch.upstream.clone(),
+                ahead,
+                behind,
+            }
+        })
+        .collect()
+}
+
+/// The changed files as the snapshot shows them, with the TUI's staged rule:
+/// both sides present is `partial`, only the index is `staged`, the rest is
+/// `unstaged`.
+pub fn file_dtos(files: &[ChangedFile]) -> Vec<FileDto> {
+    files
+        .iter()
+        .map(|file| FileDto {
+            path: file.path.clone(),
+            origin: file.origin.clone(),
+            index: file.index.map(FileStateDto::from),
+            worktree: file.worktree.map(FileStateDto::from),
+            staged: match (file.index.is_some(), file.worktree.is_some()) {
+                (true, true) => StagedStateDto::Partial,
+                (true, false) => StagedStateDto::Staged,
+                _ => StagedStateDto::Unstaged,
+            },
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -646,5 +687,79 @@ mod tests {
         let dto = MarkDto::from(&mark);
         assert_eq!(dto.severity, SeverityDto::Error);
         assert_eq!(dto.issues.len(), issues.len());
+    }
+    #[test]
+    fn file_dtos_follow_the_staged_rule_and_keep_the_origin() {
+        use commitsmith_core::domain::workspace::{ChangedFile, FileState};
+        let mut moved = ChangedFile::new("d.txt", Some(FileState::Renamed), None);
+        moved.origin = Some("c.txt".to_string());
+        let files = vec![
+            ChangedFile::new("a.txt", None, Some(FileState::Untracked)),
+            ChangedFile::new("b.txt", Some(FileState::Modified), None),
+            ChangedFile::new(
+                "c.txt",
+                Some(FileState::Modified),
+                Some(FileState::Modified),
+            ),
+            moved,
+        ];
+        let dtos = file_dtos(&files);
+        let staged: Vec<_> = dtos.iter().map(|dto| dto.staged).collect();
+        assert_eq!(
+            staged,
+            vec![
+                StagedStateDto::Unstaged,
+                StagedStateDto::Staged,
+                StagedStateDto::Partial,
+                StagedStateDto::Staged
+            ]
+        );
+        assert_eq!(dtos[3].origin.as_deref(), Some("c.txt"));
+        assert_eq!(dtos[0].worktree, Some(FileStateDto::Untracked));
+        assert_eq!(dtos[1].worktree, None);
+    }
+
+    #[test]
+    fn branch_dtos_carry_sync_only_for_branches_with_an_upstream() {
+        use commitsmith_core::domain::workspace::{BranchInfo, BranchOverview};
+        let overview = BranchOverview {
+            branches: vec![
+                BranchInfo {
+                    name: "main".into(),
+                    is_head: true,
+                    is_remote: false,
+                    upstream: Some("origin/main".into()),
+                },
+                BranchInfo {
+                    name: "feature/x".into(),
+                    is_head: false,
+                    is_remote: false,
+                    upstream: None,
+                },
+                BranchInfo {
+                    name: "without-sync".into(),
+                    is_head: false,
+                    is_remote: false,
+                    upstream: Some("origin/gone".into()),
+                },
+                BranchInfo {
+                    name: "origin/main".into(),
+                    is_head: false,
+                    is_remote: true,
+                    upstream: None,
+                },
+            ],
+            sync: vec![("main".into(), 2, 1)],
+        };
+        let dtos = branch_dtos(&overview);
+        assert_eq!((dtos[0].ahead, dtos[0].behind), (Some(2), Some(1)));
+        assert!(dtos[0].head);
+        assert_eq!((dtos[1].ahead, dtos[1].behind), (None, None));
+        assert_eq!(
+            (dtos[2].ahead, dtos[2].behind),
+            (Some(0), Some(0)),
+            "an upstream without a track line counts as in sync"
+        );
+        assert!(dtos[3].remote);
     }
 }

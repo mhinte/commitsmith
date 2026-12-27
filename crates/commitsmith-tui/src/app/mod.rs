@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::application::composer::Composer;
 use crate::application::form::Form;
 use crate::application::history::{self, HistoryView, LogMark};
 use crate::application::input;
@@ -13,16 +14,15 @@ use crate::application::window::{self, Viewport};
 use crate::application::workspace::{BranchList, DiffPane, Staging};
 use crate::application::{Effect, Field};
 use crate::domain::branch;
-use crate::domain::commit;
 use crate::domain::history::PastCommit;
-use crate::domain::prefill;
 use crate::domain::release;
-use crate::domain::repair;
-use crate::domain::slug::BranchSlug;
-use crate::domain::ticket::TicketId;
-use crate::domain::validate::{self, Issue, Rules, Severity};
+use crate::domain::validate::{self, Issue, Severity};
 use crate::domain::workspace::{BranchOverview, ChangedFile, FileState};
 use crate::infrastructure::config::Config;
+
+mod new_branch;
+
+pub use new_branch::{BranchField, NameError, NewBranch};
 
 /// The three places the sidebar leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,113 +68,6 @@ pub enum Focus {
     Release,
 }
 
-/// Which line of the new-branch popup takes the keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchField {
-    Type,
-    Ticket,
-    Name,
-}
-
-impl BranchField {
-    fn next(self) -> Self {
-        match self {
-            Self::Type => Self::Ticket,
-            Self::Ticket => Self::Name,
-            Self::Name => Self::Type,
-        }
-    }
-
-    fn prev(self) -> Self {
-        match self {
-            Self::Type => Self::Name,
-            Self::Ticket => Self::Type,
-            Self::Name => Self::Ticket,
-        }
-    }
-}
-
-/// Why a new-branch name could not be built, and the line it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NameError {
-    /// The description is empty or has nothing usable in it.
-    Description,
-    /// The ticket input does not parse; the message says why.
-    Ticket(String),
-}
-
-impl NameError {
-    /// What the footer says.
-    pub fn message(&self) -> String {
-        match self {
-            Self::Description => "write a description for the branch name".to_string(),
-            Self::Ticket(message) => message.clone(),
-        }
-    }
-
-    /// The line `Enter` puts the keyboard back on, so the next keystrokes fix
-    /// the thing the message complains about.
-    pub fn field(&self) -> BranchField {
-        match self {
-            Self::Description => BranchField::Name,
-            Self::Ticket(_) => BranchField::Ticket,
-        }
-    }
-}
-
-/// The new-branch popup: a conventional type, an optional ticket and a
-/// description. `Enter` creates `<type>[/<TICKET-n>]/<slug>` — the description
-/// always goes through the slug, so spaces become dashes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewBranch {
-    /// Index into [`branch::BranchKind::ALL`].
-    pub kind: usize,
-    pub focus: BranchField,
-    /// The ticket segment, as typed; empty means no ticket segment.
-    pub ticket: String,
-    pub ticket_cursor: usize,
-    pub text: String,
-    /// Cursor position, counted in characters.
-    pub cursor: usize,
-}
-
-impl NewBranch {
-    /// The type prefix, e.g. `feat/`.
-    pub fn prefix(&self) -> &'static str {
-        branch::BranchKind::ALL[self.kind % branch::BranchKind::ALL.len()].as_str()
-    }
-
-    /// Which line the popup is typing into.
-    pub fn focus_field(&self) -> BranchField {
-        self.focus
-    }
-
-    /// The branch name `Enter` would create, or why it cannot together with the
-    /// line the popup should put the keyboard back on.
-    pub fn name(&self, ticket_prefix: &str) -> Result<String, NameError> {
-        let slug = BranchSlug::from_text(self.text.trim()).map_err(|_| NameError::Description)?;
-        let mut parts = vec![self.prefix().to_string()];
-        let ticket = self.ticket.trim();
-        if !ticket.is_empty() {
-            let id = TicketId::parse(ticket, ticket_prefix)
-                .map_err(|error| NameError::Ticket(error.to_string()))?;
-            parts.push(id.to_string());
-        }
-        parts.push(slug.as_str().to_string());
-        Ok(parts.join("/"))
-    }
-
-    /// The `feat/` or `feat/TICKET-12/` in front of the typed description; the
-    /// ticket shows in its canonical spelling when it parses.
-    pub fn lead(&self, ticket_prefix: &str) -> String {
-        let ticket = self.ticket.trim();
-        match TicketId::parse(ticket, ticket_prefix) {
-            Ok(id) if !ticket.is_empty() => format!("{}/{id}/", self.prefix()),
-            _ => format!("{}/", self.prefix()),
-        }
-    }
-}
-
 /// What the composer hands back to the CLI when it closes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -199,16 +92,11 @@ const COMMIT_STOPS: [Focus; 7] = [
 
 /// Everything the terminal shows and every decision it makes.
 pub struct App {
-    config: Config,
+    composer: Composer,
     repo: Option<repo::RepoInfo>,
     commit_mode: bool,
     section: Section,
     focus: Focus,
-    form: Form,
-    rules: Rules,
-    issues: Vec<Issue>,
-    /// What the repair corrected on the last commit attempt.
-    fixes: Vec<String>,
     history: Vec<PastCommit>,
     history_view: HistoryView,
     /// The verdict per commit id, judged once in `set_history`.
@@ -231,22 +119,17 @@ pub struct App {
 
 impl App {
     pub fn new(config: Config, repo: Option<repo::RepoInfo>, commit_mode: bool) -> Self {
-        let kind = config
-            .types()
-            .first()
-            .map(|kind| kind.name.clone())
+        let branch = repo
+            .as_ref()
+            .map(|repo| repo.branch.clone())
             .unwrap_or_default();
-        let rules = config.rules();
-        let mut app = Self {
-            config,
+        let composer = Composer::new(config, &branch);
+        Self {
+            composer,
             repo,
             commit_mode,
             section: Section::Commit,
             focus: Focus::Sidebar,
-            form: Form::with_kind(kind),
-            rules,
-            issues: Vec::new(),
-            fixes: Vec::new(),
             history: Vec::new(),
             history_view: HistoryView::default(),
             marks: HashMap::new(),
@@ -262,15 +145,11 @@ impl App {
             viewport: Viewport::default(),
             overlay_offset: 0,
             should_quit: false,
-        };
-        app.seed_type();
-        app.seed_footer();
-        app.revalidate();
-        app
+        }
     }
 
     pub fn config(&self) -> &Config {
-        &self.config
+        self.composer.config()
     }
 
     pub fn repo(&self) -> Option<&repo::RepoInfo> {
@@ -290,22 +169,22 @@ impl App {
     }
 
     pub fn form(&self) -> &Form {
-        &self.form
+        self.composer.form()
     }
 
     /// Value of a field, for rendering.
     pub fn value(&self, field: Field) -> &str {
-        self.form.value(field)
+        self.composer.form().value(field)
     }
 
     /// Cursor of a field, counted in characters.
     pub fn cursor(&self, field: Field) -> usize {
-        self.form.cursor(field)
+        self.composer.form().cursor(field)
     }
 
     /// What the checks pane lists for the current form.
     pub fn issues(&self) -> &[Issue] {
-        &self.issues
+        self.composer.issues()
     }
 
     /// The line the checks pane shows for the finishing key.
@@ -353,7 +232,7 @@ impl App {
                     finish,
                     ("Esc", "back"),
                 ],
-                Field::Scope if !self.config.scopes.is_empty() => {
+                Field::Scope if !self.composer.config().scopes.is_empty() => {
                     vec![("Tab", "next"), ("Enter", "pick"), finish, ("Esc", "back")]
                 }
                 Field::Subject | Field::Scope => {
@@ -393,7 +272,7 @@ impl App {
 
     /// What the repair corrected on the last commit attempt.
     pub fn fixes(&self) -> &[String] {
-        &self.fixes
+        self.composer.fixes()
     }
 
     /// What the composer hands back when it closes, if it finished.
@@ -412,7 +291,12 @@ impl App {
     pub fn set_history(&mut self, commits: Vec<PastCommit>) {
         self.marks = commits
             .iter()
-            .map(|commit| (commit.id.clone(), history::judge(commit, &self.rules)))
+            .map(|commit| {
+                (
+                    commit.id.clone(),
+                    history::judge(commit, self.composer.rules()),
+                )
+            })
             .collect();
         self.log_rows = commits
             .iter()
@@ -482,7 +366,7 @@ impl App {
     /// config when set, else `main`, `master` or their remote counterparts —
     /// the first that the branch list knows.
     pub fn base_branch(&self) -> Option<String> {
-        if let Some(configured) = self.config.release_base_branch.clone() {
+        if let Some(configured) = self.composer.config().release_base_branch.clone() {
             return Some(configured);
         }
         ["main", "master", "origin/main", "origin/master"]
@@ -510,7 +394,7 @@ impl App {
         Effect::Plan {
             basis: self.history_view.basis,
             base: self.base_branch(),
-            tag_prefix: self.config.release_tag_prefix.clone(),
+            tag_prefix: self.composer.config().release_tag_prefix.clone(),
             note,
         }
     }
@@ -534,7 +418,9 @@ impl App {
         self.marks
             .get(&commit.id)
             .map(|mark| mark.issues.clone())
-            .unwrap_or_else(|| validate::lint_with(&history::lint_text(commit), &self.rules))
+            .unwrap_or_else(|| {
+                validate::lint_with(&history::lint_text(commit), self.composer.rules())
+            })
     }
 
     /// The formatted log rows, built once in `set_history`: mark, short id,
@@ -684,8 +570,13 @@ impl App {
         if let Some(repo) = self.repo.as_mut() {
             repo.branch = branch;
         }
-        self.seed_type();
-        self.seed_footer();
+        // Seeding reads the repo's branch; a repo-less App has no branch to seed from.
+        let seen = self
+            .repo
+            .as_ref()
+            .map(|repo| repo.branch.clone())
+            .unwrap_or_default();
+        self.composer.set_branch(&seen);
     }
 
     /// Rows of the branch list: head marker, name, and how far a local branch
@@ -767,7 +658,7 @@ impl App {
     pub fn overlay_rows(&self) -> Vec<String> {
         self.overlay
             .as_ref()
-            .map(|overlay| overlay.rows(self.config.emoji, 48))
+            .map(|overlay| overlay.rows(self.composer.config().emoji, 48))
             .unwrap_or_default()
     }
 
@@ -1074,72 +965,6 @@ impl App {
         }
     }
 
-    /// `n`: start a new branch: a conventional type, a description.
-    fn open_new_branch(&mut self) {
-        let kind = prefill::context(self.branch())
-            .kind
-            .and_then(|kind| {
-                branch::BranchKind::ALL
-                    .iter()
-                    .position(|candidate| candidate.commit_type() == kind)
-            })
-            .unwrap_or(0);
-        self.new_branch = Some(NewBranch {
-            kind,
-            focus: BranchField::Name,
-            ticket: String::new(),
-            ticket_cursor: 0,
-            text: String::new(),
-            cursor: 0,
-        });
-    }
-
-    /// The keys of the new-branch popup: `Tab`/`Shift+Tab` change the line,
-    /// `←`/`→` cycle the type in its line, Enter creates, Esc cancels.
-    fn handle_new_branch_key(&mut self, key: input::Key) {
-        let Some(mut field) = self.new_branch.take() else {
-            return;
-        };
-        let kinds = branch::BranchKind::ALL.len();
-        match key.code {
-            input::Code::Esc => return,
-            input::Code::Tab => field.focus = field.focus.next(),
-            input::Code::BackTab => field.focus = field.focus.prev(),
-            input::Code::Enter => match field.name(&self.config.ticket_prefix) {
-                Ok(name) => {
-                    self.effects.push_back(Effect::CreateBranch(name));
-                    return;
-                }
-                Err(error) => {
-                    field.focus = error.field();
-                    self.message = Some(error.message());
-                }
-            },
-            input::Code::Left | input::Code::Right if field.focus == BranchField::Type => {
-                let right = key.code == input::Code::Right;
-                field.kind = if right {
-                    (field.kind + 1) % kinds
-                } else {
-                    (field.kind + kinds - 1) % kinds
-                };
-            }
-            input::Code::Up | input::Code::Down if field.focus == BranchField::Type => {
-                let down = key.code == input::Code::Down;
-                field.kind = if down {
-                    (field.kind + 1) % kinds
-                } else {
-                    (field.kind + kinds - 1) % kinds
-                };
-            }
-            _ => match field.focus {
-                BranchField::Ticket => edit_text(&mut field.ticket, &mut field.ticket_cursor, &key),
-                BranchField::Name => edit_text(&mut field.text, &mut field.cursor, &key),
-                BranchField::Type => {}
-            },
-        }
-        self.new_branch = Some(field);
-    }
-
     /// The sidebar: arrows change the section, Enter walks into it, Esc quits.
     fn handle_sidebar_key(&mut self, key: input::Key) {
         match key.code {
@@ -1162,17 +987,17 @@ impl App {
             input::Code::Enter => self.enter_field(field),
             input::Code::Left => self.left_right(field, -1),
             input::Code::Right => self.left_right(field, 1),
-            input::Code::Home => self.form.home(field),
-            input::Code::End => self.form.end(field),
+            input::Code::Home => self.composer.form_mut().home(field),
+            input::Code::End => self.composer.form_mut().end(field),
             input::Code::Up => self.up_down(field, -1),
             input::Code::Down => self.up_down(field, 1),
             input::Code::Backspace => {
-                if self.form.backspace(field) {
+                if self.composer.form_mut().backspace(field) {
                     self.edited(field);
                 }
             }
             input::Code::Delete => {
-                if self.form.delete(field) {
+                if self.composer.form_mut().delete(field) {
                     self.edited(field);
                 }
             }
@@ -1190,7 +1015,7 @@ impl App {
 
     /// Inserts one typed character and takes the consequences.
     fn type_char(&mut self, field: Field, c: char) {
-        let inserted = self.form.insert(field, c);
+        let inserted = self.composer.form_mut().insert(field, c);
         if inserted {
             self.edited(field);
         }
@@ -1199,40 +1024,19 @@ impl App {
     /// `Ctrl+C` finishes: repair what is unambiguous, refuse while an error is
     /// left, otherwise hand the message back to the CLI.
     fn finish(&mut self) {
-        self.fixes.clear();
-        self.repair_message();
-        self.revalidate();
-        if let Some(issue) = self
-            .issues
-            .iter()
-            .find(|issue| issue.severity == Severity::Error)
-        {
-            let field = Field::from_name(issue.field).unwrap_or(Field::Subject);
-            self.focus_on(field);
-            return;
-        }
-        let message = self.form.commit.render();
-        self.outcome = Some(if self.commit_mode {
-            Outcome::Commit(message)
-        } else {
-            Outcome::Write(message)
-        });
-        self.should_quit = true;
-    }
-
-    /// Runs the repair over the rendered message and loads the result back into
-    /// the form, recording what was fixed. A message that does not parse stays
-    /// as the user wrote it.
-    fn repair_message(&mut self) {
-        let rendered = self.form.commit.render();
-        let repaired = repair::repair(&rendered);
-        if repaired.fixes.is_empty() {
-            return;
-        }
-        let parsed = commit::parse(&repaired.text);
-        if parsed.header_ok {
-            self.form.load(parsed.commit);
-            self.fixes = repaired.fixes.into_iter().map(|fix| fix.what).collect();
+        match self.composer.finish() {
+            Ok(message) => {
+                self.outcome = Some(if self.commit_mode {
+                    Outcome::Commit(message)
+                } else {
+                    Outcome::Write(message)
+                });
+                self.should_quit = true;
+            }
+            Err(issue) => {
+                let field = Field::from_name(issue.field).unwrap_or(Field::Subject);
+                self.focus_on(field);
+            }
         }
     }
 
@@ -1241,10 +1045,10 @@ impl App {
     fn enter_field(&mut self, field: Field) {
         match field {
             Field::Type => self.open_type_picker(),
-            Field::Scope if !self.config.scopes.is_empty() => self.open_scope_picker(),
+            Field::Scope if !self.composer.config().scopes.is_empty() => self.open_scope_picker(),
             Field::Subject | Field::Scope => self.step_focus(true),
             Field::Body | Field::Footer | Field::Breaking => {
-                if self.form.insert(field, '\n') {
+                if self.composer.form_mut().insert(field, '\n') {
                     self.edited(field);
                 }
             }
@@ -1253,13 +1057,13 @@ impl App {
 
     /// The type picker, with the marker on the current type.
     fn open_type_picker(&mut self) {
-        let items = self.config.types().to_vec();
+        let items = self.composer.config().types().to_vec();
         if items.is_empty() {
             return;
         }
         let selected = items
             .iter()
-            .position(|item| item.name == self.form.commit.kind)
+            .position(|item| item.name == self.composer.form().commit.kind)
             .unwrap_or(0);
         self.overlay_offset = 0;
         self.overlay = Some(Overlay::Type { items, selected });
@@ -1267,12 +1071,15 @@ impl App {
 
     /// The scope picker; only offered when the config names scopes.
     fn open_scope_picker(&mut self) {
-        let items = self.config.scopes.clone();
+        let items = self.composer.config().scopes.clone();
         if items.is_empty() {
             return;
         }
-        let current = self.form.commit.scope.trim();
-        let selected = items.iter().position(|scope| scope == current).unwrap_or(0);
+        let current = self.composer.form().commit.scope.trim().to_string();
+        let selected = items
+            .iter()
+            .position(|scope| *scope == current)
+            .unwrap_or(0);
         self.overlay_offset = 0;
         self.overlay = Some(Overlay::Scope { items, selected });
     }
@@ -1341,33 +1148,23 @@ impl App {
         let Some(overlay) = self.overlay.take() else {
             return;
         };
-        self.fixes.clear();
         match overlay {
             Overlay::Type { items, selected } => {
                 if let Some(item) = items.get(selected) {
-                    self.form.set(Field::Type, item.name.clone());
+                    self.composer.pick_type(&item.name);
                     self.focus_on(Field::Scope);
-                    self.revalidate();
                 }
             }
             Overlay::Scope { items, selected } => {
                 if let Some(scope) = items.get(selected) {
-                    self.form.set(Field::Scope, scope.clone());
+                    self.composer.pick_scope(scope.clone());
                     self.focus_on(Field::Subject);
-                    self.revalidate();
                 }
             }
             Overlay::Reuse { commits, selected } => {
                 if let Some(past) = commits.get(selected) {
-                    let commit = past.reused();
-                    self.form.load(commit);
-                    self.form.footer_seed = None;
-                    self.form.set(Field::Footer, String::new());
-                    self.seed_footer();
-                    self.form.type_touched = true;
-                    self.seed_type();
+                    self.composer.apply_reuse(past.reused());
                     self.focus_on(Field::Subject);
-                    self.revalidate();
                 }
             }
         }
@@ -1376,25 +1173,22 @@ impl App {
     /// Moves the focus into a field, with that field's cursor clamped to its text.
     fn focus_on(&mut self, field: Field) {
         self.focus = Focus::Field(field);
-        self.form.focus(field);
+        self.composer.form_mut().focus(field);
     }
 
     /// Left and right: the cursor in text, the next type in the type field.
     fn left_right(&mut self, field: Field, delta: isize) {
         if field == Field::Type {
-            let types = self.config.type_names();
-            if self.form.cycle_type(&types, delta > 0) {
-                self.revalidate();
-            }
+            self.composer.cycle_type(delta > 0);
         } else {
-            self.form.move_cursor(field, delta);
+            self.composer.form_mut().move_cursor(field, delta);
         }
     }
 
     /// Up and down: along the lines of a multiline field, else to the next stop.
     /// The arrows stop at the ends of the section — `Tab` is the one that wraps.
     fn up_down(&mut self, field: Field, delta: isize) {
-        if self.form.line_move(field, delta) {
+        if self.composer.form_mut().line_move(field, delta) {
             return;
         }
         if delta < 0 && field == Field::Type {
@@ -1406,94 +1200,12 @@ impl App {
     /// Something in `field` changed: revalidate, and bring the footer's
     /// suggestion back when the field was emptied.
     fn edited(&mut self, field: Field) {
-        self.fixes.clear();
-        if field == Field::Footer && self.form.commit.footer.trim().is_empty() {
-            self.form.footer_seed = None;
-            self.seed_footer();
-            return;
-        }
-        self.revalidate();
-    }
-
-    /// The type the branch implies, as long as the user has not chosen one.
-    /// An empty or unknown type (after `reuse` of a plain commit, or a profile
-    /// that does not know the branch's kind) falls back to the first item.
-    fn seed_type(&mut self) {
-        let names = self.config.type_names();
-        let current = self.form.commit.kind.clone();
-        if !names.contains(&current) {
-            if let Some(first) = names.first() {
-                self.form.commit.kind.clone_from(first);
-            }
-        }
-        if self.form.type_touched {
-            return;
-        }
-        let Some(kind) = prefill::context(self.branch()).kind else {
-            return;
-        };
-        if !names.iter().any(|name| name == kind) {
-            return;
-        }
-        self.form.commit.kind = kind.to_string();
-    }
-
-    /// The footer the branch implies: its ticket as the reference and, unless
-    /// switched off, the co-author line.
-    fn suggested_footer(&self) -> Option<String> {
-        let co_author = self
-            .config
-            .co_author
-            .then(|| self.co_author_name())
-            .flatten();
-        let lines =
-            prefill::footer_lines(self.branch(), &self.config.reference, co_author.as_deref());
-        (!lines.is_empty()).then(|| lines.join("\n"))
-    }
-
-    /// Who the co-author line names: the configured text, else the handle.
-    fn co_author_name(&self) -> Option<String> {
-        self.config
-            .co_author_name
-            .clone()
-            .or_else(|| self.config.prefix.clone())
-            .filter(|name| !name.trim().is_empty())
-    }
-
-    /// Seeds the footer from the branch while it is empty or still holds the
-    /// earlier suggestion; typed text is never overwritten.
-    fn seed_footer(&mut self) {
-        let untouched = self.form.commit.footer.trim().is_empty()
-            || self.form.footer_seed.as_deref() == Some(self.form.commit.footer.as_str());
-        if !untouched {
-            return;
-        }
-        match self.suggested_footer() {
-            Some(footer) => {
-                self.form.set(Field::Footer, footer.clone());
-                self.form.footer_seed = Some(footer);
-            }
-            None => {
-                if self.form.footer_seed.is_some() {
-                    self.form.set(Field::Footer, String::new());
-                    self.form.footer_seed = None;
-                }
-            }
-        }
-        self.revalidate();
+        self.composer.edited(field);
     }
 
     /// The branch the repository is on, or an empty string without one.
     fn branch(&self) -> &str {
-        self.repo
-            .as_ref()
-            .map(|repo| repo.branch.as_str())
-            .unwrap_or_default()
-    }
-
-    /// Recomputes the issues the checks pane shows.
-    fn revalidate(&mut self) {
-        self.issues = validate::validate_with(&self.form.commit, &self.rules);
+        self.composer.branch()
     }
 
     /// The stops the focus can reach in the current section; the sidebar is
@@ -1540,7 +1252,7 @@ impl App {
         if hidden {
             self.focus = self.stops().first().copied().unwrap_or(Focus::Sidebar);
             if let Focus::Field(field) = self.focus {
-                self.form.focus(field);
+                self.composer.form_mut().focus(field);
             }
         }
     }
@@ -1564,7 +1276,7 @@ impl App {
         };
         self.focus = stops[next];
         if let Focus::Field(field) = self.focus {
-            self.form.focus(field);
+            self.composer.form_mut().focus(field);
         }
     }
 
@@ -1579,7 +1291,7 @@ impl App {
         let next = (position as isize + delta).clamp(0, stops.len() as isize - 1) as usize;
         self.focus = stops[next];
         if let Focus::Field(field) = self.focus {
-            self.form.focus(field);
+            self.composer.form_mut().focus(field);
         }
     }
 

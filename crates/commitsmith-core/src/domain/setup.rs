@@ -145,11 +145,6 @@ impl SetupAnswers {
         Ok(self)
     }
 
-    pub fn with_reference(mut self, text: &str) -> Result<Self, SetupError> {
-        self.reference = Reference::parse(text)?;
-        Ok(self)
-    }
-
     pub fn with_template(mut self, template: &str) -> Result<Self, SetupError> {
         self.branch_template = BranchTemplate::parse(template)?;
         Ok(self)

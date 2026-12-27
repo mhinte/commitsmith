@@ -4,6 +4,7 @@
 //! Nothing here knows a terminal or a key: the TUI crate turns keys into these
 //! states, a server would turn requests into them.
 
+pub mod composer;
 pub mod form;
 pub mod history;
 pub mod input;
