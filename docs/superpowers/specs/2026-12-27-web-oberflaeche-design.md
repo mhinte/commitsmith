@@ -490,3 +490,10 @@ voneinander; 19/20 setzen das neue Layout voraus.
 4. **Tag-Werkzeug:** wie vorgeschlagen (Scheibe 21): Vorschlag aus dem Kern, Knopf
    in der Release-Karte, Automatik nach dem Commit default an, nur bump-würdig, nur
    Standard-Branch, nur lokal mit Push-Hinweis.
+5. **Authentifizierung (27.12.):** für ein Git-Werkzeug nicht nötig. In dieser Runde
+   wird **keine neue Authentifizierung** geplant: kein Login, keine Benutzer, keine
+   Sitzungen. Das bestehende optionale LAN-Token aus v0.4.0 (`--host` jenseits
+   Loopback verlangt `--token-file`, Host-Prüfung) bleibt als Opt-in unverändert;
+   die PWA zeigt das Token-Feld nur, wenn der Server es tatsächlich verlangt (401),
+   das Overflow-Menü trägt „Token…“ nur dann. SSE-Header und 401-Behandlung aus
+   Abschnitt 6 gelten nur für diesen Opt-in-Fall.
