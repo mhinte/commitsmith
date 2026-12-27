@@ -84,7 +84,31 @@ vitest getestet.
   Panels `History (1) | Release-Plan · last 20 commits`, Picker öffnet mit Fokus
   `picker-path` + `inert`, Esc schließt und entfernt `inert`.
 
-## Umsetzungsnotizen
+## Review-Fixes (Verdikt: changes-requested)
+
+
+- **Picker-Sequenz über Wiederöffnen:** `seq` steckte im Picker-Objekt und
+  begann bei jedem Öffnen neu bei 0 — eine Antwort des vorigen Dialogs traf dann
+  den neuen. Der Zähler lebt jetzt monoton in `state.pickerSeq`; jedes Öffnen
+  verbraucht eine Nummer (`openedPicker(seq)`). Neuer Test „ignores an answer from
+  a dialog that was closed and reopened".
+- **CSS-Kaskade:** die `.field`-Media-Regel lag in `layout.css` vor der Basisregel
+  in `components.css` (gleiche Spezifität → Basis gewann unter 760 px). Sie steht
+  jetzt hinter `.field` am Ende von `components.css`; `.split` bleibt in
+  `layout.css` vor seiner Media-Regel.
+- **Themes vollständiger getestet:** `readThemeMode`/`writeThemeMode`/`applyTheme`
+  mit injizierbarem Speicher und `ThemeRoot` (6 Tests in `theme.test.ts`).
+  Speicher-/Root-Injektion ist optional (`storage?`, `prefersDark?`).
+- **Überflüssige Exporte entfernt** (`enqueue`, `openRepoNow`, `LAST_REPO_KEY`);
+  `writeThemeMode` wartet auf den Theme-Schalter in Scheibe 16.
+- **Klarstellung zur Verifikation:** Der Zeile-für-Zeile-Vergleich der DOM-Ausgabe
+  mit `b233288` ist beim Review erfolgt; der **automatische Vorher/Nachher-Abzug**
+  von `#app` auf einem festen Smoke-Repo (Design §Scheibe 15) ist noch offen und
+  wird mit dem Browser-Skript beim Merge nachgeholt — in jenem Turn war der
+  Browser gesperrt. `saveRaw` schluckt Quota-Fehler bewusst (Design-Fokus 4).
+- Stand danach: Web **27 Tests** (format 8, pickerState 6, persist 4, theme 6,
+  focus 3), Build grün; Rust unverändert 530.
+
 
 - `caretOf` muss `selectionStart/End` prüfen: das DOM-Typing erlaubt `null`
   (number inputs) — auf `null` antwortet die Funktion mit `null`.

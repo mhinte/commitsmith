@@ -48,4 +48,17 @@ describe("picker state", () => {
     expect(late).toBe(second);
     expect(late.input).toBe("/b");
   });
+
+  it("ignores an answer from a dialog that was closed and reopened", () => {
+    // The counter is monotonic across opens: the reopened dialog starts at a
+    // higher sequence than any request the previous dialog had in flight.
+    const oldRequest = beginBrowse(openedPicker(1), null);
+    expect(oldRequest.seq).toBe(2);
+    const reopened = beginBrowse(openedPicker(oldRequest.seq + 1), null);
+    expect(reopened.seq).toBe(oldRequest.seq + 2);
+    const stale = settleBrowse(reopened, oldRequest.seq, { data: listing("/old") });
+    expect(stale).toBe(reopened);
+    expect(stale.loading).toBe(true);
+    expect(stale.data).toBeNull();
+  });
 });

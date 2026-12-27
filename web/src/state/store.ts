@@ -8,7 +8,7 @@ import { loadRaw, saveRaw, type StoredKey } from "./persist";
 
 export type View = "commit" | "branches" | "history";
 
-export const LAST_REPO_KEY: StoredKey = "commitsmith.repo";
+const LAST_REPO_KEY: StoredKey = "commitsmith.repo";
 
 export interface State {
   repos: RepoEntryDto[] | null;
@@ -18,6 +18,8 @@ export interface State {
   error: string | null;
   chosenRepo: string | null;
   picker: PickerState | null;
+  /** Monotonic across dialog opens, so a reopened dialog ignores old answers. */
+  pickerSeq: number;
 }
 
 export const state: State = {
@@ -28,6 +30,7 @@ export const state: State = {
   error: null,
   chosenRepo: null,
   picker: null,
+  pickerSeq: 0,
 };
 
 let rerender: () => void = () => {};
@@ -44,7 +47,7 @@ export function requestRender(): void {
 // before a button's click, and the button's action must see the field's result.
 let chain: Promise<void> = Promise.resolve();
 
-export function enqueue(task: () => Promise<void>): Promise<void> {
+function enqueue(task: () => Promise<void>): Promise<void> {
   chain = chain.then(task, task);
   return chain;
 }
@@ -61,7 +64,7 @@ export function act(action: Action): Promise<void> {
   });
 }
 
-export async function openRepoNow(path: string): Promise<void> {
+async function openRepoNow(path: string): Promise<void> {
   try {
     state.snapshot = await api.open(path);
     saveRaw(LAST_REPO_KEY, path);

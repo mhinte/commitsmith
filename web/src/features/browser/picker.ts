@@ -13,7 +13,8 @@ export function pickerOpen(): boolean {
 }
 
 export async function openPicker(): Promise<void> {
-  state.picker = openedPicker();
+  state.pickerSeq += 1;
+  state.picker = openedPicker(state.pickerSeq);
   requestRender();
   await browseTo(null);
 }

@@ -67,7 +67,4 @@ main {
   .split {
     grid-template-columns: 1fr;
   }
-  .field {
-    grid-template-columns: 1fr;
-  }
 }

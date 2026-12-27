@@ -1,10 +1,15 @@
 // Theme choice: system default, explicit light or dark; the resolved theme is
 // written to <html data-theme="…"> and the CSS tokens follow it.
 
-import { loadRaw, saveRaw } from "./persist";
+import { loadRaw, saveRaw, type StorageLike } from "./persist";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type Theme = "light" | "dark";
+
+/** The only thing the theme needs from the root element (testable without a DOM). */
+export interface ThemeRoot {
+  setAttribute(name: string, value: string): void;
+}
 
 const THEME_KEY = "commitsmith.theme" as const;
 
@@ -20,13 +25,13 @@ export function resolveTheme(mode: ThemeMode, systemPrefersDark: boolean): Theme
   return mode;
 }
 
-export function readThemeMode(): ThemeMode {
-  const raw = loadRaw(THEME_KEY);
+export function readThemeMode(storage?: StorageLike | null): ThemeMode {
+  const raw = loadRaw(THEME_KEY, storage);
   return isThemeMode(raw) ? raw : "system";
 }
 
-export function writeThemeMode(mode: ThemeMode): void {
-  saveRaw(THEME_KEY, mode);
+export function writeThemeMode(mode: ThemeMode, storage?: StorageLike | null): void {
+  saveRaw(THEME_KEY, mode, storage);
 }
 
 export function systemPrefersDark(): boolean {
@@ -36,9 +41,10 @@ export function systemPrefersDark(): boolean {
 /** Writes the resolved theme onto the root element and returns it. */
 export function applyTheme(
   mode: ThemeMode = readThemeMode(),
-  root: HTMLElement | null = typeof document !== "undefined" ? document.documentElement : null,
+  root: ThemeRoot | null = typeof document !== "undefined" ? document.documentElement : null,
+  prefersDark: boolean = systemPrefersDark(),
 ): Theme {
-  const theme = resolveTheme(mode, systemPrefersDark());
+  const theme = resolveTheme(mode, prefersDark);
   root?.setAttribute("data-theme", theme);
   return theme;
 }

@@ -14,8 +14,8 @@ export interface PickerState {
   seq: number;
 }
 
-export function openedPicker(): PickerState {
-  return { data: null, error: null, loading: true, input: "", seq: 0 };
+export function openedPicker(seq = 0): PickerState {
+  return { data: null, error: null, loading: true, input: "", seq };
 }
 
 /** A new listing request: keeps the previous listing visible, bumps the sequence. */

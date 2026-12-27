@@ -205,3 +205,10 @@ pre {
   color: var(--muted);
   font-style: italic;
 }
+
+/* After the base .field rule: equal specificity, so the media query must win. */
+@media (max-width: 760px) {
+  .field {
+    grid-template-columns: 1fr;
+  }
+}

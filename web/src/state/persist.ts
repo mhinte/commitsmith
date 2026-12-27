@@ -1,5 +1,6 @@
-// localStorage access with a key allowlist and validation-by-type, so a stale
-// or foreign value can never reach the application state.
+// localStorage access with a key allowlist; callers take validated keys and
+// values from their own modules. Storage errors (private mode, quota) are
+// swallowed so the app keeps working without remembered values.
 
 export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -19,7 +20,10 @@ function browserStorage(): StorageLike | null {
   }
 }
 
-export function loadRaw(key: StoredKey, storage: StorageLike | null = browserStorage()): string | null {
+export function loadRaw(
+  key: StoredKey,
+  storage: StorageLike | null | undefined = browserStorage(),
+): string | null {
   if (!storage) {
     return null;
   }
@@ -33,7 +37,7 @@ export function loadRaw(key: StoredKey, storage: StorageLike | null = browserSto
 export function saveRaw(
   key: StoredKey,
   value: string | null,
-  storage: StorageLike | null = browserStorage(),
+  storage: StorageLike | null | undefined = browserStorage(),
 ): void {
   if (!storage) {
     return;
@@ -45,6 +49,6 @@ export function saveRaw(
       storage.setItem(key, value);
     }
   } catch {
-    // Private mode or a full quota: the app keeps working without remembered values.
+    // Private mode or a full quota: the app keeps working without the value.
   }
 }
