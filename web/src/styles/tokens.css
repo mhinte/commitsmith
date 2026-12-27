@@ -8,7 +8,7 @@
   --border-strong: #3a4055;
   --text: #e8e8ee;
   --text-muted: #9aa0b4;
-  --text-faint: #7c8397;
+  --text-faint: #878ea1;
   --accent: #5eead4;
   --accent-strong: #2dd4bf;
   --on-accent: #062a26;
@@ -47,10 +47,11 @@
   --border-strong: #b9bfd0;
   --text: #1b1e2a;
   --text-muted: #5b6275;
-  --text-faint: #6b7280;
+  --text-faint: #666c79;
   --accent: #14b8a6;
   --accent-strong: #0f766e;
-  --on-accent: #ffffff;
+  /* Measured: #ffffff on #14b8a6 is only 2.49:1; dark ink is 6.17:1. */
+  --on-accent: #062a26;
   --ok: #15803d;
   --warn: #b45309;
   --danger: #be123c;

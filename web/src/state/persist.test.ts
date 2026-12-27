@@ -28,9 +28,10 @@ const broken: StorageLike = {
 };
 
 describe("stored keys", () => {
-  it("allows only the two known keys", () => {
+  it("allows only the known keys", () => {
     expect(isStoredKey("commitsmith.repo")).toBe(true);
     expect(isStoredKey("commitsmith.theme")).toBe(true);
+    expect(isStoredKey("commitsmith.token")).toBe(true);
     expect(isStoredKey("commitsmith.other")).toBe(false);
   });
 });

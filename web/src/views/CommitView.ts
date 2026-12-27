@@ -1,7 +1,7 @@
 // The commit view: the commit bar on top, the working-copy file list and the
 // diff of the selected file below it.
 
-import { h } from "../dom";
+import { arrowsMoveRows, h } from "../dom";
 import type { FileDto, Snapshot } from "../api";
 import { fieldRow, textField } from "../components/field";
 import { panel } from "../components/panel";
@@ -20,6 +20,7 @@ function commitBar(snapshot: Snapshot): HTMLElement {
       class: "type-select",
       "data-focus": "type",
       title: "Typ",
+      "aria-label": "Typ",
       onchange: (event: Event) => {
         void act({ action: "pick_type", kind: (event.target as HTMLSelectElement).value });
       },
@@ -33,11 +34,17 @@ function commitBar(snapshot: Snapshot): HTMLElement {
   scopeInput.setAttribute("list", "scopes");
   scopeInput.classList.add("scope-input");
   scopeInput.setAttribute("placeholder", "scope");
+  scopeInput.setAttribute("aria-label", "Scope");
   const scopeHint = config.scopes.length > 0 ? "Vorschläge aus der Konfiguration" : "optional";
 
   const subject = textField("subject", form.subject);
   subject.classList.add("subject-input");
   subject.setAttribute("placeholder", "subject");
+  subject.setAttribute("aria-label", "Subject");
+  subject.setAttribute(
+    "title",
+    `max ${config.max_subject}, empfohlen ${config.recommended_subject}`,
+  );
 
   const severity = snapshot.issues.some((issue) => issue.severity === "error")
     ? "err"
@@ -112,10 +119,14 @@ function commitBar(snapshot: Snapshot): HTMLElement {
       : null,
     h("span", { class: "grow" }),
     snapshot.issues.length > 0
-      ? h("button", { onclick: () => void act({ action: "repair" }) }, "Reparieren")
+      ? h("button", { "data-focus": "commit:repair", onclick: () => void act({ action: "repair" }) }, "Reparieren")
       : null,
-    h("button", { onclick: () => void act({ action: "write" }) }, "Nur schreiben"),
-    h("button", { class: "primary", onclick: () => void act({ action: "commit" }) }, "Commit"),
+    h("button", { "data-focus": "commit:write", onclick: () => void act({ action: "write" }) }, "Nur schreiben"),
+    h(
+      "button",
+      { class: "primary", "data-focus": "commit:commit", onclick: () => void act({ action: "commit" }) },
+      "Commit",
+    ),
   );
 
   return h(
@@ -135,6 +146,9 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
   const letter = fileStatusLetter(file);
   const badgeClass =
     file.staged === "staged" ? "badge staged" : file.staged === "partial" ? "badge partial" : "badge";
+  const toggleStage = () => {
+    void act({ action: file.staged === "staged" ? "unstage" : "stage", paths });
+  };
   return h(
     "div",
     { class: "file-row" },
@@ -143,9 +157,19 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
       "button",
       {
         class: `list-row file-row-main${selected ? " selected" : ""}`,
-        title: `Diff laden: ${file.path}`,
+        role: "option",
+        "aria-selected": selected ? "true" : "false",
+        "data-list-row": true,
+        "data-focus": `file:${file.path}`,
+        title: `Diff laden: ${file.path} (Leertaste: ${file.staged === "staged" ? "unstagen" : "stagen"})`,
         onclick: () => {
           void act({ action: "diff", path: file.path, staged: file.index !== null });
+        },
+        onkeydown: (event: KeyboardEvent) => {
+          if (event.key === " ") {
+            event.preventDefault();
+            toggleStage();
+          }
         },
       },
       file.origin ? h("span", { class: "file-dir" }, `${file.origin} → `) : null,
@@ -158,6 +182,7 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
           "button",
           {
             class: "mini",
+            "data-focus": `file:stage:${file.path}`,
             title: "Datei stagen",
             onclick: () => {
               void act({ action: "stage", paths });
@@ -171,6 +196,7 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
           "button",
           {
             class: "mini",
+            "data-focus": `file:unstage:${file.path}`,
             title: "Datei unstagen",
             onclick: () => {
               void act({ action: "unstage", paths });
@@ -231,6 +257,7 @@ function filesPanel(snapshot: Snapshot): HTMLElement {
       "button",
       {
         class: "mini",
+        "data-focus": "files:stage-all",
         disabled: snapshot.files.length === 0,
         onclick: () => void act({ action: "stage", paths: allPaths }),
       },
@@ -240,6 +267,7 @@ function filesPanel(snapshot: Snapshot): HTMLElement {
       "button",
       {
         class: "mini",
+        "data-focus": "files:unstage-all",
         disabled: snapshot.files.length === 0,
         onclick: () => void act({ action: "unstage", paths: allPaths }),
       },
@@ -247,7 +275,12 @@ function filesPanel(snapshot: Snapshot): HTMLElement {
     ),
   );
 
-  const list = h("div", { class: "list file-list" });
+  const list = h("div", {
+    class: "list file-list",
+    role: "listbox",
+    "aria-label": "Dateien",
+    onkeydown: arrowsMoveRows,
+  });
   for (const file of filtered) {
     list.append(fileRow(file, snapshot.diff?.path === file.path));
   }

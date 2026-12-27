@@ -2,7 +2,7 @@
 // create row; the right panel shows the facts of the selected branch. Clicking
 // a row only selects it — checking out is an explicit button in the details.
 
-import { h } from "../dom";
+import { arrowsMoveRows, h } from "../dom";
 import type { BranchDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
 import { entryLabel, syncBadge } from "../format";
@@ -14,7 +14,10 @@ function branchRow(branch: BranchDto, selected: boolean): HTMLElement {
     "button",
     {
       class: `list-row${selected ? " selected" : ""}`,
-      "aria-pressed": selected ? "true" : "false",
+      role: "option",
+      "aria-selected": selected ? "true" : "false",
+      "data-list-row": true,
+      "data-focus": `branch:${branch.name}`,
       title: branch.head ? "aktueller Branch" : `${branch.name} auswählen`,
       onclick: () => {
         state.selectedBranch = branch.name;
@@ -64,6 +67,7 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
         "button",
         {
           class: selected.head ? "" : "primary",
+          "data-focus": `branch:checkout:${selected.name}`,
           disabled: selected.head,
           title: selected.head ? "aktueller Branch" : `zu ${selected.name} wechseln`,
           onclick: () => {
@@ -86,7 +90,12 @@ export function branchesView(snapshot: Snapshot): HTMLElement {
 
   const local = snapshot.branches.filter((branch) => !branch.remote);
   const remote = snapshot.branches.filter((branch) => branch.remote);
-  const list = h("div", { class: "list branch-list" });
+  const list = h("div", {
+    class: "list branch-list",
+    role: "listbox",
+    "aria-label": "Branches",
+    onkeydown: arrowsMoveRows,
+  });
   for (const branch of local) {
     list.append(branchRow(branch, selected?.name === branch.name));
   }
@@ -121,7 +130,7 @@ export function branchesView(snapshot: Snapshot): HTMLElement {
     "div",
     { class: "row create-row" },
     createInput,
-    h("button", { onclick: create }, "Anlegen"),
+    h("button", { "data-focus": "branch:create", onclick: create }, "Anlegen"),
   );
 
   return h(

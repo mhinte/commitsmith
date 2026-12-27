@@ -44,6 +44,16 @@ textarea {
   font-size: 13px;
 }
 
-.faint {
-  color: var(--text-faint);
+/* The brand mark: the SVG geometry fills a box sized by --mark-size. */
+.brand-mark,
+.logo-mark {
+  display: inline-flex;
+  flex: none;
+  width: var(--mark-size, 22px);
+  height: var(--mark-size, 22px);
+  line-height: 0;
+}
+
+.logo-mark {
+  vertical-align: middle;
 }

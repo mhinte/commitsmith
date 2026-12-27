@@ -1,7 +1,7 @@
 // Pure helpers for the working-copy file list: status letter, scope + text
 // filter, directory/file split. No DOM.
 
-import type { FileDto, FileState, StagedState } from "../../api";
+import type { FileDto, FileState } from "../../api";
 
 export type FileScope = "all" | "staged" | "open";
 
@@ -45,8 +45,4 @@ export function filterFiles(files: FileDto[], scope: FileScope, query: string): 
 export function splitPath(path: string): [string, string] {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return cut < 0 ? ["", path] : [path.slice(0, cut + 1), path.slice(cut + 1)];
-}
-
-export function isStaged(state: StagedState): boolean {
-  return state === "staged";
 }

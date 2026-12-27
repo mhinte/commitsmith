@@ -1,7 +1,7 @@
 // The one place that draws: rebuilds #app from the state, restores focus and
 // caret, mounts menus and dialogs, and keeps the page inert while a dialog is open.
 
-import { clear, focusedKey, h, caretOf, restoreFocus } from "./dom";
+import { clear, focusedKey, h, caretOf, findByFocusKey, restoreFocus } from "./dom";
 import { panel } from "./components/panel";
 import { pickerView } from "./features/browser/picker";
 import { tokenDialogView } from "./features/token/tokenDialog";
@@ -88,7 +88,7 @@ export function render(): void {
       field.focus({ preventScroll: true });
     }
   } else if (state.pendingFocus) {
-    const target = app.querySelector<HTMLElement>(`[data-focus="${state.pendingFocus}"]`);
+    const target = findByFocusKey(app, state.pendingFocus);
     state.pendingFocus = null;
     target?.focus({ preventScroll: true });
   } else if (state.menu) {

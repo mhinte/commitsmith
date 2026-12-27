@@ -2,6 +2,7 @@
 // with the three sections. Both read the shared state and request a redraw.
 
 import { h } from "../dom";
+import { logoMark } from "../assets/mark";
 import { menu, type MenuItem } from "../components/menu";
 import { openPicker } from "../features/browser/picker";
 import { syncBadge } from "../format";
@@ -138,7 +139,7 @@ export function topbar(): HTMLElement {
   return h(
     "header",
     { class: "topbar" },
-    h("div", { class: "brand" }, h("span", { class: "brand-mark", "aria-hidden": "true" }, "◈"), "commitsmith"),
+    h("div", { class: "brand" }, logoMark(24, "brand-mark"), h("span", { class: "brand-name" }, "commitsmith")),
     repoSelect(),
     branchInfo(),
     h("span", { class: "grow" }),

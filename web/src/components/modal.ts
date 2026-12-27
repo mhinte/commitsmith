@@ -39,6 +39,7 @@ export function modal(props: ModalProps): HTMLElement {
           "button",
           {
             class: "close",
+            "aria-label": "Schließen",
             "data-focus": `${props.id}:close`,
             title: "Schließen (Esc)",
             onclick: props.onClose,

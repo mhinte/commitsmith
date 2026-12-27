@@ -213,7 +213,8 @@ pre {
   padding: 2px 10px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: var(--surface-2);
+  /* Surface (not surface-2): ok/warn reach 4.5:1 on it in the light theme. */
+  background: var(--surface);
   color: var(--text-muted);
   max-width: 100%;
   overflow: hidden;
@@ -276,10 +277,14 @@ pre {
   z-index: 30;
 }
 
+/* Sibling of .menu-layer, so `absolute` resolves against .menu (the trigger).
+   The items are short; left-aligned keeps the popup inside the viewport even
+   for the right-most trigger. */
 .menu-popup {
   position: absolute;
+  z-index: 31;
   top: calc(100% + 6px);
-  right: 0;
+  left: 0;
   min-width: 200px;
   display: flex;
   flex-direction: column;

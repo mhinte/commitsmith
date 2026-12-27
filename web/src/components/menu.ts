@@ -14,8 +14,9 @@ export interface MenuItem {
 
 export interface MenuProps {
   id: string;
-  /** Visible text of the trigger; icon-only triggers pass a title/aria-label. */
+  /** Visible text of the trigger; icon-only triggers pass a glyph here. */
   label: string;
+  /** Accessible name of the trigger and label of the popup. */
   title: string;
   items: MenuItem[];
   open: boolean;
@@ -32,7 +33,11 @@ export function menuIndex(current: number, delta: number, count: number): number
 }
 
 function itemButtons(list: HTMLElement): HTMLButtonElement[] {
-  return [...list.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
+  return [
+    ...list.querySelectorAll<HTMLButtonElement>(
+      '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)',
+    ),
+  ];
 }
 
 export function menu(props: MenuProps): HTMLElement {
@@ -44,7 +49,7 @@ export function menu(props: MenuProps): HTMLElement {
       "aria-haspopup": "menu",
       "aria-expanded": props.open ? "true" : "false",
       title: props.title,
-      "aria-label": props.label,
+      "aria-label": props.title,
       onclick: () => props.onToggle(),
       onkeydown: (event: KeyboardEvent) => {
         if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
@@ -91,32 +96,31 @@ export function menu(props: MenuProps): HTMLElement {
         "button",
         {
           class: "menu-item",
-          role: "menuitem",
+          role: item.checked === undefined ? "menuitem" : "menuitemradio",
           "data-focus": `menu:${props.id}:${item.key}`,
           "aria-checked": item.checked === undefined ? undefined : item.checked ? "true" : "false",
           disabled: item.disabled,
           onclick: () => item.onSelect(),
         },
-        h("span", { class: "menu-icon" }, item.checked ? "●" : (item.icon ?? " ")),
+        h("span", { class: "menu-icon", "aria-hidden": "true" }, item.checked ? "●" : (item.icon ?? " ")),
         h("span", { class: "grow" }, item.label),
       ),
     );
   }
+  // The click-catcher layer is a sibling behind the popup, so the popup stays
+  // positioned against the trigger and not against the viewport.
   return h(
     "div",
     { class: "menu open" },
     trigger,
-    h(
-      "div",
-      {
-        class: "menu-layer",
-        onclick: (event: MouseEvent) => {
-          if (event.target === event.currentTarget) {
-            props.onClose();
-          }
-        },
+    h("div", {
+      class: "menu-layer",
+      onclick: (event: MouseEvent) => {
+        if (event.target === event.currentTarget) {
+          props.onClose();
+        }
       },
-      list,
-    ),
+    }),
+    list,
   );
 }

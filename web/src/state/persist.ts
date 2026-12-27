@@ -4,9 +4,9 @@
 
 export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-export type StoredKey = "commitsmith.repo" | "commitsmith.theme";
+export type StoredKey = "commitsmith.repo" | "commitsmith.theme" | "commitsmith.token";
 
-const KEYS: readonly StoredKey[] = ["commitsmith.repo", "commitsmith.theme"];
+const KEYS: readonly StoredKey[] = ["commitsmith.repo", "commitsmith.theme", "commitsmith.token"];
 
 export function isStoredKey(key: string): key is StoredKey {
   return (KEYS as readonly string[]).includes(key);

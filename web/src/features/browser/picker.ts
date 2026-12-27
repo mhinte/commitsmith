@@ -4,7 +4,7 @@
 
 import { api, messageOf } from "../../api";
 import { modal } from "../../components/modal";
-import { h } from "../../dom";
+import { arrowsMoveRows, h } from "../../dom";
 import { openRepo, requestRender, state } from "../../state/store";
 import { beginBrowse, openedPicker, settleBrowse } from "./pickerState";
 
@@ -14,6 +14,7 @@ export function pickerOpen(): boolean {
 }
 
 export async function openPicker(): Promise<void> {
+  state.menu = null;
   state.pickerSeq += 1;
   state.picker = openedPicker(state.pickerSeq);
   requestRender();
@@ -39,11 +40,13 @@ async function browseTo(path: string | null): Promise<void> {
 
 export function closePicker(): void {
   state.picker = null;
+  state.pendingFocus = "picker-open";
   requestRender();
 }
 
 function openPicked(path: string): void {
   state.picker = null;
+  state.pendingFocus = "picker-open";
   requestRender();
   void openRepo(path);
 }
@@ -70,6 +73,7 @@ export function pickerView(): HTMLElement {
   const up = h(
     "button",
     {
+      "data-focus": "picker:up",
       disabled: !current?.parent,
       onclick: () => {
         const parent = state.picker?.data?.parent;
@@ -83,6 +87,7 @@ export function pickerView(): HTMLElement {
   const go = h(
     "button",
     {
+      "data-focus": "picker:go",
       onclick: () => {
         const value = pathInput.value.trim();
         if (value) {
@@ -98,18 +103,31 @@ export function pickerView(): HTMLElement {
     ...(current?.roots ?? []).map((root) =>
       h(
         "button",
-        { class: "chip", title: `zu ${root} springen`, onclick: () => void browseTo(root) },
+        {
+          class: "chip",
+          "data-focus": `picker:root:${root}`,
+          title: `zu ${root} springen`,
+          onclick: () => void browseTo(root),
+        },
         root.split(/[\\/]/).filter(Boolean).pop() ?? root,
       ),
     ),
   );
-  const rows = h("div", { class: "list picker-list" });
+  const rows = h("div", {
+    class: "list picker-list",
+    role: "listbox",
+    "aria-label": "Unterordner",
+    onkeydown: arrowsMoveRows,
+  });
   for (const entry of current?.entries ?? []) {
     rows.append(
       h(
         "button",
         {
           class: "list-row",
+          role: "option",
+          "data-list-row": true,
+          "data-focus": `picker:entry:${entry.path}`,
           title: `in ${entry.name} wechseln`,
           onclick: () => void browseTo(entry.path),
         },
@@ -133,11 +151,12 @@ export function pickerView(): HTMLElement {
       ? h("span", { class: "badge accent" }, "Repository")
       : h("span", { class: "muted" }, "kein Repository"),
     h("span", { class: "grow" }),
-    h("button", { onclick: closePicker }, "Abbrechen"),
+    h("button", { "data-focus": "picker:cancel", onclick: closePicker }, "Abbrechen"),
     h(
       "button",
       {
         class: "primary",
+        "data-focus": "picker:open",
         disabled: !current?.repo,
         title: current?.repo ? "diesen Ordner als Repository öffnen" : "hier liegt kein Repository",
         onclick: () => {

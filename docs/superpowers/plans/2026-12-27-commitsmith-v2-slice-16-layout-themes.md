@@ -82,9 +82,10 @@ Laufzeit-Paket; CSS in `styles/{tokens,base,layout,components}.css` und
   Titel-`id`, Schließen-Knopf (data-focus `<id>:close`). `components/menu.ts`:
   `menu({ id, label, title, icon, items, open })` mit Auslöser
   (`aria-haspopup="menu"`, `aria-expanded`), Liste `role="menu"`, Einträge
-  `role="menuitem"` (`data-focus="menu:<id>:<key>"`), Pfeiltasten/Home/End mit
-  Wrap, Enter/Aktivierung, Escape; Klick außerhalb schließt (ein Dokument-
-  Listener auf `pointerdown` nur solange ein Menü offen ist). Reine
+  `data-focus="menu:<id>:<key>"`), Pfeiltasten/Home/End mit
+  Wrap, Enter/Aktivierung, Escape; Klick außerhalb schließt über eine
+  transparente `.menu-layer` **als Geschwister hinter dem Popup** (so bleibt das
+  Popup am Auslöser verankert). Reine
   Nachbarfunktion `menuIndex(current, delta, count)` + Test.
 - [x] **Task 4 — Store-Erweiterungen.** `state`: `themeMode` (aus
   `readThemeMode()`), `menu: string | null`, `pendingFocus: string | null`,
@@ -126,7 +127,7 @@ Laufzeit-Paket; CSS in `styles/{tokens,base,layout,components}.css` und
   (`selectedBranch`, initial Kopf-Branch), kein Checkout beim Klick.
 - [x] **Task 8 — History-Ansicht neu.** `views/HistoryView.ts` + reine
   `features/history/search.ts` (`filterEntries(entries, query)` über
-  `entryLabel`, Autor, Datum; Test). Links `History (n von total)` mit Suchfeld
+  `entryLabel` und Autor; Test). Links `History (n von total)` mit Suchfeld
   und Liste; rechts Detailkarte des gewählten Eintrags (Kurz-ID, Datum, Autor,
   `kind(scope): summary`, Mark-Hinweise) und darunter die aufklappbare
   Release-Karte (Basis-Umschalter, Headline, Text, „Notiz exportieren“).
@@ -136,8 +137,8 @@ Laufzeit-Paket; CSS in `styles/{tokens,base,layout,components}.css` und
 - [x] **Task 10 — Layout-CSS und Ansichts-CSS.** `layout.css`: `.topbar`,
   `.shell`, `.sidebar`, `.main`, `.commit-bar`, `.split` (Dateien 380 px /
   Rest), Breakpoint 1100 px (Sidebar 64 px), `max-width: 1680px`, Innenrand
-  24 px, `height: 100vh` mit scrollenden Spalten, klebende Topbar und
-  Commit-Leiste. `components.css`: Knöpfe, Felder, Badges, Chips, Menü,
+  24 px, `height: 100vh` mit scrollenden Spalten, feste Topbar (Flex-Kopf der
+  Shell) und klebende Commit-Leiste. `components.css`: Knöpfe, Felder, Badges, Chips, Menü,
   Modal, Laden-Balken. `views/commit.css`, `views/branches.css`,
   `views/history.css`. Alte Klassennamen werden ersetzt, nicht parallel geführt.
 - [x] **Task 11 — Verifikation.** `npm run build`, `npm test` (alle neuen und
@@ -164,3 +165,38 @@ Laufzeit-Paket; CSS in `styles/{tokens,base,layout,components}.css` und
 - Die Werkzeug-Details der Branches (letzte Commits anderer Branches) und
   Datei-Zählwerte (`+n −m`) kommen mit 17 (Serververtrag); 16 zeigt die
   vorhandenen Daten.
+
+## Review-Fixes (Verdikt: request changes)
+
+- **Menü-Popup unsichtbar (kritisch):** das Popup lag innerhalb der
+  `position: fixed`-Schicht und wurde dadurch an den Viewport unten/rechts
+  gehängt. Jetzt ist die `.menu-layer` ein Geschwister **hinter** dem Popup
+  (z-index 30/31), das Popup bleibt am `.menu`-Auslöser verankert.
+- **Kontrast:** helles `--on-accent` auf `#062a26` (dunkle Tinte auf
+  `--accent` = 6,17:1 statt weiß 2,49:1); `--text-faint` auf `#666c79` (hell)
+  bzw. `#878ea1` (dunkel), gemessen ≥ 4,5:1 auf `--bg`/`--surface`/`--surface-2`;
+  Chips liegen auf `--surface` statt `--surface-2` (ok/warn ≥ 4,5:1 in hell).
+- **Token-Dialog:** Fehler erscheint im Dialog (`role=alert`), die Eingabe
+  bleibt im Entwurf erhalten (`state.tokenDraft`, `oninput`), Fehler wird beim
+  Schließen gelöscht; Knöpfe `token:save`/`token:cancel`.
+- **Menü über Modal:** `openPicker` schließt ein offenes Menü; Picker gibt den
+  Fokus an `picker-open` zurück (`closePicker`/`openPicked` über
+  `pendingFocus`).
+- **Fokus auf Aktionen/Zeilen:** neue `data-focus`-Schlüssel für
+  Commit-Aktionen (`commit:commit/write/repair`), Dateizeilen und
+  Stage-Knöpfe (`file:<pfad>`, `file:stage:<pfad>`, `file:unstage:<pfad>`,
+  `files:stage-all`, `files:unstage-all`), Branches (`branch:<name>`,
+  `branch:checkout:<name>`, `branch:create`), History (`history:<id>`,
+  `history-basis:<basis>`, `history:export`), Picker (`picker:up/go/cancel/open`,
+  `picker:root:<root>`, `picker:entry:<pfad>`). `findByFocusKey` vergleicht
+  `dataset.focus` statt eines Attributselektors, damit Pfade mit `"` oder `\`
+  keine Auswahl zerbrechen; `pendingFocus` nutzt denselben Helfer.
+- **Listen mit Pfeiltasten:** Datei-, Branch-, History- und Picker-Liste sind
+  `role="listbox"` mit Zeilen `role="option"`/`aria-selected`, `[data-list-row]`
+  und `arrowsMoveRows`; Leertaste in der Dateizeile staget/entstaget.
+- **Nits:** `menuitemradio` bei Häkchen, Trigger-`aria-label` = sprechender
+  `title`, Schließen-Knopf `aria-label`, Eingaben mit `aria-label`,
+  `.diff-panel pre.diff-text` gewinnt gegen `.panel pre`, `applySystemTheme`
+  rendert nur bei geändertem Theme, fehlgeschlagenes Öffnen ohne Sitzung setzt
+  `chosenRepo` auf `null`, Token über `persist.ts` (Allowlist + try/catch),
+  toter Code entfernt (`isStaged`, `.faint`, `.file-row-main .grow`).

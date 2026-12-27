@@ -2,7 +2,7 @@
 // right the facts of the selected commit and the collapsible release card
 // (basis switch, plan text, export).
 
-import { h } from "../dom";
+import { arrowsMoveRows, h } from "../dom";
 import type { Basis, HistoryEntryDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
 import { filterEntries } from "../features/history/search";
@@ -56,6 +56,7 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
               "button",
               {
                 class: `mini${basis === active ? " primary" : ""}`,
+                "data-focus": `history-basis:${basis}`,
                 onclick: () => {
                   void act({ action: "history_basis", basis });
                 },
@@ -64,7 +65,11 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
             ),
           ),
           h("span", { class: "grow" }),
-          h("button", { onclick: () => void act({ action: "export" }) }, "Notiz exportieren"),
+          h(
+            "button",
+            { "data-focus": "history:export", onclick: () => void act({ action: "export" }) },
+            "Notiz exportieren",
+          ),
         ),
         plan
           ? h(
@@ -119,7 +124,12 @@ export function historyView(snapshot: Snapshot): HTMLElement {
     },
   });
 
-  const list = h("div", { class: "list history-list" });
+  const list = h("div", {
+    class: "list history-list",
+    role: "listbox",
+    "aria-label": "Commits",
+    onkeydown: arrowsMoveRows,
+  });
   for (const entry of filtered) {
     const mark = entry.mark ? entry.mark.severity : "—";
     const severity = entry.mark ? entry.mark.severity : "info";
@@ -128,6 +138,10 @@ export function historyView(snapshot: Snapshot): HTMLElement {
         "button",
         {
           class: `list-row${snapshot.history.selected === entry.id ? " selected" : ""}`,
+          role: "option",
+          "aria-selected": snapshot.history.selected === entry.id ? "true" : "false",
+          "data-list-row": true,
+          "data-focus": `history:${entry.id}`,
           onclick: () => {
             void act({ action: "history_select", id: entry.id });
           },

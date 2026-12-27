@@ -2,7 +2,7 @@
 // change it, and ask for a redraw through `requestRender()` — the renderer
 // registers itself via `setRerender`, so this module never imports the view layer.
 
-import { ApiError, api, messageOf, type Action, type RepoEntryDto, type Snapshot } from "../api";
+import { ApiError, api, messageOf, tokenValue, type Action, type RepoEntryDto, type Snapshot } from "../api";
 import type { PickerState } from "../features/browser/pickerState";
 import type { FileScope } from "../features/files/fileList";
 import { loadRaw, saveRaw, type StoredKey } from "./persist";
@@ -46,6 +46,9 @@ export interface State {
   /** The server answered 401: the optional token is needed before anything works. */
   needsToken: boolean;
   tokenDialog: boolean;
+  /** What is typed in the token dialog (kept on a failed validation). */
+  tokenDraft: string;
+  tokenError: string | null;
   /** Number of queued requests still running (drives the "lade …" bar). */
   busy: number;
 }
@@ -73,6 +76,8 @@ export const state: State = {
   releaseOpen: true,
   needsToken: false,
   tokenDialog: false,
+  tokenDraft: "",
+  tokenError: null,
   busy: 0,
 };
 
@@ -129,9 +134,7 @@ async function openRepoNow(path: string): Promise<void> {
   } catch (error) {
     recordError(error);
     // The previous session stays open; the selector points back at it.
-    if (state.snapshot) {
-      state.chosenRepo = state.snapshot.repo?.path ?? null;
-    }
+    state.chosenRepo = state.snapshot?.repo?.path ?? null;
   }
   requestRender();
 }
@@ -198,8 +201,12 @@ export function applySystemTheme(): void {
   if (state.themeMode !== "system") {
     return;
   }
-  state.theme = applyTheme(state.themeMode);
-  applyThemeColor(state.theme);
+  const theme = applyTheme(state.themeMode);
+  applyThemeColor(theme);
+  if (theme === state.theme) {
+    return;
+  }
+  state.theme = theme;
   requestRender();
 }
 
@@ -229,11 +236,15 @@ export function openTokenDialog(): void {
   state.menu = null;
   state.pendingFocus = null;
   state.tokenDialog = true;
+  state.tokenDraft = tokenValue();
+  state.tokenError = null;
   requestRender();
 }
 
 export function closeTokenDialog(): void {
   state.tokenDialog = false;
+  state.tokenError = null;
+  state.tokenDraft = "";
   state.pendingFocus = "menu:overflow:trigger";
   requestRender();
 }
