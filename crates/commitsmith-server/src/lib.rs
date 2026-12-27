@@ -5,6 +5,7 @@
 //! The default binding is loopback; beyond it the binary insists on a token.
 
 pub mod api;
+pub mod browse;
 pub mod guard;
 pub mod repos;
 pub mod routes;

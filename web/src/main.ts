@@ -5,6 +5,7 @@ import {
   messageOf,
   setToken,
   tokenValue,
+  type BrowseDto,
   type Action,
   type Basis,
   type BranchDto,
@@ -124,6 +125,197 @@ async function bootNow(): Promise<void> {
   render();
 }
 
+// --- repository dialog -------------------------------------------------------
+
+interface PickerState {
+  data: BrowseDto | null;
+  error: string | null;
+  loading: boolean;
+  /** What the path field shows: the typed value until a listing succeeds. */
+  input: string;
+}
+
+let picker: PickerState | null = null;
+/** Guards against an older listing answer overwriting a newer one. */
+let browseSeq = 0;
+
+// The dialog lists directories inside the server's browse roots. Listings are
+// read-only and go straight to the API; opening a picked repo uses openRepo.
+async function openPicker(): Promise<void> {
+  picker = { data: null, error: null, loading: true, input: "" };
+  render();
+  await browseTo(null);
+}
+
+async function browseTo(path: string | null): Promise<void> {
+  const seq = ++browseSeq;
+  const requested = path ?? picker?.input ?? "";
+  picker = { data: picker?.data ?? null, error: null, loading: true, input: requested };
+  render();
+  try {
+    const data = await api.browse(path ?? undefined);
+    if (seq === browseSeq && picker) {
+      picker = { data, error: null, loading: false, input: data.path };
+    }
+  } catch (error) {
+    if (seq === browseSeq && picker) {
+      picker = {
+        data: picker.data,
+        error: messageOf(error),
+        loading: false,
+        input: requested,
+      };
+    }
+  }
+  render();
+}
+
+function closePicker(): void {
+  picker = null;
+  render();
+}
+
+function openPicked(path: string): void {
+  picker = null;
+  render();
+  void openRepo(path);
+}
+
+function pickerView(): HTMLElement {
+  const current = picker?.data ?? null;
+  const pathInput = h("input", {
+    type: "text",
+    class: "grow",
+    "data-focus": "picker-path",
+    placeholder: "/pfad/zum/repo",
+    value: picker?.input || current?.path || "",
+    onkeydown: (event: KeyboardEvent) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const value = (event.target as HTMLInputElement).value.trim();
+        if (value) {
+          void browseTo(value);
+        }
+      }
+    },
+  });
+  const up = h(
+    "button",
+    {
+      disabled: !current?.parent,
+      onclick: () => {
+        const parent = picker?.data?.parent;
+        if (parent) {
+          void browseTo(parent);
+        }
+      },
+    },
+    "↑ Übergeordnet",
+  );
+  const go = h(
+    "button",
+    {
+      onclick: () => {
+        const value = pathInput.value.trim();
+        if (value) {
+          void browseTo(value);
+        }
+      },
+    },
+    "Anzeigen",
+  );
+  const roots = h(
+    "div",
+    { class: "row roots" },
+    ...(current?.roots ?? []).map((root) =>
+      h(
+        "button",
+        { class: "chip", title: `zu ${root} springen`, onclick: () => void browseTo(root) },
+        root.split(/[\\/]/).filter(Boolean).pop() ?? root,
+      ),
+    ),
+  );
+  const rows = h("div", { class: "list picker-list" });
+  for (const entry of current?.entries ?? []) {
+    rows.append(
+      h(
+        "button",
+        {
+          class: "list-row",
+          title: `in ${entry.name} wechseln`,
+          onclick: () => void browseTo(entry.path),
+        },
+        h("span", { class: "grow" }, `📁 ${entry.name}`),
+        entry.repo ? h("span", { class: "badge accent" }, "Repo") : null,
+      ),
+    );
+  }
+  if (current && current.entries.length === 0) {
+    rows.append(h("div", { class: "empty" }, "keine Unterordner"));
+  }
+  const note = picker?.error
+    ? h("div", { class: "banner error" }, picker.error)
+    : picker?.loading
+      ? h("div", { class: "hint" }, "lade …")
+      : null;
+  const footer = h(
+    "div",
+    { class: "row" },
+    current?.repo
+      ? h("span", { class: "badge accent" }, "Repository")
+      : h("span", { class: "muted" }, "kein Repository"),
+    h("span", { class: "grow" }),
+    h("button", { onclick: closePicker }, "Abbrechen"),
+    h(
+      "button",
+      {
+        class: "primary",
+        disabled: !current?.repo,
+        title: current?.repo ? "diesen Ordner als Repository öffnen" : "hier liegt kein Repository",
+        onclick: () => {
+          const path = picker?.data?.path;
+          if (path) {
+            openPicked(path);
+          }
+        },
+      },
+      "Öffnen",
+    ),
+  );
+  const backdrop = h(
+    "div",
+    {
+      class: "modal-backdrop",
+      onclick: (event: MouseEvent) => {
+        if (event.target === event.currentTarget) {
+          closePicker();
+        }
+      },
+    },
+    h(
+      "div",
+      { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "picker-title" },
+      h(
+        "div",
+        { class: "modal-head" },
+        h("h2", { id: "picker-title" }, "Repository wählen"),
+        h("button", { class: "close", title: "Schließen (Esc)", onclick: closePicker }, "×"),
+      ),
+      h("div", { class: "row" }, up, pathInput, go),
+      roots,
+      note,
+      rows,
+      h(
+        "div",
+        { class: "hint" },
+        "Nur Ordner innerhalb der Suchwurzeln erscheinen; versteckte Ordner (mit Punkt) per Pfad anspringen.",
+      ),
+      footer,
+    ),
+  );
+  return backdrop;
+}
+
 // --- pieces -----------------------------------------------------------------
 
 function panel(title: string, ...children: (Node | string | null)[]): HTMLElement {
@@ -219,7 +411,25 @@ function header(): HTMLElement {
   if (repos.length === 0) {
     select.append(h("option", { value: "" }, "keine Repositories"));
   }
-  if (state.chosenRepo && repos.some((repo) => repo.path === state.chosenRepo)) {
+  // A repo picked in the dialog need not be on the allowlist; show it anyway.
+  // A repo picked in the dialog need not be on the allowlist; show it anyway.
+  // The server compares paths canonically for `open`, so a differently spelled
+  // allowlist entry of the same repo is not listed twice.
+  const openRepoInfo = state.snapshot?.repo ?? null;
+  if (openRepoInfo && !repos.some((repo) => repo.open)) {
+    select.append(
+      h(
+        "option",
+        { value: openRepoInfo.path },
+        `${openRepoInfo.name} (${openRepoInfo.branch}) · offen`,
+      ),
+    );
+  }
+  if (
+    state.chosenRepo &&
+    (repos.some((repo) => repo.path === state.chosenRepo) ||
+      openRepoInfo?.path === state.chosenRepo)
+  ) {
     select.value = state.chosenRepo;
   }
   const openButton = h(
@@ -234,6 +444,15 @@ function header(): HTMLElement {
       },
     },
     "Öffnen",
+  );
+  const pickButton = h(
+    "button",
+    {
+      onclick: () => {
+        void openPicker();
+      },
+    },
+    "Repo wählen…",
   );
   const refresh = h(
     "button",
@@ -274,6 +493,7 @@ function header(): HTMLElement {
     h("h1", {}, "commitsmith"),
     select,
     openButton,
+    pickButton,
     refresh,
     tokenInput,
     h("span", { class: "repo-info" }, info),
@@ -627,21 +847,26 @@ function render(): void {
       : null;
   const selection = caret(active);
   clear(app);
-  app.append(header(), nav());
+  // While the dialog is open the page behind it is inert: no Tab stops, no clicks.
+  const page = h("div", { class: "page" }, header(), nav());
   if (state.error) {
-    app.append(h("div", { class: "banner error" }, state.error));
+    page.append(h("div", { class: "banner error" }, state.error));
   }
   const main = h("main");
   if (!state.snapshot) {
     const message =
       state.repos !== null && state.repos.length === 0
-        ? state.reposMessage ?? "no repositories configured"
+        ? `${state.reposMessage ?? "no repositories configured"} — wähle eins über „Repo wählen…“.`
         : "Wähle oben ein Repository und drücke Öffnen.";
     main.append(
       panel(
         "Repository",
         h("div", {}, message),
-        h("div", { class: "hint" }, "Repos kommen aus repos = [...] in der User-Config oder aus --repos / --repo."),
+        h(
+          "div",
+          { class: "hint" },
+          "Repos kommen aus repos = [...] in der User-Config, aus --repos / --repo oder über den Dialog „Repo wählen…“.",
+        ),
       ),
     );
   } else {
@@ -657,7 +882,11 @@ function render(): void {
       main.append(historyView(snapshot));
     }
   }
-  app.append(main);
+  page.append(main);
+  if (picker) {
+    page.setAttribute("inert", "");
+  }
+  app.append(page);
   if (focusKey) {
     const again = app.querySelector<HTMLElement>(`[data-focus="${focusKey}"]`);
     if (again) {
@@ -676,7 +905,24 @@ function render(): void {
       }
     }
   }
+  if (picker) {
+    app.append(pickerView());
+    // The dialog takes the keyboard: its path field unless focus already sits
+    // on a control inside the modal (after a listing, the old node is gone).
+    const field = app.querySelector<HTMLElement>('[data-focus="picker-path"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (field && !inside) {
+      field.focus({ preventScroll: true });
+    }
+  }
 }
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && picker) {
+    event.preventDefault();
+    closePicker();
+  }
+});
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {

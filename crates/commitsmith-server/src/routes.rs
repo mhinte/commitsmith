@@ -4,8 +4,8 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{OriginalUri, Request, State};
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{OriginalUri, Query, Request, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, HOST, REFERRER_POLICY, WWW_AUTHENTICATE,
 };
@@ -17,7 +17,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::{Action, ErrorBody, ReposDto, Snapshot};
+use crate::api::{Action, BrowseDto, ErrorBody, ReposDto, Snapshot};
 use crate::guard::Access;
 use crate::session::{Failure, SessionManager};
 use crate::web;
@@ -79,6 +79,7 @@ pub fn router_with_access(
     let api: Router = Router::new()
         .route("/health", get(health))
         .route("/repos", get(repos))
+        .route("/browse", get(browse))
         .route("/snapshot", get(snapshot))
         .route("/open", post(open))
         .route("/close", post(close))
@@ -250,6 +251,30 @@ async fn repos(State(manager): State<Shared>) -> Result<Json<ReposDto>, Refusal>
     Ok(Json(answer))
 }
 
+/// `GET /api/browse[?path=…]`: the repository dialog's listing of one
+/// directory inside the browse roots (default: the first root).
+async fn browse(
+    State(manager): State<Shared>,
+    query: Result<Query<BrowseQuery>, QueryRejection>,
+) -> Result<Json<BrowseDto>, Refusal> {
+    let Query(query) =
+        query.map_err(|error| Refusal(Failure::bad_request(format!("bad query: {error}"))))?;
+    // Copy the roots out of the lock first: a listing must not wait behind a
+    // long-running action (a commit hook, say).
+    let roots = tokio::task::spawn_blocking(move || {
+        let guard = manager
+            .lock()
+            .map_err(|_| Failure::internal("session lock poisoned"))?;
+        Ok::<_, Failure>(guard.roots().clone())
+    })
+    .await
+    .map_err(join_failure)??;
+    let listing = tokio::task::spawn_blocking(move || roots.listing(query.path.as_deref()))
+        .await
+        .map_err(join_failure)??;
+    Ok(Json(listing))
+}
+
 async fn snapshot(State(manager): State<Shared>) -> Result<Json<Snapshot>, Refusal> {
     let snapshot = tokio::task::spawn_blocking(move || {
         let guard = manager
@@ -268,6 +293,11 @@ async fn snapshot(State(manager): State<Shared>) -> Result<Json<Snapshot>, Refus
 #[derive(Debug, Deserialize)]
 struct OpenRequest {
     repo: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BrowseQuery {
+    path: Option<String>,
 }
 
 async fn open(
