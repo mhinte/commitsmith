@@ -1,0 +1,13 @@
+:root {
+  --bg: #11131a;
+  --panel: #1a1d27;
+  --panel-2: #222635;
+  --line: #2c3040;
+  --text: #e8e8ee;
+  --muted: #9aa0b4;
+  --accent: #5eead4;
+  --ok: #86efac;
+  --warn: #fcd34d;
+  --err: #fda4af;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

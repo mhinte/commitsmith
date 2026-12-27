@@ -1,0 +1,73 @@
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+header h1 {
+  font-size: 18px;
+  margin: 0 12px 0 0;
+  color: var(--accent);
+}
+
+header select {
+  min-width: 220px;
+}
+
+.token {
+  width: 120px;
+}
+
+.panel h2.subhead {
+  margin-top: 12px;
+}
+
+.repo-info {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+nav {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0;
+}
+
+nav button {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  padding: 6px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+nav button.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--panel);
+}
+
+main {
+  display: grid;
+  gap: 12px;
+}
+
+.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 760px) {
+  .split {
+    grid-template-columns: 1fr;
+  }
+  .field {
+    grid-template-columns: 1fr;
+  }
+}
