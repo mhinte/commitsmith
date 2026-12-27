@@ -42,9 +42,11 @@ commitsmith alias --remove   # wieder entfernen
 ## Server
 
 `commitsmith-server` bietet denselben Composer, Lint/Commit und die
-History/Release-Ansicht als lokale HTTP-API an — für eine spätere Weboberfläche,
-aber schon jetzt per `curl` nutzbar. Er bindet nur `127.0.0.1` (erst einmal kein
-Token, kein TLS, kein push/pull/fetch) und benutzt denselben Kern wie die TUI.
+History/Release-Ansicht als lokale HTTP-API an — für die PWA und per `curl`
+nutzbar. Er bindet standardmäßig `127.0.0.1:8787`; für LAN-Betrieb gibt es
+`--host` mit Token-Pflicht (siehe „Betrieb im LAN“). TLS terminiert ein Reverse
+Proxy davor; push/pull/fetch kann der Server nicht, und er benutzt denselben
+Kern wie die TUI.
 
 ```
 cargo run -p commitsmith-server -- --port 8787 --repo ~/repos/demo
@@ -103,6 +105,105 @@ curl -s -X POST http://127.0.0.1:8787/api/action -H 'content-type: application/j
   -d '{"action":"export"}'
 ```
 
+## Betrieb im LAN
+
+Der Server bindet ohne weitere Angaben `127.0.0.1`. Ein anderer `--host` (z. B.
+`0.0.0.0`) startet nur **mit Token-Datei** — ohne sie bricht der Start mit einer
+Meldung ab:
+
+```
+install -m 700 -d ~/.config/commitsmith
+openssl rand -hex 32 > ~/.config/commitsmith/token
+chmod 600 ~/.config/commitsmith/token
+commitsmith-server --host 0.0.0.0 --port 8787 \
+    --allowed-host unraid.lan \
+    --token-file ~/.config/commitsmith/token \
+    --repos "~/repos/a,~/repos/b"
+```
+
+- **Token:** Die Datei hält ein einzelnes Wort (Zeilenende erlaubt). Jede
+  `/api/*`-Route außer `/api/health` verlangt dann
+  `Authorization: Bearer <token>`; sonst antwortet der Server `401` mit
+  `WWW-Authenticate: Bearer` und `{"error":"unauthorized: a bearer token is
+  required"}` — auch für unbekannte API-Pfade (kein Routen-Leak). Der Vergleich
+  ist konstantzeitig (bei gleicher Länge; die Länge lässt sich unterscheiden);
+  der Token wird nie geloggt und nicht in die Startzeile geschrieben. Die Datei
+  darf nur sichtbares ASCII enthalten (Buchstaben, Ziffern, `- . _ ~ + / =`) —
+  alles andere würde zwar starten, aber nie passen. Die PWA hat dafür ein
+  Token-Feld in der Kopfzeile (bleibt im Browser gespeichert, `localStorage`).
+  Das statische Shell (`/`, Assets) bleibt frei zugänglich — es enthält keine
+  Repo-Daten — und wird mit strenger CSP (`default-src 'self'`), `nosniff` und
+  `no-referrer` ausgeliefert.
+- **Host-Prüfung (DNS-Rebinding):** Jenseits von Loopback gilt nur, was im
+  `Host`-Header als `localhost`, IP-Literal (`192.168.x.y:8787`, `[::1]:8787`)
+  oder als mit `--allowed-host` genannter Name kommt; sonst `403`
+  `{"error":"host not allowed"}`. Namen, unter denen du den Server im LAN
+  ansprichst, also mit `--allowed-host` eintragen.
+- **TLS/HTTPS:** Die PWA braucht einen Secure Context (Service Worker,
+  Installation) — das geht mit `localhost` oder HTTPS. Für LAN-Zugriff also ein
+  Reverse Proxy davor, z. B. Caddy:
+
+  ```
+  commitsmith.lan {
+      reverse_proxy 127.0.0.1:8787
+  }
+  ```
+
+  Der Proxy hält das Zertifikat; der Server bleibt auf `127.0.0.1` und braucht
+  kein Token. Ohne Proxy geht auch `localhost` plus SSH-Tunnel vom Handy
+  (`ssh -L 8787:127.0.0.1:8787 host`). Der Server selbst kann kein TLS.
+- **Container:** Das `Dockerfile` baut PWA und Server und packt beides in ein
+  schlankes Debian-Image mit `git` (Nicht-root-Benutzer, `web/` neben dem
+  Binary). Token und Repos werden gemountet:
+
+  ```
+  docker build -t commitsmith-server .
+  docker run -d --name commitsmith -p 8787:8787 \
+      -v ~/.config/commitsmith/token:/run/secrets/commitsmith-token:ro \
+      -v ~/repos:/repos \
+      commitsmith-server
+  ```
+
+  Als Compose:
+
+  ```yaml
+  services:
+    commitsmith:
+      build: .
+      ports: ["8787:8787"]
+      volumes:
+        - ~/.config/commitsmith/token:/run/secrets/commitsmith-token:ro
+        - ~/repos:/repos
+      restart: unless-stopped
+  ```
+
+  Zusätzliche Server-Flags (`--allowed-host`, weitere `--repos`) ersetzen das
+  `CMD` des Images — hinten anhängen bzw. in Compose `command:` schreiben:
+
+  ```
+  docker run ... commitsmith-server --host 0.0.0.0 --port 8787 --repos /repos \
+      --token-file /run/secrets/commitsmith-token --allowed-host unraid.lan
+  ```
+
+  **Git im Container:** Der Server ruft `git commit` auf. Dafür braucht git im
+  Container eine Identität (`user.name`/`user.email`) und Schreibrechte an den
+  Repos. Bewährt: Container mit `--user "$(id -u):$(id -g)"` starten (dann passt
+  der Eigentümer der gemounteten Repos, und git akzeptiert sie ohne
+  `safe.directory`-Eintrag) und die Git-Konfiguration hineinreichen:
+
+  ```
+  -v ~/.gitconfig:/home/commitsmith/.gitconfig:ro
+  ```
+
+  Alternativ die Identität repo-lokal setzen oder im gemounteten Git-Config
+  `safe.directory = /repos` eintragen.
+
+  **Stand:** Das Image ist bisher **nicht gebaut oder ausgeführt** (auf der
+  Entwicklungsmaschine läuft kein Docker-Daemon) und nicht Teil der CI. Geprüft
+  sind nur die beiden Schritte, die es ausführt: `npm run build` und
+  `cargo build --release --locked -p commitsmith-server`. Der Container selbst
+  ist ungeprüft — bitte beim ersten Einsatz Rückmeldung, was fehlt.
+
 ## PWA (Weboberfläche)
 
 Der Server liefert eine kleine PWA aus (`web/`, Vite + TypeScript, ohne
@@ -123,7 +224,9 @@ Dateien aus dem Web-Verzeichnis, unbekannte Client-Routen `index.html`
 (SPA-Fallback, nie für fehlende Assets). Ein Service Worker cached die Shell;
 Schreibzugriffe gehen nie offline. Im Browser gemerkt wird der zuletzt
 geöffnete Repo-Pfad (`localStorage`), automatisch geöffnet nur, wenn er in
-`/api/repos` steht.
+`/api/repos` steht. Läuft der Server mit Token, trägt das Feld „Token“ in der
+Kopfzeile den Bearer-Token ein (gespeichert in `localStorage`); ohne Token zeigt
+die Fehlerleiste die 401-Meldung des Servers.
 
 ## Releases
 

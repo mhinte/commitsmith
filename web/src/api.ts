@@ -154,6 +154,24 @@ export type Action =
   | { action: "diff"; path: string; staged: boolean }
   | { action: "refresh" };
 
+const TOKEN_KEY = "commitsmith.token";
+let token = localStorage.getItem(TOKEN_KEY) ?? "";
+
+/** The bearer token kept in this browser (empty in loopback mode). */
+export function tokenValue(): string {
+  return token;
+}
+
+/** Stores or clears the token; the server asks for it when bound beyond loopback. */
+export function setToken(value: string): void {
+  token = value.trim();
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -165,9 +183,16 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.authorization = `Bearer ${token}`;
+  }
+  if (body !== undefined) {
+    headers["content-type"] = "application/json";
+  }
   const response = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { "content-type": "application/json" },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
