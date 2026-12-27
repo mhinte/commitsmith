@@ -309,7 +309,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "commitsmith-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "conventional_commit_parser",
  "indexmap",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "commitsmith-server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "axum",
  "clap",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "commitsmith-tui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "commitsmith-core",
