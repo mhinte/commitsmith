@@ -116,3 +116,32 @@ commitsmith-server --repo ~/repos/demo
   401; `--host 0.0.0.0` ohne Token → Exit 2 mit Meldung; Browser: 401-Banner →
   Token eingeben → Repos laden, Öffnen → Formular (rev 0), Token bleibt nach
   Reload (localStorage).
+
+## Review-Fixes (Verdict: approve with comments; 0 kritische, 3 wichtige Befunde)
+
+- **Token-Datei header-sicher:** `read_token` akzeptiert nur noch sichtbares
+  ASCII (RFC-6750-Zeichen: Buchstaben, Ziffern, `- . _ ~ + / =`); Umlaute/BOM
+  werden mit klarer Meldung abgelehnt (vorher: Start ok, jeder Request 401).
+  Die PWA prüft das Token-Feld genauso, bevor sie speichert. Tests für Umlaut,
+  BOM und erlaubte Sonderzeichen.
+- **Host-Normalisierung strenger:** `[addr]`/`[addr]:port` nur mit gültigem
+  IPv6-Literal (Junk hinter `]` wird abgelehnt), abschließender Punkt (FQDN)
+  wird akzeptiert; Tests dafür.
+- **Container-Doku ehrlich + Git-Voraussetzungen:** Dockerfile-Kopf und README
+  sagen jetzt klar „nicht gebaut/ausgeführt, nicht in der CI“ (statt des
+  falschen Daemon-Grunds). README nennt Git-Identität (`user.name/email`),
+  Ownership/`safe.directory` (`--user "$(id -u):$(id -g)"`, `~/.gitconfig`
+  mounten) und wie `--allowed-host` das Image-CMD ersetzt.
+- **Nits umgesetzt:** `Access` mit redigiertem `Debug` (Token nie in `{:?}`);
+  Loopback-Regel an einer Stelle (`guard::for_binding`, aus `main` verschoben,
+  inkl. `::`/`::1`-Fällen); `/api//health`-Schlupfloch geschlossen (Health-
+  Ausnahme über `OriginalUri` exakt `/api/health`) und getestet; 401/403 mit
+  `Cache-Control: no-store`; statisches Shell mit CSP (`default-src 'self'`),
+  `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` (Inline-
+  Style im Vorschau-Titel durch CSS-Klasse ersetzt); `boot()` läuft jetzt in
+  derselben Promise-Kette wie Aktionen (`openRepoNow`/`bootNow`), damit
+  Token-Speichern und Klick nicht rennen; README sagt „konstantzeitig bei
+  gleicher Länge“; Tests für 405/OPTIONS ohne Token (401), 405 mit Token,
+  Shell/Asset unter falschem Host (403 + no-store), `/api//health`, CSP-Header.
+- **Nicht umgesetzt (Nits):** Docker-Build-Caching (Layer-Schnitt) und
+  HEALTHCHECK (bräuchte curl im Image); Token-Feld bleibt immer sichtbar.

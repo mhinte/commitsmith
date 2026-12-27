@@ -3,12 +3,12 @@
 //! `--token-file`).
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
 use commitsmith_core::infrastructure::config::Config;
-use commitsmith_server::guard::{self, Access};
+use commitsmith_server::guard;
 use commitsmith_server::repos::AllowList;
 use commitsmith_server::session::SessionManager;
 use commitsmith_server::shared;
@@ -46,28 +46,9 @@ struct Cli {
     allowed_hosts: Vec<String>,
 }
 
-/// The access checks for this start: a non-loopback binding without a token
-/// file is refused, and the token file must hold one word.
-fn access_for(
-    host: IpAddr,
-    token_file: Option<&Path>,
-    allowed_hosts: &[String],
-) -> Result<Access, String> {
-    if !host.is_loopback() && token_file.is_none() {
-        return Err(format!(
-            "binding {host} is not loopback: pass --token-file <path> so remote clients can authenticate"
-        ));
-    }
-    let token = match token_file {
-        Some(path) => Some(guard::read_token(path)?),
-        None => None,
-    };
-    Ok(Access::new(token, allowed_hosts.to_vec(), host))
-}
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let access = match access_for(cli.host, cli.token_file.as_deref(), &cli.allowed_hosts) {
+    let access = match guard::for_binding(cli.host, cli.token_file.as_deref(), &cli.allowed_hosts) {
         Ok(access) => access,
         Err(message) => {
             eprintln!("commitsmith-server: {message}");
@@ -169,7 +150,7 @@ mod tests {
 
     use clap::Parser;
 
-    use super::{Cli, DEFAULT_PORT, access_for};
+    use super::{Cli, DEFAULT_PORT};
     use std::net::{IpAddr, Ipv4Addr};
     use std::path::Path;
 
@@ -225,47 +206,5 @@ mod tests {
         assert_eq!(cli.token_file.as_deref(), Some(Path::new("tok")));
         assert_eq!(cli.allowed_hosts, vec!["nas.lan", "unraid.lan"]);
         assert!(Cli::try_parse_from(["commitsmith-server", "--host", "nowhere"]).is_err());
-    }
-
-    #[test]
-    fn loopback_starts_open_but_a_lan_binding_needs_a_token_file() {
-        let access = access_for(IpAddr::V4(Ipv4Addr::LOCALHOST), None, &[]).unwrap();
-        assert!(!access.has_token());
-        assert!(!access.checks_hosts());
-
-        let refused = access_for(IpAddr::V4(Ipv4Addr::UNSPECIFIED), None, &[]).unwrap_err();
-        assert!(refused.contains("--token-file"), "{refused}");
-        assert!(refused.contains("0.0.0.0"), "{refused}");
-
-        let dir = std::env::temp_dir().join(format!("commitsmith-main-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let token = dir.join("token");
-        std::fs::write(&token, "s3cret\n").unwrap();
-        let access = access_for(
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            Some(&token),
-            &["nas.lan".to_string()],
-        )
-        .unwrap();
-        assert!(access.has_token());
-        assert!(access.checks_hosts());
-        assert!(access.token_ok(Some("Bearer s3cret")));
-        assert!(access.host_ok(Some("nas.lan:8787")));
-        assert!(!access.host_ok(Some("evil.example")));
-
-        let empty = dir.join("empty");
-        std::fs::write(&empty, "").unwrap();
-        assert!(
-            access_for(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(&empty), &[])
-                .unwrap_err()
-                .contains("empty")
-        );
-        let missing = dir.join("missing");
-        assert!(
-            access_for(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(&missing), &[])
-                .unwrap_err()
-                .contains("cannot read")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

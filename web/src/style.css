@@ -52,6 +52,10 @@ header select {
   width: 120px;
 }
 
+.panel h2.subhead {
+  margin-top: 12px;
+}
+
 .repo-info {
   color: var(--muted);
   font-family: var(--mono);

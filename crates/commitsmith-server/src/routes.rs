@@ -5,8 +5,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, HOST, WWW_AUTHENTICATE};
+use axum::extract::{OriginalUri, Request, State};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, HOST, REFERRER_POLICY, WWW_AUTHENTICATE,
+};
 use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -107,10 +109,17 @@ pub fn router_with_access(
 
 /// `Authorization: Bearer <token>` on everything under `/api` except health.
 async fn require_token(State(access): State<Access>, request: Request, next: Next) -> Response {
-    // The layer sits inside the `/api` nest: keep the full-path spelling as a fallback.
-    let path = request.uri().path();
-    let health = path == "/health" || path == "/api/health";
-    if health || !access.has_token() {
+    if !access.has_token() {
+        return next.run(request).await;
+    }
+    // The layer sits inside the `/api` nest: the original URI tells the exact
+    // `/api/health` from look-alikes such as `/api//health` (which axum strips
+    // to the same inner path and which must stay behind the token).
+    let health = match request.extensions().get::<OriginalUri>() {
+        Some(original) => original.0.path() == "/api/health",
+        None => request.uri().path() == "/health",
+    };
+    if health {
         return next.run(request).await;
     }
     let header = request
@@ -122,7 +131,7 @@ async fn require_token(State(access): State<Access>, request: Request, next: Nex
     }
     (
         StatusCode::UNAUTHORIZED,
-        [(WWW_AUTHENTICATE, "Bearer")],
+        [(WWW_AUTHENTICATE, "Bearer"), (CACHE_CONTROL, "no-store")],
         Json(ErrorBody::new("unauthorized: a bearer token is required")),
     )
         .into_response()
@@ -140,6 +149,7 @@ async fn require_host(State(access): State<Access>, request: Request, next: Next
     }
     (
         StatusCode::FORBIDDEN,
+        [(CACHE_CONTROL, "no-store")],
         Json(ErrorBody::new("host not allowed")),
     )
         .into_response()
@@ -181,6 +191,18 @@ async fn web_fallback(
                     } else {
                         "no-cache"
                     },
+                ),
+                // The shell holds no inline script or style. A strict policy bounds
+                // what an injected string could ever do; the token lives in this
+                // origin's localStorage.
+                (
+                    CONTENT_SECURITY_POLICY,
+                    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+                ),
+                (REFERRER_POLICY, "no-referrer"),
+                (
+                    axum::http::header::HeaderName::from_static("x-content-type-options"),
+                    "nosniff",
                 ),
             ],
             bytes,

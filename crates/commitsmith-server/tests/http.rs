@@ -520,6 +520,42 @@ async fn send(
     (status, challenge, json)
 }
 
+/// Status and all response headers of a plain GET without a body.
+async fn headers_of(
+    router: &axum::Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, Vec<(String, String)>) {
+    let mut request = Request::builder().uri(uri);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = router
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_string(),
+                value.to_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    (status, headers)
+}
+
+fn find<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
 #[tokio::test]
 async fn the_api_asks_for_the_bearer_token_but_health_and_shell_stay_open() {
     let web_dir = scratch("auth-web");
@@ -558,10 +594,21 @@ async fn the_api_asks_for_the_bearer_token_but_health_and_shell_stay_open() {
     let (status, _, _) = send(&router, "GET", "/api/snapshot", &[], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Unknown API paths answer 401 too, not 404: no route list leaks.
-    for uri in ["/api/nope", "/api", "/api/"] {
+    // No Cache-Control caching of a refused answer.
+    let (status, headers) = headers_of(&router, "/api/repos", &[]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(find(&headers, "cache-control"), Some("no-store"));
+    assert_eq!(find(&headers, "www-authenticate"), Some("Bearer"));
+
+    // Unknown API paths answer 401 too, not 404: no route list leaks; look-alike
+    // health spellings and wrong methods stay behind the token as well.
+    for uri in ["/api/nope", "/api", "/api/", "/api//health", "/api/health/"] {
         let (status, _, _) = send(&router, "GET", uri, &[], None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    for method in ["POST", "OPTIONS"] {
+        let (status, _, _) = send(&router, method, "/api/repos", &[], None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method}");
     }
 
     // The right token passes; after that an unknown API path is the usual JSON 404.
@@ -585,6 +632,16 @@ async fn the_api_asks_for_the_bearer_token_but_health_and_shell_stay_open() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json["error"], "not found");
+    let (status, _, json) = send(
+        &router,
+        "POST",
+        "/api/repos",
+        &[("authorization", "Bearer s3cret")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(json["error"], "method not allowed");
 
     // Health and the PWA shell stay readable without a token.
     let (status, _, json) = send(&router, "GET", "/api/health", &[], None).await;
@@ -592,11 +649,26 @@ async fn the_api_asks_for_the_bearer_token_but_health_and_shell_stay_open() {
     assert_eq!(json["status"], "ok");
     let (status, _, _) = send(&router, "GET", "/", &[], None).await;
     assert_eq!(status, StatusCode::OK);
+    // The shell carries a strict policy and is not cached.
+    let (status, headers) = headers_of(&router, "/", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        find(&headers, "content-security-policy")
+            .is_some_and(|value| value.starts_with("default-src 'self'")),
+        "{headers:?}"
+    );
+    assert_eq!(find(&headers, "referrer-policy"), Some("no-referrer"));
+    assert_eq!(find(&headers, "x-content-type-options"), Some("nosniff"));
+    assert_eq!(find(&headers, "cache-control"), Some("no-cache"));
     let _ = std::fs::remove_dir_all(&web_dir);
 }
 
 #[tokio::test]
 async fn beyond_loopback_only_allowed_hosts_reach_the_server() {
+    let web_dir = scratch("host-web");
+    std::fs::write(web_dir.join("index.html"), "<title>commitsmith</title>").unwrap();
+    std::fs::create_dir_all(web_dir.join("assets")).unwrap();
+    std::fs::write(web_dir.join("assets/app.js"), "console.log(1)").unwrap();
     let access = Access::new(
         Some("s3cret".to_string()),
         vec!["nas.lan".to_string()],
@@ -604,7 +676,7 @@ async fn beyond_loopback_only_allowed_hosts_reach_the_server() {
     );
     let router = router_with_access(
         shared(SessionManager::new(AllowList::new(&[])).with_config(Config::conventional())),
-        None,
+        Some(web_dir.clone()),
         &access,
     );
     let token = [("authorization", "Bearer s3cret")];
@@ -650,4 +722,23 @@ async fn beyond_loopback_only_allowed_hosts_reach_the_server() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+
+    // The host check also guards the static shell and its assets; a refused
+    // answer is not cached.
+    let (status, _, _) = send(&router, "GET", "/", &[("host", "evil.example")], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, headers) =
+        headers_of(&router, "/assets/app.js", &[("host", "evil.example")]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(find(&headers, "cache-control"), Some("no-store"));
+    let (status, _, _) = send(
+        &router,
+        "GET",
+        "/assets/app.js",
+        &[("host", "nas.lan:8787")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&web_dir);
 }

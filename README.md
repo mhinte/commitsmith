@@ -126,10 +126,14 @@ commitsmith-server --host 0.0.0.0 --port 8787 \
   `Authorization: Bearer <token>`; sonst antwortet der Server `401` mit
   `WWW-Authenticate: Bearer` und `{"error":"unauthorized: a bearer token is
   required"}` — auch für unbekannte API-Pfade (kein Routen-Leak). Der Vergleich
-  ist konstantzeitig; der Token wird nie geloggt und nicht in die Startzeile
-  geschrieben. Die PWA hat dafür ein Token-Feld in der Kopfzeile (bleibt im
-  Browser gespeichert, `localStorage`). Das statische Shell (`/`, Assets) bleibt
-  frei zugänglich — es enthält keine Repo-Daten.
+  ist konstantzeitig (bei gleicher Länge; die Länge lässt sich unterscheiden);
+  der Token wird nie geloggt und nicht in die Startzeile geschrieben. Die Datei
+  darf nur sichtbares ASCII enthalten (Buchstaben, Ziffern, `- . _ ~ + / =`) —
+  alles andere würde zwar starten, aber nie passen. Die PWA hat dafür ein
+  Token-Feld in der Kopfzeile (bleibt im Browser gespeichert, `localStorage`).
+  Das statische Shell (`/`, Assets) bleibt frei zugänglich — es enthält keine
+  Repo-Daten — und wird mit strenger CSP (`default-src 'self'`), `nosniff` und
+  `no-referrer` ausgeliefert.
 - **Host-Prüfung (DNS-Rebinding):** Jenseits von Loopback gilt nur, was im
   `Host`-Header als `localhost`, IP-Literal (`192.168.x.y:8787`, `[::1]:8787`)
   oder als mit `--allowed-host` genannter Name kommt; sonst `403`
@@ -173,8 +177,32 @@ commitsmith-server --host 0.0.0.0 --port 8787 \
       restart: unless-stopped
   ```
 
-  Das Image wird in dieser Ausbaustufe nicht in der CI gebaut (kein
-  Docker-Daemon); die Anleitung ist der geprüfte Weg.
+  Zusätzliche Server-Flags (`--allowed-host`, weitere `--repos`) ersetzen das
+  `CMD` des Images — hinten anhängen bzw. in Compose `command:` schreiben:
+
+  ```
+  docker run ... commitsmith-server --host 0.0.0.0 --port 8787 --repos /repos \
+      --token-file /run/secrets/commitsmith-token --allowed-host unraid.lan
+  ```
+
+  **Git im Container:** Der Server ruft `git commit` auf. Dafür braucht git im
+  Container eine Identität (`user.name`/`user.email`) und Schreibrechte an den
+  Repos. Bewährt: Container mit `--user "$(id -u):$(id -g)"` starten (dann passt
+  der Eigentümer der gemounteten Repos, und git akzeptiert sie ohne
+  `safe.directory`-Eintrag) und die Git-Konfiguration hineinreichen:
+
+  ```
+  -v ~/.gitconfig:/home/commitsmith/.gitconfig:ro
+  ```
+
+  Alternativ die Identität repo-lokal setzen oder im gemounteten Git-Config
+  `safe.directory = /repos` eintragen.
+
+  **Stand:** Das Image ist bisher **nicht gebaut oder ausgeführt** (auf der
+  Entwicklungsmaschine läuft kein Docker-Daemon) und nicht Teil der CI. Geprüft
+  sind nur die beiden Schritte, die es ausführt: `npm run build` und
+  `cargo build --release --locked -p commitsmith-server`. Der Container selbst
+  ist ungeprüft — bitte beim ersten Einsatz Rückmeldung, was fehlt.
 
 ## PWA (Weboberfläche)
 

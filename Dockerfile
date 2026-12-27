@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
 # Builds the PWA and the server, then packs both into a slim runtime image.
-# The CI does not build this image (no Docker daemon there); see README
-# "Betrieb im LAN" for the run command and the expected mounts.
+# STATUS: unverified — this image has not been built or run yet (no Docker
+# daemon on the dev host) and CI has no job for it. Its two build commands
+# (npm run build, cargo build --release --locked -p commitsmith-server) are
+# covered by the gate. See README "Betrieb im LAN" for run command, mounts,
+# git identity/ownership notes and how to pass extra flags such as --allowed-host.
 
 FROM node:22-bookworm-slim AS web
 WORKDIR /src/web

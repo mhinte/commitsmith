@@ -69,21 +69,29 @@ function act(action: Action): Promise<void> {
   });
 }
 
-function openRepo(path: string): Promise<void> {
-  return enqueue(async () => {
-    try {
-      state.snapshot = await api.open(path);
-      localStorage.setItem(LAST_REPO_KEY, path);
-      state.chosenRepo = path;
-      state.error = null;
-    } catch (error) {
-      state.error = messageOf(error);
-    }
-    render();
-  });
+async function openRepoNow(path: string): Promise<void> {
+  try {
+    state.snapshot = await api.open(path);
+    localStorage.setItem(LAST_REPO_KEY, path);
+    state.chosenRepo = path;
+    state.error = null;
+  } catch (error) {
+    state.error = messageOf(error);
+  }
+  render();
 }
 
-async function boot(): Promise<void> {
+function openRepo(path: string): Promise<void> {
+  return enqueue(() => openRepoNow(path));
+}
+
+// boot runs inside the same chain as every action: entering a token and
+// clicking a button right after must not overlap with a running request.
+function boot(): Promise<void> {
+  return enqueue(bootNow);
+}
+
+async function bootNow(): Promise<void> {
   // A fresh start forgets the last banner (e.g. the 401 before a token was entered).
   state.error = null;
   try {
@@ -109,7 +117,7 @@ async function boot(): Promise<void> {
   const valid = (state.repos ?? []).filter((entry) => entry.error === null);
   const listedLast = valid.find((entry) => entry.path === last);
   if (!state.snapshot && listedLast) {
-    await openRepo(listedLast.path);
+    await openRepoNow(listedLast.path);
     return;
   }
   state.chosenRepo = state.chosenRepo ?? listedLast?.path ?? valid[0]?.path ?? null;
@@ -247,7 +255,13 @@ function header(): HTMLElement {
     title: "Bearer-Token für den LAN-Betrieb; bleibt in diesem Browser gespeichert",
     value: tokenValue(),
     onchange: (event: Event) => {
-      setToken((event.target as HTMLInputElement).value);
+      const raw = (event.target as HTMLInputElement).value.trim();
+      if (raw && !/^[\x21-\x7e]+$/.test(raw)) {
+        state.error = "Token: nur sichtbares ASCII (Buchstaben, Ziffern, - . _ ~ + / =)";
+        render();
+        return;
+      }
+      setToken(raw);
       void boot();
     },
   });
@@ -384,7 +398,7 @@ function commitView(snapshot: Snapshot): HTMLElement {
       ),
     ),
     h("div", { class: "row" }, reuseSelect),
-    h("h2", { style: "margin-top:12px" }, "Vorschau"),
+    h("h2", { class: "subhead" }, "Vorschau"),
     h("pre", {}, previewText(form)),
   );
 
