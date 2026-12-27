@@ -848,9 +848,11 @@ async fn the_repository_dialog_browses_inside_its_roots_and_opens_a_picked_repo(
     let body = serde_json::json!({"repo": demo.display().to_string()}).to_string();
     let (status, snapshot) = call(&router, "POST", "/api/open", Some(&body)).await;
     assert_eq!(status, StatusCode::OK, "{snapshot}");
+    // git reports `C:/…` on Windows while canonicalize adds the `\\?\` prefix:
+    // compare the canonical forms, not the spellings.
     assert_eq!(
-        snapshot["repo"]["path"],
-        canonical_demo.display().to_string()
+        std::fs::canonicalize(snapshot["repo"]["path"].as_str().unwrap()).unwrap(),
+        canonical_demo
     );
 
     // … but only as a repository root: a subdirectory of it is refused as before.
