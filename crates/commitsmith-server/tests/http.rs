@@ -1,12 +1,15 @@
 //! The HTTP contract: health, repository list, open/close, snapshot, actions.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use commitsmith_core::infrastructure::config::Config;
 use commitsmith_core::infrastructure::process::git;
+use commitsmith_server::guard::Access;
 use commitsmith_server::repos::AllowList;
+use commitsmith_server::router_with_access;
 use commitsmith_server::session::SessionManager;
 use commitsmith_server::shared;
 use http_body_util::BodyExt;
@@ -477,4 +480,174 @@ async fn opening_a_second_repository_closes_the_first() {
     assert_eq!(json["repos"][1]["open"], true);
     let _ = std::fs::remove_dir_all(first);
     let _ = std::fs::remove_dir_all(second);
+}
+
+/// Sends a request with extra headers and returns status, the
+/// `WWW-Authenticate` header (when present) and the JSON (or text) body.
+async fn send(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (StatusCode, Option<String>, serde_json::Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request
+        .body(match body {
+            Some(text) => Body::from(text.to_string()),
+            None => Body::empty(),
+        })
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let challenge = response
+        .headers()
+        .get("www-authenticate")
+        .map(|value| value.to_str().unwrap().to_string());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into()))
+    };
+    (status, challenge, json)
+}
+
+#[tokio::test]
+async fn the_api_asks_for_the_bearer_token_but_health_and_shell_stay_open() {
+    let web_dir = scratch("auth-web");
+    std::fs::write(web_dir.join("index.html"), "<title>commitsmith</title>").unwrap();
+    let access = Access::new(
+        Some("s3cret".to_string()),
+        Vec::new(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    );
+    let router = router_with_access(
+        shared(SessionManager::new(AllowList::new(&[])).with_config(Config::conventional())),
+        Some(web_dir.clone()),
+        &access,
+    );
+
+    // No token: 401 with the JSON error shape and the bearer challenge.
+    let (status, challenge, json) = send(&router, "GET", "/api/repos", &[], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(challenge.as_deref(), Some("Bearer"));
+    assert!(
+        json["error"].as_str().unwrap().contains("unauthorized"),
+        "{json}"
+    );
+    // A wrong token is refused the same way; a write without a token changes nothing.
+    let (status, _, _) = send(
+        &router,
+        "GET",
+        "/api/repos",
+        &[("authorization", "Bearer wrong")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = send(&router, "POST", "/api/open", &[], Some("{}")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = send(&router, "GET", "/api/snapshot", &[], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Unknown API paths answer 401 too, not 404: no route list leaks.
+    for uri in ["/api/nope", "/api", "/api/"] {
+        let (status, _, _) = send(&router, "GET", uri, &[], None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+
+    // The right token passes; after that an unknown API path is the usual JSON 404.
+    let (status, _, json) = send(
+        &router,
+        "GET",
+        "/api/repos",
+        &[("authorization", "Bearer s3cret")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json["repos"].is_array(), "{json}");
+    let (status, _, json) = send(
+        &router,
+        "GET",
+        "/api/nope",
+        &[("authorization", "Bearer s3cret")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["error"], "not found");
+
+    // Health and the PWA shell stay readable without a token.
+    let (status, _, json) = send(&router, "GET", "/api/health", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ok");
+    let (status, _, _) = send(&router, "GET", "/", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&web_dir);
+}
+
+#[tokio::test]
+async fn beyond_loopback_only_allowed_hosts_reach_the_server() {
+    let access = Access::new(
+        Some("s3cret".to_string()),
+        vec!["nas.lan".to_string()],
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    );
+    let router = router_with_access(
+        shared(SessionManager::new(AllowList::new(&[])).with_config(Config::conventional())),
+        None,
+        &access,
+    );
+    let token = [("authorization", "Bearer s3cret")];
+
+    // A foreign name is refused even with the right token (DNS rebinding).
+    for headers in [
+        vec![("host", "evil.example")],
+        vec![("host", "evil.example:8787"), token[0]],
+    ] {
+        let (status, _, json) = send(&router, "GET", "/api/health", &headers, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+        assert_eq!(json["error"], "host not allowed");
+    }
+    // Without a Host header there is nothing to check and nothing is served.
+    let (status, _, _) = send(&router, "GET", "/api/health", &[], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    for host in [
+        "nas.lan:8787",
+        "192.168.1.20:8787",
+        "[::1]:8787",
+        "localhost:8787",
+    ] {
+        let (status, _, _) = send(&router, "GET", "/api/health", &[("host", host)], None).await;
+        assert_eq!(status, StatusCode::OK, "{host}");
+    }
+    // The host check comes before the token: allowed host, no token → 401.
+    let (status, _, _) = send(
+        &router,
+        "GET",
+        "/api/repos",
+        &[("host", "nas.lan:8787")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = send(
+        &router,
+        "GET",
+        "/api/repos",
+        &[("host", "nas.lan:8787"), token[0]],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

@@ -48,6 +48,10 @@ header select {
   min-width: 220px;
 }
 
+.token {
+  width: 120px;
+}
+
 .repo-info {
   color: var(--muted);
   font-family: var(--mono);

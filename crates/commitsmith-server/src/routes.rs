@@ -1,11 +1,14 @@
-//! The HTTP surface: the action protocol on loopback.
+//! The HTTP surface: the action protocol, open on loopback and behind a bearer
+//! token and Host check beyond it (see [`crate::guard`]).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{Request, State};
+use axum::http::header::{AUTHORIZATION, HOST, WWW_AUTHENTICATE};
 use axum::http::{Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
@@ -13,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{Action, ErrorBody, ReposDto, Snapshot};
+use crate::guard::Access;
 use crate::session::{Failure, SessionManager};
 use crate::web;
 
@@ -56,8 +60,20 @@ pub fn router(manager: Shared) -> Router {
 
 /// The router with an optional built PWA: `/api/*` stays JSON (also its 404s),
 /// every other path is served from `web` with a fallback to `index.html` for
-/// client-side routes.
+/// client-side routes. This is the open loopback mode (no token, no Host check).
 pub fn router_with_web(manager: Shared, web: Option<std::path::PathBuf>) -> Router {
+    router_with_access(manager, web, &Access::open())
+}
+
+/// The router with the checks of `access`: a configured token guards every
+/// `/api/*` route except `/api/health` (unknown API paths answer 401 like the
+/// others — no route list leaks), and beyond loopback the `Host` header must be
+/// allowed. The PWA shell and its assets stay readable: they hold no repo data.
+pub fn router_with_access(
+    manager: Shared,
+    web: Option<std::path::PathBuf>,
+    access: &Access,
+) -> Router {
     let api: Router = Router::new()
         .route("/health", get(health))
         .route("/repos", get(repos))
@@ -67,15 +83,66 @@ pub fn router_with_web(manager: Shared, web: Option<std::path::PathBuf>) -> Rout
         .route("/action", post(action))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
+        .layer(middleware::from_fn_with_state(
+            access.clone(),
+            require_token,
+        ))
         .with_state(manager);
     let pages: Router = Router::new().fallback(web_fallback).with_state(web);
-    Router::new()
-        // The bare prefix is not handed to the nested router; it must be the
-        // JSON 404 too, never the SPA entry.
+    // The bare prefix is not handed to the nested router; it must be the JSON
+    // 404 too, never the SPA entry — and behind the same token check.
+    let bare: Router = Router::new()
         .route("/api", any(not_found))
         .route("/api/", any(not_found))
+        .layer(middleware::from_fn_with_state(
+            access.clone(),
+            require_token,
+        ));
+    Router::new()
+        .merge(bare)
         .nest("/api", api)
         .fallback_service(pages)
+        .layer(middleware::from_fn_with_state(access.clone(), require_host))
+}
+
+/// `Authorization: Bearer <token>` on everything under `/api` except health.
+async fn require_token(State(access): State<Access>, request: Request, next: Next) -> Response {
+    // The layer sits inside the `/api` nest: keep the full-path spelling as a fallback.
+    let path = request.uri().path();
+    let health = path == "/health" || path == "/api/health";
+    if health || !access.has_token() {
+        return next.run(request).await;
+    }
+    let header = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    if access.token_ok(header) {
+        return next.run(request).await;
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        [(WWW_AUTHENTICATE, "Bearer")],
+        Json(ErrorBody::new("unauthorized: a bearer token is required")),
+    )
+        .into_response()
+}
+
+/// DNS rebinding: beyond loopback only `localhost`, IP literals and
+/// `--allowed-host` names pass.
+async fn require_host(State(access): State<Access>, request: Request, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(HOST)
+        .and_then(|value| value.to_str().ok());
+    if access.host_ok(host) {
+        return next.run(request).await;
+    }
+    (
+        StatusCode::FORBIDDEN,
+        Json(ErrorBody::new("host not allowed")),
+    )
+        .into_response()
 }
 
 /// Serves a file from the web directory, the SPA entry for client-side routes,

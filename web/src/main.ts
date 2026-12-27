@@ -3,6 +3,8 @@ import {
   ApiError,
   api,
   messageOf,
+  setToken,
+  tokenValue,
   type Action,
   type Basis,
   type BranchDto,
@@ -82,6 +84,8 @@ function openRepo(path: string): Promise<void> {
 }
 
 async function boot(): Promise<void> {
+  // A fresh start forgets the last banner (e.g. the 401 before a token was entered).
+  state.error = null;
   try {
     const repos = await api.repos();
     state.repos = repos.repos;
@@ -233,6 +237,20 @@ function header(): HTMLElement {
     },
     "Aktualisieren",
   );
+  // Optional bearer token: only a server bound beyond loopback asks for it.
+  // Saving it reloads the repos and snapshot, so a 401 banner clears at once.
+  const tokenInput = h("input", {
+    type: "password",
+    class: "token",
+    "data-focus": "token",
+    placeholder: "Token",
+    title: "Bearer-Token für den LAN-Betrieb; bleibt in diesem Browser gespeichert",
+    value: tokenValue(),
+    onchange: (event: Event) => {
+      setToken((event.target as HTMLInputElement).value);
+      void boot();
+    },
+  });
   const info = state.snapshot?.repo
     ? `${state.snapshot.repo.name} · ${state.snapshot.repo.branch} · rev ${state.snapshot.revision}`
     : "kein Repo offen";
@@ -243,6 +261,7 @@ function header(): HTMLElement {
     select,
     openButton,
     refresh,
+    tokenInput,
     h("span", { class: "repo-info" }, info),
   );
 }
