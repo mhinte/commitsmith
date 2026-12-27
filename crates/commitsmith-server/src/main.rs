@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use commitsmith_core::infrastructure::config::Config;
+use commitsmith_server::browse::BrowseRoots;
 use commitsmith_server::guard;
 use commitsmith_server::repos::AllowList;
 use commitsmith_server::session::SessionManager;
@@ -44,6 +45,19 @@ struct Cli {
     /// Host name clients send in the Host header when bound beyond loopback (repeatable)
     #[arg(long = "allowed-host")]
     allowed_hosts: Vec<String>,
+    /// Directory the web dialog may browse and open repos from (repeatable);
+    /// without it the home directory is the single root
+    #[arg(long = "browse-root")]
+    browse_roots: Vec<PathBuf>,
+}
+
+/// The default browse root: the home directory, when one is known.
+fn home_roots() -> Vec<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .into_iter()
+        .collect()
 }
 
 fn main() -> ExitCode {
@@ -68,7 +82,12 @@ fn main() -> ExitCode {
     if let Some(repo) = &cli.repo {
         raw.push(repo.display().to_string());
     }
-    let mut manager = SessionManager::new(AllowList::new(&raw));
+    let roots = if cli.browse_roots.is_empty() {
+        BrowseRoots::new(&home_roots())
+    } else {
+        BrowseRoots::new(&cli.browse_roots)
+    };
+    let mut manager = SessionManager::new(AllowList::new(&raw)).with_roots(roots);
     if let Some(repo) = &cli.repo {
         if let Err(failure) = manager.open(repo) {
             eprintln!(
@@ -98,6 +117,15 @@ fn main() -> ExitCode {
     }
     if access.checks_hosts() {
         security.push_str("; host check on");
+    }
+    if !manager.roots().is_empty() {
+        let roots: Vec<String> = manager
+            .roots()
+            .roots()
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect();
+        security.push_str(&format!("; browse: {}", roots.join(", ")));
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -205,6 +233,19 @@ mod tests {
         assert_eq!(cli.host, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         assert_eq!(cli.token_file.as_deref(), Some(Path::new("tok")));
         assert_eq!(cli.allowed_hosts, vec!["nas.lan", "unraid.lan"]);
+        assert!(cli.browse_roots.is_empty());
+        let cli = Cli::try_parse_from([
+            "commitsmith-server",
+            "--browse-root",
+            "/srv",
+            "--browse-root",
+            "~/work",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.browse_roots,
+            vec![PathBuf::from("/srv"), PathBuf::from("~/work")]
+        );
         assert!(Cli::try_parse_from(["commitsmith-server", "--host", "nowhere"]).is_err());
     }
 }

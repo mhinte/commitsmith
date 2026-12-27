@@ -24,6 +24,7 @@ use crate::api::{
     self, Action, BasisDto, BasisState, ConfigDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto,
     IssueDto, PlanDto, RepoDto, Snapshot, TypeDto,
 };
+use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
 
 /// Why an action was refused or failed: a message and the HTTP status.
@@ -543,6 +544,9 @@ fn open_root(path: &Path) -> Result<RepoInfo, Failure> {
 #[derive(Debug, Default)]
 pub struct SessionManager {
     allow: AllowList,
+    /// Directories the repository dialog may browse and open from; empty =
+    /// allowlist only (the behaviour before the dialog existed).
+    roots: BrowseRoots,
     open: Option<Session>,
     /// A config forced on every session (the tests use it so they do not
     /// depend on the machine's user config).
@@ -553,6 +557,7 @@ impl SessionManager {
     pub fn new(allow: AllowList) -> Self {
         Self {
             allow,
+            roots: BrowseRoots::default(),
             open: None,
             config: None,
         }
@@ -563,6 +568,16 @@ impl SessionManager {
     pub fn with_config(mut self, config: Config) -> Self {
         self.config = Some(config);
         self
+    }
+
+    /// The directories the picker may walk and open from.
+    pub fn with_roots(mut self, roots: BrowseRoots) -> Self {
+        self.roots = roots;
+        self
+    }
+
+    pub fn roots(&self) -> &BrowseRoots {
+        &self.roots
     }
 
     pub fn allow(&self) -> &AllowList {
@@ -581,11 +596,12 @@ impl SessionManager {
         self.open.as_ref().map(Session::root)
     }
 
-    /// Opens a repository from the allowlist. Anything else is refused before
-    /// a single git command runs; a repository that cannot be opened leaves the
-    /// previous session untouched.
+    /// Opens a repository from the allowlist, or one inside the browse roots
+    /// (picked in the dialog). Anything else is refused before a single git
+    /// command runs; a repository that cannot be opened leaves the previous
+    /// session untouched.
     pub fn open(&mut self, path: &Path) -> Result<(), Failure> {
-        if !self.allow.allows(path) {
+        if !self.allow.allows(path) && !self.roots.contains(path) {
             return Err(Failure::bad_request("not a configured repository"));
         }
         let session = match &self.config {

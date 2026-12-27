@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use commitsmith_core::infrastructure::config::Config;
 use commitsmith_core::infrastructure::process::git;
+use commitsmith_server::browse::BrowseRoots;
 use commitsmith_server::guard::Access;
 use commitsmith_server::repos::AllowList;
 use commitsmith_server::router_with_access;
@@ -602,7 +603,14 @@ async fn the_api_asks_for_the_bearer_token_but_health_and_shell_stay_open() {
 
     // Unknown API paths answer 401 too, not 404: no route list leaks; look-alike
     // health spellings and wrong methods stay behind the token as well.
-    for uri in ["/api/nope", "/api", "/api/", "/api//health", "/api/health/"] {
+    for uri in [
+        "/api/nope",
+        "/api",
+        "/api/",
+        "/api//health",
+        "/api/health/",
+        "/api/browse",
+    ] {
         let (status, _, _) = send(&router, "GET", uri, &[], None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
     }
@@ -741,4 +749,126 @@ async fn beyond_loopback_only_allowed_hosts_reach_the_server() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let _ = std::fs::remove_dir_all(&web_dir);
+}
+
+#[tokio::test]
+async fn the_repository_dialog_browses_inside_its_roots_and_opens_a_picked_repo() {
+    // A root with one repository (not on the allowlist) and a subdirectory;
+    // another repository outside the root.
+    let root = scratch("picker-root");
+    let demo = root.join("repos/demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    git(&demo, &["init", "-q", "-b", "main"]).unwrap();
+    git(&demo, &["config", "user.email", "p@example.com"]).unwrap();
+    git(&demo, &["config", "user.name", "P"]).unwrap();
+    std::fs::write(demo.join("a.txt"), "x").unwrap();
+    git(&demo, &["add", "a.txt"]).unwrap();
+    git(&demo, &["commit", "-q", "-m", "chore: init"]).unwrap();
+    std::fs::create_dir(demo.join("sub")).unwrap();
+    let outside = repository("picker-outside");
+    let canonical_root = std::fs::canonicalize(&root).unwrap();
+    let canonical_demo = std::fs::canonicalize(&demo).unwrap();
+
+    let manager = SessionManager::new(AllowList::new(&[]))
+        .with_config(Config::conventional())
+        .with_roots(BrowseRoots::new(std::slice::from_ref(&root)));
+    let router = commitsmith_server::router_with_web(shared(manager), None);
+
+    // Without a path the first root is listed: only directories, no dot files.
+    let (status, listing) = call(&router, "GET", "/api/browse", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listing["path"], canonical_root.display().to_string());
+    assert_eq!(listing["parent"], serde_json::Value::Null);
+    assert_eq!(listing["repo"], false);
+    assert_eq!(
+        listing["roots"],
+        serde_json::json!([canonical_root.display().to_string()])
+    );
+    let names: Vec<&str> = listing["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["repos"]);
+    assert_eq!(listing["entries"][0]["repo"], false);
+
+    // Walking down: the repo is marked, its parent leads back inside the root.
+    let (status, listing) = call(
+        &router,
+        "GET",
+        &format!("/api/browse?path={}", root.join("repos").display()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listing["entries"][0]["name"], "demo");
+    assert_eq!(listing["entries"][0]["repo"], true);
+    assert_eq!(listing["parent"], canonical_root.display().to_string());
+
+    let (status, listing) = call(
+        &router,
+        "GET",
+        &format!("/api/browse?path={}", demo.display()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listing["repo"], true);
+    let entries = listing["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "only the subdirectory, not .git or a.txt");
+    assert_eq!(entries[0]["name"], "sub");
+
+    // Outside the roots and missing directories are 400 with the JSON error.
+    let (status, json) = call(
+        &router,
+        "GET",
+        &format!("/api/browse?path={}", outside.display()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "outside the browse roots");
+    let (status, json) = call(
+        &router,
+        "GET",
+        "/api/browse?path=/definitely/not/here",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("no such directory")
+    );
+
+    // A picked repository opens without being on the allowlist …
+    let body = serde_json::json!({"repo": demo.display().to_string()}).to_string();
+    let (status, snapshot) = call(&router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    assert_eq!(
+        snapshot["repo"]["path"],
+        canonical_demo.display().to_string()
+    );
+
+    // … but only as a repository root: a subdirectory of it is refused as before.
+    let sub = demo.join("sub");
+    let body = serde_json::json!({"repo": sub.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        json["error"].as_str().unwrap().contains("not its root"),
+        "{json}"
+    );
+
+    // A repository outside the roots is still refused as not configured.
+    let body = serde_json::json!({"repo": outside.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "not a configured repository");
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
 }

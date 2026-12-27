@@ -93,7 +93,7 @@ impl AllowList {
 }
 
 /// Expands a leading `~` with the user's home directory.
-fn expand(raw: &str) -> PathBuf {
+pub(crate) fn expand(raw: &str) -> PathBuf {
     if raw == "~" {
         if let Some(home) = home() {
             return home;

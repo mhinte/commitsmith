@@ -121,6 +121,20 @@ export interface ReposDto {
   message: string | null;
 }
 
+export interface BrowseEntryDto {
+  name: string;
+  path: string;
+  repo: boolean;
+}
+
+export interface BrowseDto {
+  path: string;
+  parent: string | null;
+  repo: boolean;
+  roots: string[];
+  entries: BrowseEntryDto[];
+}
+
 export interface Snapshot {
   revision: number;
   repo: RepoDto | null;
@@ -214,6 +228,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const api = {
   repos: () => request<ReposDto>("GET", "/api/repos"),
+  browse: (path?: string) =>
+    request<BrowseDto>(
+      "GET",
+      path ? `/api/browse?path=${encodeURIComponent(path)}` : "/api/browse",
+    ),
   snapshot: () => request<Snapshot>("GET", "/api/snapshot"),
   open: (repo: string) => request<Snapshot>("POST", "/api/open", { repo }),
   action: (action: Action) => request<Snapshot>("POST", "/api/action", action),

@@ -62,10 +62,21 @@ abgelehnt. Einträge müssen Repository-Wurzeln sein: ein Unterverzeichnis eines
 Repos wird als `not a git repository root` abgelehnt (git würde sonst das
 übergeordnete, nicht gelistete Repo öffnen).
 
+Für die Auswahl per Dialog („Repo wählen…“ in der PWA) gibt es die
+**Suchwurzeln**: `--browse-root <pfad>` (wiederholbar; ohne Angabe ist das
+Home-Verzeichnis die einzige Wurzel). Innerhalb dieser Wurzeln darf der Dialog
+blättern, und `POST /api/open` nimmt jeden dort liegenden Repo-Root an — auch
+ohne Allowlist-Eintrag; außerhalb bleibt es bei `not a configured repository`.
+Die Wurzeln werden kanonisch verglichen (`..`/Symlinks lösen sich auf), der
+Dialog zeigt nur Unterordner (Punkt-Namen per Pfadfeld), und `/api/browse`
+liegt wie jede andere `/api`-Route außer `/api/health` hinter Token und
+Host-Prüfung.
+
 | Route | Wirkung |
 |---|---|
 | `GET /api/health` | `{"status":"ok","version":"…"}` |
 | `GET /api/repos` | Allowlist als `{"repos": [{name, path, branch, open, error}], "message": …}`; leer: `message: "no repositories configured"` |
+| `GET /api/browse[?path=…]` | Ordnerliste für den Repo-Dialog: `{"path", "parent", "repo", "roots", "entries": [{name, path, repo}]}`; 400 `no browse roots configured` / `outside the browse roots` / `no such directory: …` |
 | `POST /api/open` | `{"repo": "<path>"}` — öffnet/wechselt, Antwort ist der Snapshot |
 | `POST /api/close` | schließt die Session (`{"closed": true}`) |
 | `GET /api/snapshot` | aktueller Zustand; 409 `no repository open` ohne Session |
@@ -207,8 +218,10 @@ commitsmith-server --host 0.0.0.0 --port 8787 \
 ## PWA (Weboberfläche)
 
 Der Server liefert eine kleine PWA aus (`web/`, Vite + TypeScript, ohne
-Framework): Repo-Auswahl per Knopf, Composer mit Lint/Repair/Write/Commit,
-Branches/Staging/Diff und History/Release mit Export.
+Framework): Repo-Auswahl per Auswahlliste und Dialog („Repo wählen…“ mit
+Ordnerliste, Pfadfeld, „Übergeordnet“, Repo-Badges und den Suchwurzeln als
+Sprungmarken; Esc/Klick daneben schließt), Composer mit
+Lint/Repair/Write/Commit, Branches/Staging/Diff und History/Release mit Export.
 
 ```
 cd web && npm ci && npm run build      # baut nach web/dist

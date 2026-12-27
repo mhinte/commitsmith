@@ -292,6 +292,28 @@ pub struct ReposDto {
     pub message: Option<String>,
 }
 
+/// One directory in the repository dialog's listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseEntryDto {
+    pub name: String,
+    pub path: String,
+    /// A `.git` entry marks it as a repository (badge; opening validates).
+    pub repo: bool,
+}
+
+/// The repository dialog's view of one directory: `GET /api/browse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseDto {
+    pub path: String,
+    /// The parent directory when it is still inside the browse roots.
+    pub parent: Option<String>,
+    /// True when `path` itself is a repository.
+    pub repo: bool,
+    /// The directories the dialog may walk into (`--browse-root`, default home).
+    pub roots: Vec<String>,
+    pub entries: Vec<BrowseEntryDto>,
+}
+
 /// A branch as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchDto {
