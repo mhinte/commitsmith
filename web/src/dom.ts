@@ -62,11 +62,41 @@ export function caretOf(element: Element | null): Caret | null {
 }
 
 /**
+ * Find the element carrying `key`. Compared against the dataset instead of
+ * an attribute selector so keys may contain quotes or backslashes (file paths).
+ */
+export function findByFocusKey(root: ParentNode, key: string): HTMLElement | null {
+  for (const element of root.querySelectorAll<HTMLElement>("[data-focus]")) {
+    if (element.dataset.focus === key) {
+      return element;
+    }
+  }
+  return null;
+}
+
+/** ArrowUp/ArrowDown move between the `[data-list-row]` rows inside a list. */
+export function arrowsMoveRows(event: KeyboardEvent): void {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+    return;
+  }
+  const rows = [
+    ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>("[data-list-row]"),
+  ];
+  const index = rows.indexOf(document.activeElement as HTMLElement);
+  if (index < 0) {
+    return;
+  }
+  event.preventDefault();
+  const step = event.key === "ArrowDown" ? 1 : -1;
+  rows[Math.min(Math.max(index + step, 0), rows.length - 1)]?.focus();
+}
+
+/**
  * Put the keyboard back into the rebuilt element carrying `key`, with the
  * remembered selection or the element's own start as the caret.
  */
 export function restoreFocus(root: HTMLElement, key: string, saved: Caret | null): void {
-  const again = root.querySelector<HTMLElement>(`[data-focus="${key}"]`);
+  const again = findByFocusKey(root, key);
   if (!again) {
     return;
   }

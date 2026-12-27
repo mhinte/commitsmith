@@ -17,6 +17,11 @@ export function isThemeMode(value: string | null): value is ThemeMode {
   return value === "system" || value === "light" || value === "dark";
 }
 
+/** The browser chrome colour that belongs to a resolved theme. */
+export function themeColor(theme: Theme): string {
+  return theme === "dark" ? "#11131a" : "#f4f5f9";
+}
+
 /** What a mode means right now: system follows the OS setting. */
 export function resolveTheme(mode: ThemeMode, systemPrefersDark: boolean): Theme {
   if (mode === "system") {
@@ -47,4 +52,20 @@ export function applyTheme(
   const theme = resolveTheme(mode, prefersDark);
   root?.setAttribute("data-theme", theme);
   return theme;
+}
+
+/** Follows OS light/dark changes; a no-op where matchMedia does not exist. */
+export function watchSystemTheme(onChange: () => void): void {
+  if (typeof matchMedia === "undefined") {
+    return;
+  }
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", onChange);
+}
+
+/** Keeps the browser chrome in step with the page. */
+export function applyThemeColor(theme: Theme): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor(theme));
 }

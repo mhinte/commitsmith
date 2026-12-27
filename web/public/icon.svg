@@ -1,5 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="12" fill="#11131a"/>
-  <circle cx="32" cy="32" r="18" fill="none" stroke="#5eead4" stroke-width="5"/>
-  <path d="M32 14v18l10 7" fill="none" stroke="#f4f4f5" stroke-width="5" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="commitsmith">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1c2133"/>
+      <stop offset="1" stop-color="#0d0f16"/>
+    </linearGradient>
+    <linearGradient id="node" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7ff0dd"/>
+      <stop offset="1" stop-color="#2dd4bf"/>
+    </linearGradient>
+  </defs>
+  <!-- The smith's mark: a commit graph (hollow parent node, bend, filled child
+       node) being forged — a hammer strikes the filled node, sparks fly. -->
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <path d="M14 45 H22 a8 8 0 0 0 8 -8 V33 a8 8 0 0 1 8 -8 H38"
+        fill="none" stroke="#5eead4" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="14" cy="45" r="6.5" fill="#0d0f16" stroke="#5eead4" stroke-width="3.6"/>
+  <circle cx="43" cy="24" r="7" fill="url(#node)"/>
+  <!-- strike marks -->
+  <path d="M34 17 l-3.5 -3.5 M36 13.5 l-1.5 -4" fill="none" stroke="#fcd34d" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- hammer: steel head on the node, wooden handle towards the corner -->
+  <g transform="translate(44 12) rotate(-28)">
+    <rect x="-12" y="-5" width="24" height="10" rx="3" fill="#e8e8ee"/>
+    <rect x="-2.5" y="5" width="5" height="27" rx="2.5" fill="#fcd34d"/>
+  </g>
 </svg>

@@ -1,5 +1,7 @@
 // The JSON contract of the server (spiegel of crates/commitsmith-server/src/api.rs).
 
+import { loadRaw, saveRaw } from "./state/persist";
+
 export type Severity = "error" | "warning" | "info";
 export type FieldName = "kind" | "scope" | "subject" | "body" | "footer" | "breaking";
 export type Basis = "auto" | "tag" | "branch" | "recent" | "next";
@@ -168,8 +170,8 @@ export type Action =
   | { action: "diff"; path: string; staged: boolean }
   | { action: "refresh" };
 
-const TOKEN_KEY = "commitsmith.token";
-let token = localStorage.getItem(TOKEN_KEY) ?? "";
+const TOKEN_KEY = "commitsmith.token" as const;
+let token = loadRaw(TOKEN_KEY) ?? "";
 
 /** The bearer token kept in this browser (empty in loopback mode). */
 export function tokenValue(): string {
@@ -179,11 +181,7 @@ export function tokenValue(): string {
 /** Stores or clears the token; the server asks for it when bound beyond loopback. */
 export function setToken(value: string): void {
   token = value.trim();
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
-  }
+  saveRaw(TOKEN_KEY, token || null);
 }
 
 export class ApiError extends Error {

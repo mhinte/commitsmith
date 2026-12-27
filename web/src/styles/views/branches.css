@@ -1,0 +1,18 @@
+/* Branches view: list with create row, facts of the selected branch. */
+
+.branch-list {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.group-head {
+  margin-top: var(--space-3);
+}
+
+.create-row {
+  margin-top: var(--space-3);
+}
+
+.branch-actions {
+  margin-top: var(--space-3);
+}

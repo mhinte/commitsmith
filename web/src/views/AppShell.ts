@@ -1,26 +1,44 @@
-// Header (repo choice, token, refresh) and the three-section navigation.
-// Both read the shared state and ask for a redraw after changing it.
+// The shell: top bar (repo, branch, theme and overflow menu) and the sidebar
+// with the three sections. Both read the shared state and request a redraw.
 
-import { setToken, tokenValue } from "../api";
 import { h } from "../dom";
+import { logoMark } from "../assets/mark";
+import { menu, type MenuItem } from "../components/menu";
 import { openPicker } from "../features/browser/picker";
-import { act, boot, openRepo, requestRender, state, type View } from "../state/store";
+import { syncBadge } from "../format";
+import {
+  act,
+  closeMenu,
+  openRepo,
+  openTokenDialog,
+  requestRender,
+  setTheme,
+  state,
+  toggleMenu,
+  type View,
+} from "../state/store";
 
-export function header(): HTMLElement {
+function repoSelect(): HTMLElement {
   const repos = state.repos ?? [];
   const select = h("select", {
+    class: "repo-select",
     "data-focus": "repo",
+    title: "Repository wechseln",
     onchange: (event: Event) => {
-      state.chosenRepo = (event.target as HTMLSelectElement).value;
+      const path = (event.target as HTMLSelectElement).value;
+      if (!path) {
+        return;
+      }
+      state.chosenRepo = path;
+      requestRender();
+      void openRepo(path);
     },
   });
   for (const repo of repos) {
     const label = repo.error
       ? `${repo.name} — ${repo.error}`
       : `${repo.name}${repo.branch ? ` (${repo.branch})` : ""}${repo.open ? " · offen" : ""}`;
-    select.append(
-      h("option", { value: repo.path, disabled: repo.error !== null }, label),
-    );
+    select.append(h("option", { value: repo.path, disabled: repo.error !== null }, label));
   }
   if (repos.length === 0) {
     select.append(h("option", { value: "" }, "keine Repositories"));
@@ -45,95 +63,128 @@ export function header(): HTMLElement {
   ) {
     select.value = state.chosenRepo;
   }
-  const openButton = h(
-    "button",
-    {
-      class: "primary",
-      disabled: !state.chosenRepo,
-      onclick: () => {
-        if (state.chosenRepo) {
-          void openRepo(state.chosenRepo);
-        }
-      },
-    },
-    "Öffnen",
-  );
-  const pickButton = h(
-    "button",
-    {
-      onclick: () => {
-        void openPicker();
-      },
-    },
-    "Repo wählen…",
-  );
-  const refresh = h(
-    "button",
-    {
-      disabled: !state.snapshot,
-      onclick: () => {
-        void act({ action: "refresh" });
-      },
-    },
-    "Aktualisieren",
-  );
-  // Optional bearer token: only a server bound beyond loopback asks for it.
-  // Saving it reloads the repos and snapshot, so a 401 banner clears at once.
-  const tokenInput = h("input", {
-    type: "password",
-    class: "token",
-    "data-focus": "token",
-    placeholder: "Token",
-    title: "Bearer-Token für den LAN-Betrieb; bleibt in diesem Browser gespeichert",
-    value: tokenValue(),
-    onchange: (event: Event) => {
-      const raw = (event.target as HTMLInputElement).value.trim();
-      if (raw && !/^[\x21-\x7e]+$/.test(raw)) {
-        state.error = "Token: nur sichtbares ASCII (Buchstaben, Ziffern, - . _ ~ + / =)";
-        requestRender();
-        return;
-      }
-      setToken(raw);
-      void boot();
-    },
-  });
-  const info = state.snapshot?.repo
-    ? `${state.snapshot.repo.name} · ${state.snapshot.repo.branch} · rev ${state.snapshot.revision}`
-    : "kein Repo offen";
+  return select;
+}
+
+function branchInfo(): HTMLElement {
+  const info = state.snapshot?.repo ?? null;
+  if (!info) {
+    return h("span", { class: "branch-info muted" }, "kein Repo offen");
+  }
+  const head = state.snapshot?.branches.find((branch) => branch.head) ?? null;
+  const sync = head ? syncBadge(head) : null;
+  const detached = info.branch.startsWith("detached at ");
   return h(
-    "header",
-    {},
-    h("h1", {}, "commitsmith"),
-    select,
-    openButton,
-    pickButton,
-    refresh,
-    tokenInput,
-    h("span", { class: "repo-info" }, info),
+    "span",
+    { class: "branch-info", title: info.path },
+    detached ? null : h("span", { class: "branch-dot", "aria-hidden": "true" }, "●"),
+    h("span", { class: "branch-name" }, info.branch),
+    sync ? h("span", { class: "badge" }, sync) : null,
   );
 }
 
-export function nav(): HTMLElement {
-  const views: [View, string][] = [
-    ["commit", "Commit"],
-    ["branches", "Branches"],
-    ["history", "History"],
+function themeMenu(): HTMLElement {
+  const modes: [typeof state.themeMode, string][] = [
+    ["system", "System"],
+    ["light", "Hell"],
+    ["dark", "Dunkel"],
+  ];
+  const items: MenuItem[] = modes.map(([mode, label]) => ({
+    key: mode,
+    label,
+    checked: state.themeMode === mode,
+    onSelect: () => setTheme(mode),
+  }));
+  const active = modes.find(([mode]) => mode === state.themeMode)?.[1] ?? "System";
+  return menu({
+    id: "theme",
+    label: state.theme === "dark" ? "☾" : "☀",
+    title: `Theme: ${active}`,
+    items,
+    open: state.menu === "theme",
+    onToggle: () => toggleMenu("theme"),
+    onClose: closeMenu,
+  });
+}
+
+function overflowMenu(): HTMLElement {
+  const items: MenuItem[] = [
+    {
+      key: "refresh",
+      label: "Aktualisieren",
+      icon: "⟳",
+      disabled: !state.snapshot,
+      onSelect: () => {
+        closeMenu();
+        void act({ action: "refresh" });
+      },
+    },
+  ];
+  // The token entry exists only while the server actually asks for one.
+  if (state.needsToken) {
+    items.push({ key: "token", label: "Token…", icon: "⚿", onSelect: openTokenDialog });
+  }
+  return menu({
+    id: "overflow",
+    label: "⋯",
+    title: "Mehr",
+    items,
+    open: state.menu === "overflow",
+    onToggle: () => toggleMenu("overflow"),
+    onClose: closeMenu,
+  });
+}
+
+export function topbar(): HTMLElement {
+  return h(
+    "header",
+    { class: "topbar" },
+    h("div", { class: "brand" }, logoMark(24, "brand-mark"), h("span", { class: "brand-name" }, "commitsmith")),
+    repoSelect(),
+    branchInfo(),
+    h("span", { class: "grow" }),
+    h(
+      "button",
+      {
+        class: "pick-repo",
+        "data-focus": "picker-open",
+        onclick: () => {
+          void openPicker();
+        },
+      },
+      "Repo wählen…",
+    ),
+    themeMenu(),
+    overflowMenu(),
+  );
+}
+
+export function sidebar(): HTMLElement {
+  const views: [View, string, string][] = [
+    ["commit", "Commit", "✎"],
+    ["branches", "Branches", "⎇"],
+    ["history", "History", "◷"],
   ];
   return h(
     "nav",
-    {},
-    ...views.map(([view, label]) =>
+    { class: "sidebar", "aria-label": "Bereiche" },
+    ...views.map(([view, label, icon]) =>
       h(
         "button",
         {
-          class: state.view === view ? "active" : "",
+          class: `side-item${state.view === view ? " active" : ""}`,
+          "data-focus": `nav:${view}`,
+          "aria-label": label,
+          title: label,
           disabled: !state.snapshot,
           onclick: () => {
             state.view = view;
+            state.menu = null;
             requestRender();
           },
         },
-        label,
+        h("span", { class: "side-icon", "aria-hidden": "true" }, icon),
+        h("span", { class: "side-label" }, label),
       ),
     ),
   );
