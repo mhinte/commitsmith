@@ -1335,10 +1335,11 @@ mod tests {
         std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&second).unwrap();
         let store = TomlConfigStore::at(&dir);
+        // A TOML literal: Windows paths would otherwise break the test file.
+        let first_entry = toml::Value::String(first.display().to_string()).to_string();
         store
             .write_user(&format!(
-                "# keep me\nuser = \"Marc Hinte\"\n# before repos\nrepos = [\"{}\"]\n",
-                first.display()
+                "# keep me\nuser = \"Marc Hinte\"\n# before repos\nrepos = [{first_entry}]\n"
             ))
             .unwrap();
         update_user_config(&store, &UserConfigEdit::AddRepo(second.clone())).unwrap();
@@ -1346,16 +1347,28 @@ mod tests {
         let text = store.user_document().unwrap().unwrap().text;
         assert!(text.contains("# keep me"), "{text}");
         assert!(text.contains("# before repos"), "{text}");
+        let parsed: toml::Table = text.parse().unwrap();
+        let entries: Vec<String> = parsed["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_string())
+            .collect();
         assert_eq!(
-            text.matches(&second.display().to_string()).count(),
-            1,
+            entries,
+            vec![first.display().to_string(), second.display().to_string()],
             "{text}"
         );
-        assert!(text.contains(&first.display().to_string()), "{text}");
         update_user_config(&store, &UserConfigEdit::RemoveRepo(first.clone())).unwrap();
         let text = store.user_document().unwrap().unwrap().text;
-        assert!(!text.contains(&first.display().to_string()), "{text}");
-        assert!(text.contains(&second.display().to_string()), "{text}");
+        let parsed: toml::Table = text.parse().unwrap();
+        let entries: Vec<String> = parsed["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(entries, vec![second.display().to_string()], "{text}");
         assert!(text.contains("# keep me"), "{text}");
         let _ = std::fs::remove_dir_all(dir);
     }
