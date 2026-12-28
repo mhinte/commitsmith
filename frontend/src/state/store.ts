@@ -28,6 +28,7 @@ import {
 
 export type View = "commit" | "branches" | "history";
 export type MenuId = "theme" | "overflow" | "diff";
+export type Connection = "offline" | "live" | "polling";
 
 const LAST_REPO_KEY: StoredKey = "commitsmith.repo";
 
@@ -79,6 +80,10 @@ export interface State {
   tokenError: string | null;
   /** Number of queued requests still running (drives the "lade …" bar). */
   busy: number;
+  /** Live-update connection: SSE stream, polling fallback, or neither. */
+  connection: Connection;
+  /** A change arrived while busy/hidden/typing; apply it as soon as possible. */
+  pendingReload: boolean;
 }
 
 const initialThemeMode = readThemeMode();
@@ -118,6 +123,8 @@ export const state: State = {
   tokenDraft: "",
   tokenError: null,
   busy: 0,
+  connection: "offline",
+  pendingReload: false,
 };
 
 let rerender: () => void = () => {};
@@ -262,6 +269,11 @@ function shouldAutoTag(snapshot: Snapshot): boolean {
     !suggestion.exists &&
     suggestion.on_default_branch
   );
+}
+
+/** Runs a reload in the same queue as actions, so it never overlaps them. */
+export function enqueueReload(task: () => Promise<void>): Promise<void> {
+  return enqueue(task);
 }
 
 function recordError(error: unknown): void {

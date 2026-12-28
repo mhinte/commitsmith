@@ -1,8 +1,10 @@
 //! The HTTP surface: the action protocol, open on loopback and behind a bearer
 //! token and Host check beyond it (see [`crate::guard`]).
 
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{OriginalUri, Query, Request, State};
@@ -11,11 +13,14 @@ use axum::http::header::{
 };
 use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
+use futures_util::stream::{self, Stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
 use crate::api::{Action, BrowseDto, ErrorBody, ReposDto, Snapshot};
 use crate::guard::Access;
@@ -76,6 +81,7 @@ pub fn router_with_access(
     web: Option<std::path::PathBuf>,
     access: &Access,
 ) -> Router {
+    let (events, _) = broadcast::channel::<u64>(32);
     let api: Router = Router::new()
         .route("/health", get(health))
         .route("/repos", get(repos))
@@ -86,11 +92,16 @@ pub fn router_with_access(
         .route("/action", post(action))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
+        .with_state(manager.clone())
+        .merge(
+            Router::new()
+                .route("/events", get(events_stream))
+                .with_state(events.clone()),
+        )
         .layer(middleware::from_fn_with_state(
             access.clone(),
             require_token,
-        ))
-        .with_state(manager);
+        ));
     let pages: Router = Router::new().fallback(web_fallback).with_state(web);
     // The bare prefix is not handed to the nested router; it must be the JSON
     // 404 too, never the SPA entry — and behind the same token check.
@@ -101,11 +112,67 @@ pub fn router_with_access(
             access.clone(),
             require_token,
         ));
+    // Watcher: while a session is open, read git state about once a second and
+    // publish a new revision when the fingerprint changed. Polling instead of
+    // inotify keeps this dependency-free and works on every filesystem; an
+    // open SSE stream gets the change, polling clients see it via /api/snapshot.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        let watcher_manager = manager.clone();
+        let watcher_events = events.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(900));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let changed = {
+                    let Ok(mut guard) = watcher_manager.lock() else {
+                        continue;
+                    };
+                    guard.session_mut().is_some_and(|session| session.reload())
+                };
+                if changed {
+                    let revision = watcher_manager
+                        .lock()
+                        .ok()
+                        .and_then(|guard| guard.session().map(|session| session.revision()))
+                        .unwrap_or(0);
+                    let _ = watcher_events.send(revision);
+                }
+            }
+        });
+    }
     Router::new()
         .merge(bare)
         .nest("/api", api)
         .fallback_service(pages)
         .layer(middleware::from_fn_with_state(access.clone(), require_host))
+}
+
+/// `GET /api/events`: `event: changed` with `{"revision": n}` whenever the
+/// watcher saw a change; a comment ping every 20 s keeps proxies from closing it.
+async fn events_stream(
+    State(events): State<broadcast::Sender<u64>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = events.subscribe();
+    let stream = stream::unfold(rx, |mut rx| async move {
+        match rx.recv().await {
+            Ok(revision) => Some((
+                Ok(Event::default()
+                    .event("changed")
+                    .data(format!("{{\"revision\":{revision}}}"))),
+                rx,
+            )),
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                Some((Ok(Event::default().comment("lagged")), rx))
+            }
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("ping"),
+    )
 }
 
 /// `Authorization: Bearer <token>` on everything under `/api` except health.

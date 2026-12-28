@@ -234,10 +234,18 @@ export function tokenValue(): string {
   return token;
 }
 
+let tokenListener: (() => void) | null = null;
+
+/** Called after setToken, so the event stream can reconnect with/without auth. */
+export function onTokenChanged(listener: () => void): void {
+  tokenListener = listener;
+}
+
 /** Stores or clears the token; the server asks for it when bound beyond loopback. */
 export function setToken(value: string): void {
   token = value.trim();
   saveRaw(TOKEN_KEY, token || null);
+  tokenListener?.();
 }
 
 export class ApiError extends Error {

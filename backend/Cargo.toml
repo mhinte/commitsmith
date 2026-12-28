@@ -13,11 +13,12 @@ repository = "https://github.com/mhinte/commitsmith-v2"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 conventional_commit_parser = "0.9"
+futures-util = "0.3"
 http-body-util = "0.1"
 indexmap = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 toml = "1"
 tower = { version = "0.5", features = ["util"] }
 unicode-width = "0.2"

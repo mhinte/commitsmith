@@ -189,3 +189,28 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Live-update connection indicator in the topbar */
+.conn {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+}
+
+.conn.live {
+  color: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.conn.polling {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.conn.offline {
+  color: var(--danger);
+  border-color: var(--danger);
+}

@@ -1086,6 +1086,43 @@ fn a_rename_folds_the_stats_of_both_numstat_rows() {
 }
 
 #[test]
+fn reload_picks_up_external_changes_without_touching_the_draft() {
+    let dir = repository("reload", "main");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    subject(&mut session, "my draft");
+    let revision = session.revision();
+    assert!(!session.reload(), "nothing changed outside");
+    assert_eq!(session.revision(), revision);
+
+    std::fs::write(dir.join("newfile.txt"), "x\n").unwrap();
+    assert!(
+        session.reload(),
+        "an untracked file changes the fingerprint"
+    );
+    assert_eq!(session.revision(), revision + 1);
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.form.subject, "my draft", "the draft is kept");
+    assert!(
+        snapshot.files.iter().any(|file| file.path == "newfile.txt"),
+        "the new file is listed"
+    );
+    assert!(!session.reload(), "same state again raises nothing");
+    assert_eq!(session.revision(), revision + 1);
+
+    // Editing an already modified file changes no status line; size/mtime do.
+    std::fs::write(dir.join("a.txt"), "y1\n").unwrap();
+    assert!(session.reload());
+    let revision = session.revision();
+    std::fs::write(dir.join("a.txt"), "y2\n").unwrap();
+    assert!(
+        session.reload(),
+        "a second edit of the same file is still a change"
+    );
+    assert_eq!(session.revision(), revision + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn tags_are_annotated_local_and_follow_the_commit_rules() {
     let dir = repository("tags", "main");
     std::fs::write(dir.join("feat.txt"), "x\n").unwrap();

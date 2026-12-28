@@ -449,6 +449,55 @@ fn log(root: &Path, range: &[&str], limit: Option<usize>) -> Vec<PastCommit> {
     parse_log(&text)
 }
 
+/// A cheap snapshot of what the working tree and branches look like: HEAD id,
+/// porcelain status and all branch heads. `Session::reload` compares it to
+/// decide whether anything changed outside the app.
+pub fn fingerprint(root: &Path) -> String {
+    let head = process::git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let status = process::git(root, &["status", "--porcelain=v1"]).unwrap_or_default();
+    let refs = process::git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+        ],
+    )
+    .unwrap_or_default();
+    // Porcelain status does not change when an already modified file is edited
+    // again. Its size and modification time do, so a content change is seen.
+    let mut names: Vec<String> = Vec::new();
+    let listings: [&[&str]; 3] = [
+        &["diff", "--name-only"],
+        &["diff", "--cached", "--name-only"],
+        &["ls-files", "--others", "--exclude-standard"],
+    ];
+    for args in listings {
+        let listing = process::git(root, args).unwrap_or_default();
+        for line in listing
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
+            names.push(line.to_string());
+        }
+    }
+    names.sort();
+    names.dedup();
+    let mut files = String::new();
+    for name in names {
+        if let Ok(meta) = std::fs::metadata(root.join(&name)) {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |elapsed| elapsed.as_nanos());
+            files.push_str(&format!("{name}:{}:{modified}\n", meta.len()));
+        }
+    }
+    format!("{head}\n{status}\n{refs}\n{files}")
+}
+
 /// Every tag, sorted by name — the semver order is `ReleasePlan::latest_tag`'s
 /// job, not git's.
 pub fn tags(root: &Path) -> Vec<String> {
