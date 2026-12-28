@@ -141,6 +141,17 @@ button.primary {
   font-weight: 600;
 }
 
+button.primary.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-danger);
+}
+
+button.primary.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  filter: brightness(1.08);
+}
+
 button.mini {
   padding: 3px 8px;
   font-size: 12px;

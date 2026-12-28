@@ -15,6 +15,7 @@
   --ok: #86efac;
   --warn: #fcd34d;
   --danger: #fda4af;
+  --on-danger: #11131a;
   --info: #93c5fd;
   --focus-ring: #5eead4;
   --shadow: rgba(0, 0, 0, 0.45);
@@ -57,6 +58,7 @@
   --ok: #15803d;
   --warn: #b45309;
   --danger: #be123c;
+  --on-danger: #ffffff;
   --info: #1d4ed8;
   --focus-ring: #0f766e;
   --shadow: rgba(15, 23, 42, 0.12);

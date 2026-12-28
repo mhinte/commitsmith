@@ -9,7 +9,10 @@ import { commitPreviewDialog } from "./features/commit/previewDialog";
 import { releasePreviewDialog } from "./features/release/previewDialog";
 import { removeRepoDialog } from "./features/settings/removeDialog";
 import { remotePushDialog } from "./features/branches/pushConfirmDialog";
+import { branchWizardDialog } from "./features/branches/wizardDialog";
+import { discardDialog } from "./features/files/discardDialog";
 import { tagConfirmDialog } from "./features/tags/confirmDialog";
+import type { Caret } from "./focus";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
 import { branchesView } from "./views/BranchesView";
@@ -43,6 +46,24 @@ function fitOpenMenus(): void {
   }
 }
 
+/**
+ * Gives a freshly mounted dialog the keyboard: the control that had it before
+ * when it lives in this dialog (typing survives a render), otherwise the close
+ * button. The page behind is inert, so a trigger outside is not a target.
+ */
+function focusDialogClose(
+  closeKey: string,
+  focusKey: string | undefined,
+  selection: Caret | null,
+): void {
+  const dialog = app.querySelector<HTMLElement>(".modal");
+  if (focusKey && dialog && findByFocusKey(dialog, focusKey)) {
+    restoreFocus(app, focusKey, selection);
+    return;
+  }
+  findByFocusKey(app, closeKey)?.focus({ preventScroll: true });
+}
+
 export function render(): void {
   // Rebuilding the view replaces every input; remember which one had the
   // keyboard and where its caret was, and put both back afterwards.
@@ -56,7 +77,9 @@ export function render(): void {
     state.releasePreview ||
     state.tagConfirm !== null ||
     state.remotePush !== null ||
-    state.removeConfirm !== null;
+    state.removeConfirm !== null ||
+    state.discardConfirm !== null ||
+    state.branchWizard !== null;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -192,6 +215,12 @@ export function render(): void {
     if (close && !inside) {
       close.focus({ preventScroll: true });
     }
+  } else if (state.discardConfirm !== null) {
+    app.append(discardDialog());
+    focusDialogClose("discard:close", focusKey, selection);
+  } else if (state.branchWizard !== null) {
+    app.append(branchWizardDialog());
+    focusDialogClose("branch-wizard:close", focusKey, selection);
   } else if (state.pendingFocus) {
     const target = findByFocusKey(app, state.pendingFocus);
     state.pendingFocus = null;

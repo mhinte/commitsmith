@@ -13,6 +13,48 @@
   margin-top: var(--space-3);
 }
 
+.create-row .primary {
+  flex: 1 1 auto;
+}
+
 .branch-actions {
   margin-top: var(--space-3);
+}
+
+/* Branch wizard: the server-composed name preview, aligned with the fields. */
+.branch-preview {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+  margin-bottom: var(--space-2);
+}
+
+.branch-preview-label {
+  color: var(--text-muted);
+  padding-top: 6px;
+  font-size: 13px;
+}
+
+.branch-preview-name {
+  display: block;
+  min-height: 33px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.branch-preview-name.placeholder {
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+.branch-preview-name.error {
+  color: var(--danger);
+  border-color: var(--danger);
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileDto, FileState, StagedState } from "../../api";
-import { fileStatusLetter, filterFiles, splitPath } from "./fileList";
+import { discardablePaths, fileStatusLetter, filterFiles, splitPath } from "./fileList";
 
 const file = (
   patch: Partial<FileDto> & { staged?: StagedState; index?: FileState | null },
@@ -54,6 +54,25 @@ describe("filterFiles", () => {
 
   it("combines scope and query", () => {
     expect(filterFiles(files, "staged", "new").map((f) => f.path)).toStrictEqual(["NEW.md"]);
+  });
+});
+
+describe("discardablePaths", () => {
+  it("keeps rows with a worktree change and drops index-only rows", () => {
+    const files = [
+      file({ path: "modified.ts", worktree: "modified" }),
+      file({ path: "deleted.ts", worktree: "deleted", staged: "staged" }),
+      file({ path: "notes.txt", worktree: "untracked", index: null }),
+      file({ path: "staged-only.ts", worktree: null, index: "added", staged: "staged" }),
+      file({ path: "staged-rename.ts", worktree: null, index: "renamed", staged: "staged" }),
+    ];
+    expect(discardablePaths(files)).toStrictEqual(["modified.ts", "deleted.ts", "notes.txt"]);
+  });
+
+  it("is empty when only index changes exist", () => {
+    expect(
+      discardablePaths([file({ path: "new.ts", worktree: null, index: "added", staged: "staged" })]),
+    ).toStrictEqual([]);
   });
 });
 
