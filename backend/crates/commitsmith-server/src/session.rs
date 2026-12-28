@@ -500,14 +500,20 @@ impl Session {
     /// The sides of the work-tree file: a missing file is absent (a deleted
     /// side), a binary or oversized file only counts as such.
     fn worktree_flags(&self, path: &str) -> (bool, bool, Option<String>) {
-        if !self.root.join(path).is_file() {
+        let target = self.root.join(path);
+        let Ok(meta) = std::fs::symlink_metadata(&target) else {
             return (false, false, None);
+        };
+        // A symlink or directory is never read or written through: it cannot
+        // be resolved as text in the browser.
+        if !meta.is_file() {
+            return (true, false, None);
         }
         let (binary, too_large) = git::worktree_unresolvable(&self.root, path, MAX_CONFLICT_BYTES);
         if binary || too_large {
             return (binary, too_large, None);
         }
-        match std::fs::read(self.root.join(path))
+        match std::fs::read(&target)
             .ok()
             .map(|bytes| classify_content(&bytes, MAX_CONFLICT_BYTES))
         {
@@ -923,6 +929,11 @@ impl Session {
             Action::StashPop { index } => self.restore_stash(index, false),
             Action::StashApply { index } => self.restore_stash(index, true),
             Action::StashDrop { index } => {
+                if self.stash_conflict {
+                    return Err(Failure::conflict(
+                        "cannot drop a stash during its pop conflict · continue or abort first",
+                    ));
+                }
                 if index >= self.stashes.len() {
                     return Err(Failure::not_found(format!("no stash `stash@{{{index}}}`")));
                 }
@@ -1526,8 +1537,8 @@ impl Session {
             ));
         }
         let stages = git::conflict_stages(&self.root, path);
-        let ours = self.side_text(stages.ours.as_deref());
-        let theirs = self.side_text(stages.theirs.as_deref());
+        let ours = readable_side(self.side_content(stages.ours.as_deref()))?;
+        let theirs = readable_side(self.side_content(stages.theirs.as_deref()))?;
         let base = self.side_text(stages.base.as_deref());
         let resolved = resolution(ours.as_deref(), theirs.as_deref(), choice, base.as_deref());
         git::stage_content(&self.root, path, resolved.as_deref()).map_err(git_failure)?;
@@ -1571,6 +1582,13 @@ impl Session {
             ));
         }
         let target = self.root.join(path);
+        if let Ok(meta) = std::fs::symlink_metadata(&target) {
+            if !meta.is_file() {
+                return Err(Failure::conflict(
+                    "refusing to overwrite a non-regular file · resolve it outside the browser",
+                ));
+            }
+        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| Failure::internal(format!("cannot write {path}: {error}")))?;
@@ -1811,6 +1829,20 @@ fn discard_note(discarded: usize, skipped: usize) -> String {
         format!("{skipped} übersprungen")
     };
     format!("{files} verworfen, {skipped}")
+}
+
+/// A chosen side that exists but cannot be read as text (binary, too large)
+/// must never be mistaken for an absent side: absent means deletion, an
+/// unreadable side must refuse the resolution instead of dropping content.
+fn readable_side(view: Option<ContentView>) -> Result<Option<String>, Failure> {
+    match view {
+        None => Ok(None),
+        Some(ContentView::Text { text, .. }) => Ok(Some(text)),
+        Some(ContentView::Binary) => Err(Failure::conflict(BINARY_MESSAGE)),
+        Some(ContentView::TooLarge) => Err(Failure::conflict(
+            "file is larger than 2 MiB and cannot be resolved in the browser",
+        )),
+    }
 }
 
 /// git that could not even be started is a server problem (500); everything

@@ -285,6 +285,8 @@ export interface ConflictFileDto {
   theirs: string | null;
   binary: boolean;
   too_large: boolean;
+  /** Work-tree text (markers or last saved text) when the modal opened it. */
+  text?: string | null;
 }
 
 export interface ConflictDto {

@@ -2496,9 +2496,14 @@ fn stash_drop_is_allowed_during_a_conflict() {
     git(&dir, &["commit", "-q", "-m", "feat: diverge"]).unwrap();
     let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
     session.apply(Action::StashPop { index: 0 }).unwrap();
-    let dropped = session.apply(Action::StashDrop { index: 0 }).unwrap();
-    assert!(dropped.stashes.is_empty());
-    assert!(dropped.conflict.is_some(), "the conflict flag stays");
+    let refused = session.apply(Action::StashDrop { index: 0 });
+    assert!(
+        refused.is_err(),
+        "the source stash must survive its conflict"
+    );
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.stashes.len(), 1);
+    assert!(snapshot.conflict.is_some(), "the conflict flag stays");
     let _ = std::fs::remove_dir_all(dir);
 }
 

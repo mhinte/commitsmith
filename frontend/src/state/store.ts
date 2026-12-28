@@ -189,6 +189,8 @@ export interface State {
   stashUntracked: boolean;
   /** The conflict modal: path requested (open) plus the snapshot's conflict_file. */
   conflictDialog: { path: string; loading: boolean; error: string | null } | null;
+  /** Unsaved text in the conflict modal's editor; cleared on close/resolve. */
+  conflictDraft: string | null;
   /** Where the conflict modal was opened from, so closing restores the trigger. */
   conflictReturnFocus: string | null;
   /** Which banner asked "Konflikte abbrechen?": the operation or the conflict one. */
@@ -263,6 +265,7 @@ export const state: State = {
   stashMessage: "",
   stashUntracked: false,
   conflictDialog: null,
+  conflictDraft: null,
   conflictReturnFocus: null,
   conflictAbort: null,
 };
@@ -537,6 +540,7 @@ async function openRepoNow(path: string): Promise<void> {
     state.undoConfirm = false;
     state.resetDialog = null;
     state.conflictDialog = null;
+    state.conflictDraft = null;
     state.conflictReturnFocus = null;
     state.conflictAbort = null;
     previewSeq += 1;
@@ -1288,6 +1292,7 @@ export function openConflict(path: string, returnFocus: string): void {
   state.menu = null;
   state.pendingFocus = null;
   state.conflictReturnFocus = returnFocus;
+  state.conflictDraft = null;
   state.conflictDialog = { path, loading: true, error: null };
   requestRender();
   void enqueue(async () => {
@@ -1329,6 +1334,7 @@ export function closeConflictDialog(): void {
   conflictSeq += 1;
   const returnFocus = state.conflictReturnFocus;
   state.conflictDialog = null;
+  state.conflictDraft = null;
   state.conflictReturnFocus = null;
   state.pendingFocus = returnFocus;
   requestRender();
@@ -1404,9 +1410,15 @@ export function resolveConflict(choice: ConflictChoice): void {
       state.needsToken = false;
       if (mySeq === conflictSeq && state.conflictDialog !== null) {
         if (next) {
-          // Same modal, next file: conflict_file comes with the answer.
+          // Open the next file explicitly: the resolve answer carries no
+          // conflict_file for a different path.
+          const opened = await api.action({ action: "conflict_open", path: next });
+          state.snapshot = opened;
+          state.chosenRepo = opened.repo?.path ?? state.chosenRepo;
+          observeSnapshot(opened, false);
+          state.conflictDraft = null;
           state.conflictDialog = { path: next, loading: false, error: null };
-          state.pendingFocus = conflictFileKey(next);
+          state.pendingFocus = "conflict:ours";
         } else {
           conflictSeq += 1;
           const returnFocus = state.conflictReturnFocus;
@@ -1465,6 +1477,7 @@ export function saveConflictText(path: string, text: string): void {
       state.error = null;
       state.needsToken = false;
       if (mySeq === conflictSeq && state.conflictDialog !== null) {
+        state.conflictDraft = null;
         state.conflictDialog = { path, loading: false, error: null };
       }
     } catch (error) {

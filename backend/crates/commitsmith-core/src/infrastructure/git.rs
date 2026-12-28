@@ -245,8 +245,21 @@ pub fn stage_content(root: &Path, path: &str, content: Option<&str>) -> Result<(
                     GitError::io(format!("creating {}", parent.display()), error)
                 })?;
             }
-            std::fs::write(&target, text)
+            // Write beside the target and rename: rename replaces a symlink
+            // itself, std::fs::write would follow it outside the repository.
+            let tmp = target.with_file_name(format!(
+                ".commitsmith-resolve-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+            std::fs::write(&tmp, text)
                 .map_err(|error| GitError::io(format!("writing {path}"), error))?;
+            if let Err(error) = std::fs::rename(&tmp, &target) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(GitError::io(format!("writing {path}"), error));
+            }
         }
         None => {
             process::git(
@@ -288,15 +301,27 @@ pub fn stage_side(root: &Path, path: &str, side: &str) -> Result<(), GitError> {
             )));
         }
     };
+    let stages = conflict_stages(root, path);
+    let present = if side == "ours" {
+        stages.ours.is_some()
+    } else {
+        stages.theirs.is_some()
+    };
+    if !present {
+        // The side really deletes the file (not a failed checkout).
+        stage_content(root, path, None)?;
+        return Ok(());
+    }
     let output = process::run(
         Some(root),
         &["--literal-pathspecs", "checkout", flag, "--", path],
         &[],
     )?;
     if !output.status.success() {
-        // The side does not have the file (delete conflict): remove it.
-        stage_content(root, path, None)?;
-        return Ok(());
+        return Err(GitError::invalid_state(format!(
+            "git checkout {flag} failed for `{path}`: {}",
+            combined_output(&output)
+        )));
     }
     process::git(root, &["--literal-pathspecs", "add", "-A", "--", path])?;
     Ok(())

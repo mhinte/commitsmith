@@ -290,7 +290,7 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
           "Auflösen",
         )
       : null,
-    !conflicted && file.staged !== "staged"
+    (conflicted || file.staged !== "staged")
       ? h(
           "button",
           {

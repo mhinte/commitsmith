@@ -124,7 +124,10 @@ function editor(file: ConflictFileDto | null, path: string, busy: boolean): HTML
     spellcheck: "false",
     rows: 10,
   });
-  area.value = file.ours ?? file.theirs ?? "";
+  area.value = state.conflictDraft ?? file.text ?? file.ours ?? file.theirs ?? "";
+  area.addEventListener("input", () => {
+    state.conflictDraft = area.value;
+  });
   return h(
     "details",
     { class: "conflict-edit" },
@@ -164,7 +167,7 @@ export function conflictDialog(): HTMLElement {
   const kindLine = kindLabel(snapshot);
 
   return modal({
-    id: "conflict",
+    id: "conflict-file",
     title: dialogTitle(snapshot, path),
     onClose: closeConflictDialog,
     children: [
