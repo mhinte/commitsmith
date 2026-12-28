@@ -53,6 +53,13 @@ export interface State {
   releasePreview: boolean;
   /** A config warning that stays as a dismissible banner until closed. */
   warning: string | null;
+  /** Tag after a successful commit when the suggestion is tag-worthy. */
+  autoTag: boolean;
+  /** The manual tag name waiting for its confirmation; null when closed. */
+  tagConfirm: string | null;
+  /** The edited tag name belongs to this suggestion (`vX.Y.Z`). */
+  tagDraftFor: string;
+  tagDraft: string;
   fileFilter: string;
   fileScope: FileScope;
   selectedBranch: string | null;
@@ -93,6 +100,10 @@ export const state: State = {
   commitPreview: false,
   releasePreview: false,
   warning: null,
+  autoTag: loadRaw("commitsmith.autotag") !== "0",
+  tagConfirm: null,
+  tagDraftFor: "",
+  tagDraft: "",
   fileFilter: "",
   fileScope: "all",
   selectedBranch: null,
@@ -165,6 +176,35 @@ export function closeCommitPreview(): void {
   requestRender();
 }
 
+export function setAutoTag(enabled: boolean): void {
+  state.autoTag = enabled;
+  saveRaw("commitsmith.autotag", enabled ? "1" : "0");
+  requestRender();
+}
+
+export function openTagConfirm(name: string): void {
+  state.menu = null;
+  state.tagConfirm = name;
+  requestRender();
+}
+
+export function closeTagConfirm(): void {
+  state.tagConfirm = null;
+  state.pendingFocus = "tag:set";
+  requestRender();
+}
+
+/** The manual tag button: the dialog is the confirmation, then create. */
+export function confirmTag(): void {
+  const name = state.tagConfirm;
+  if (!name) {
+    return;
+  }
+  state.tagConfirm = null;
+  state.pendingFocus = null;
+  void act({ action: "tag_create", name });
+}
+
 /** Opens the release preview after a fresh snapshot, so `exists` is current. */
 export function openReleasePreview(): Promise<void> {
   return enqueue(async () => {
@@ -213,6 +253,17 @@ export function exportReleaseNote(): void {
   });
 }
 
+function shouldAutoTag(snapshot: Snapshot): boolean {
+  const suggestion = snapshot.tag_suggestion;
+  return (
+    state.autoTag &&
+    suggestion !== null &&
+    suggestion.bump !== "none" &&
+    !suggestion.exists &&
+    suggestion.on_default_branch
+  );
+}
+
 function recordError(error: unknown): void {
   state.error = messageOf(error);
   toast(state.error, "problem");
@@ -226,10 +277,18 @@ export function act(action: Action): Promise<void> {
     state.busy += 1;
     requestRender();
     try {
+      const committed = action.action === "commit";
       state.snapshot = await api.action(action);
       observeSnapshot(state.snapshot, false);
       state.error = null;
       state.needsToken = false;
+      // Automatic tag after a successful commit: only when the commits since
+      // the last tag demand a bump, the tag is free and we are on the
+      // default branch (the server enforces the same rule for name None).
+      if (committed && shouldAutoTag(state.snapshot)) {
+        state.snapshot = await api.action({ action: "tag_create", name: null });
+        observeSnapshot(state.snapshot, false);
+      }
     } catch (error) {
       recordError(error);
     } finally {

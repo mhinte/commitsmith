@@ -8,13 +8,15 @@ export type StoredKey =
   | "commitsmith.repo"
   | "commitsmith.theme"
   | "commitsmith.token"
-  | "commitsmith.diff";
+  | "commitsmith.diff"
+  | "commitsmith.autotag";
 
 const KEYS: readonly StoredKey[] = [
   "commitsmith.repo",
   "commitsmith.theme",
   "commitsmith.token",
   "commitsmith.diff",
+  "commitsmith.autotag",
 ];
 
 export function isStoredKey(key: string): key is StoredKey {

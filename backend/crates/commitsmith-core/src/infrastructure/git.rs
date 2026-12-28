@@ -462,6 +462,73 @@ pub fn tags(root: &Path) -> Vec<String> {
     tags
 }
 
+/// Creates an annotated tag on HEAD. A duplicate tag is refused by git and
+/// comes back as `GitError::NonZeroExit`; callers check `tags` first for a
+/// friendly conflict.
+pub fn create_tag(root: &Path, name: &str, message: &str) -> Result<(), GitError> {
+    process::git(root, &["tag", "-a", name, "-m", message]).map(|_| ())
+}
+
+/// The repository's default branch, best effort: `origin/HEAD` when set, else
+/// `main` when it exists, else the only branch. `None` when the repository has
+/// no remote (then every branch is fine) or nothing decides.
+pub fn default_branch(root: &Path) -> Option<String> {
+    let remotes = process::git(root, &["remote"]).unwrap_or_default();
+    if remotes.trim().is_empty() {
+        return None;
+    }
+    if let Ok(head) = process::git(
+        root,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    ) {
+        let head = head.trim();
+        if let Some(name) = head.strip_prefix("origin/").filter(|name| !name.is_empty()) {
+            return Some(name.to_string());
+        }
+    }
+    let names: Vec<String> = branches(root)
+        .branches
+        .into_iter()
+        .map(|branch| branch.name)
+        .collect();
+    if names.iter().any(|name| name == "main") {
+        return Some("main".to_string());
+    }
+    if names.len() == 1 {
+        return names.into_iter().next();
+    }
+    None
+}
+
+/// Whether a merge, rebase or bisect is in progress — a tag must not be set
+/// in the middle of one. Read through `git rev-parse --git-path`, so linked
+/// worktrees and separate git dirs resolve correctly.
+pub fn operation_in_progress(root: &Path) -> Option<&'static str> {
+    for (kind, marker) in [
+        ("merge", "MERGE_HEAD"),
+        ("rebase", "rebase-merge"),
+        ("rebase", "rebase-apply"),
+        ("bisect", "BISECT_LOG"),
+    ] {
+        let Ok(dir) = process::git(root, &["rev-parse", "--git-path", marker]) else {
+            continue;
+        };
+        let mut path = PathBuf::from(dir.trim());
+        if path.is_relative() {
+            path = root.join(path);
+        }
+        if path.exists() {
+            return Some(kind);
+        }
+    }
+    None
+}
+
 /// Version tags that are ancestors of `HEAD`, optionally limited to one tag
 /// family: only what follows `prefix` has to parse as `v?MAJOR.MINOR.PATCH`,
 /// so `tool-a-v1.2.0` counts with `prefix = "tool-a-"` and `v1.2.0` with an

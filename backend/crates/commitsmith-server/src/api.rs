@@ -156,6 +156,9 @@ pub enum Action {
     Checkout { name: String },
     /// Create a branch and check it out.
     CreateBranch { name: String },
+    /// Create an annotated tag on HEAD. `Some(name)` is the manual button;
+    /// `None` is the automatic tag after a commit (default branch only).
+    TagCreate { name: Option<String> },
     /// Stage the given paths.
     Stage { paths: Vec<String> },
     /// Take the given paths back out of the index.
@@ -305,6 +308,20 @@ pub struct PlanDto {
     /// False when the window has no commits: the export would refuse with 409,
     /// so the client hides the write button.
     pub can_export: bool,
+}
+
+/// The suggested next release tag, from the commits since the last version tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagSuggestionDto {
+    /// The current highest version tag, if any.
+    pub current: Option<String>,
+    pub next: String,
+    /// `major`, `minor`, `patch` or `none`.
+    pub bump: String,
+    /// A local tag with this version exists already.
+    pub exists: bool,
+    /// Automatic tagging (name `None`) is allowed on the current branch.
+    pub on_default_branch: bool,
 }
 
 /// The answer of `GET /api/repos`: the entries and, for an empty allowlist,
@@ -473,6 +490,10 @@ pub struct Snapshot {
     /// Config problems found at open. Kept apart from `message`: a later
     /// action's note must not hide them, and the UI shows them as a banner.
     pub warnings: Vec<String>,
+    /// Suggested next tag; `None` only before the first history load.
+    pub tag_suggestion: Option<TagSuggestionDto>,
+    /// The tag created in this session, for the "publish it" hint in the UI.
+    pub created_tag: Option<String>,
 }
 
 /// The branch list as the snapshot shows it. With an upstream the counts are
@@ -772,6 +793,14 @@ mod tests {
             message: Some("written".to_string()),
             message_id: 1,
             warnings: Vec::new(),
+            tag_suggestion: Some(TagSuggestionDto {
+                current: Some("0.5.0".to_string()),
+                next: "0.6.0".to_string(),
+                bump: "minor".to_string(),
+                exists: false,
+                on_default_branch: true,
+            }),
+            created_tag: None,
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
@@ -790,11 +819,16 @@ mod tests {
             "message",
             "message_id",
             "warnings",
+            "tag_suggestion",
+            "created_tag",
         ] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
         assert_eq!(value["message_id"], 1);
         assert_eq!(value["warnings"], serde_json::json!([]));
+        assert_eq!(value["tag_suggestion"]["next"], "0.6.0");
+        assert_eq!(value["tag_suggestion"]["bump"], "minor");
+        assert!(value["created_tag"].is_null());
         assert_eq!(value["config"]["max_subject"], 72);
         assert_eq!(value["config"]["recommended_subject"], 50);
         assert_eq!(value["history"]["entries"][0]["short_id"], "abc1234");
