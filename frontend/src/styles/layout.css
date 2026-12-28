@@ -1,14 +1,14 @@
-/* The shell: top bar, sidebar, scrolling main column, split grids. */
+/* The shell: top bar, sidebar, document scrolling, split grids. */
 
 .page {
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  max-width: 1680px;
-  margin: 0 auto;
+  min-height: 100vh;
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
@@ -16,7 +16,7 @@
   padding: 8px var(--space-5);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  z-index: 5;
+  z-index: 20;
 }
 
 .brand {
@@ -49,9 +49,19 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--text-muted);
+}
+
+/* A long branch name may not push the topbar apart. */
+.branch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .branch-dot {
@@ -72,7 +82,6 @@
   padding: var(--space-4) var(--space-3);
   background: var(--surface);
   border-right: 1px solid var(--border);
-  overflow-y: auto;
 }
 
 .side-item {
@@ -104,6 +113,8 @@
   text-align: center;
 }
 
+/* No scroll container on purpose: the document scrolls, so a menu popup is not
+   clipped at the right edge of the main column. */
 .main {
   display: flex;
   flex-direction: column;
@@ -111,22 +122,26 @@
   min-width: 0;
   min-height: 0;
   padding: var(--space-4) var(--space-5) var(--space-6);
-  overflow-y: auto;
 }
 
 .split {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-3);
   align-items: start;
 }
 
+/* A grid item may never be widened by an unbreakable child (long branch names). */
+.split > * {
+  min-width: 0;
+}
+
 .split.work {
-  grid-template-columns: minmax(320px, 400px) 1fr;
+  grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
 }
 
 .split.branches-split {
-  grid-template-columns: minmax(320px, 420px) 1fr;
+  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
 }
 
 .split.history-split {

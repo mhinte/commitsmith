@@ -123,24 +123,51 @@
 .file-list {
   max-height: 60vh;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .file-row {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
+}
+
+/* The path takes the remaining width; buttons, badges and stats keep theirs. */
+.file-row > :not(.file-row-main) {
+  flex: none;
 }
 
 .file-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
   padding-left: 6px;
 }
 
+/* File name first and never cut; the directory may shrink with an ellipsis. */
+.file-name {
+  flex: none;
+  color: var(--text);
+  font-weight: 600;
+}
+
 .file-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-faint);
 }
 
-.file-name {
-  color: var(--text);
+.file-origin {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
 }
 
 .diff-panel {

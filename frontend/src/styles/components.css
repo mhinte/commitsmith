@@ -8,11 +8,13 @@
 }
 
 .panel h2 {
+  margin: 0 0 var(--space-2);
   font-size: 12px;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--text-muted);
-  margin: 0 0 var(--space-2);
+  /* Long branch/file names in a title wrap instead of widening the panel. */
+  overflow-wrap: anywhere;
 }
 
 h2.subhead,
@@ -149,13 +151,17 @@ pre {
 
 .list {
   display: grid;
+  /* One column at the container's width: a long row must shrink, not widen. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
+  min-width: 0;
 }
 
 .list-row {
   display: flex;
   gap: 8px;
   align-items: center;
+  min-width: 0;
   padding: 5px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
