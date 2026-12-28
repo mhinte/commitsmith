@@ -258,6 +258,28 @@ export interface BrowseDto {
   entries: BrowseEntryDto[];
 }
 
+export interface StashDto {
+  index: number;
+  id: string;
+  message: string;
+}
+
+export interface ReflogEntryDto {
+  id: string;
+  short_id: string;
+  action: string;
+  summary: string;
+}
+
+export type ConflictKind = "cherry_pick" | "stash_pop";
+
+export interface ConflictDto {
+  kind: ConflictKind;
+  summary: string;
+}
+
+export type ResetMode = "soft" | "mixed" | "hard";
+
 export interface Snapshot {
   revision: number;
   version: string;
@@ -278,6 +300,11 @@ export interface Snapshot {
   tag_suggestion: TagSuggestionDto | null;
   created_tag: string | null;
   branch_preview: BranchPreviewDto | null;
+  head_pushed: boolean;
+  stashes: StashDto[];
+  reflog: ReflogEntryDto[];
+  conflict: ConflictDto | null;
+  amending: boolean;
 }
 
 export type Action =
@@ -317,6 +344,19 @@ export type Action =
       context?: number | null;
       ignore_whitespace?: boolean;
     }
+  | { action: "stash_push"; message: string | null; untracked: boolean }
+  | { action: "stash_pop"; index: number }
+  | { action: "stash_apply"; index: number }
+  | { action: "stash_drop"; index: number }
+  | { action: "cherry_pick"; id: string }
+  | { action: "cherry_pick_continue" }
+  | { action: "cherry_pick_abort" }
+  | { action: "stash_pop_continue" }
+  | { action: "stash_pop_abort" }
+  | { action: "amend_load"; replace: boolean }
+  | { action: "amend_cancel" }
+  | { action: "undo_last" }
+  | { action: "reset_to"; id: string; mode: ResetMode }
   | { action: "refresh" };
 
 const TOKEN_KEY = "commitsmith.token" as const;
