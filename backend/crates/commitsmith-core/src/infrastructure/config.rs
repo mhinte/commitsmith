@@ -86,6 +86,11 @@ pub struct Config {
     pub release_base_branch: Option<String>,
     /// Repositories the server may open, as an allowlist; `~` is expanded.
     pub repos: Vec<String>,
+    /// Keys the project file set, in the order the fields are listed here.
+    /// Only populated by the loaders, so a surface can show them read-only.
+    pub project_keys: Vec<String>,
+    /// The project file that last applied, when one did.
+    pub project_file: Option<PathBuf>,
 }
 
 /// Handle from a full name: first two letters of the surname, first three of
@@ -233,6 +238,8 @@ impl Config {
             release_tag_prefix: String::new(),
             release_base_branch: None,
             repos: Vec::new(),
+            project_keys: Vec::new(),
+            project_file: None,
         }
     }
 
@@ -265,10 +272,29 @@ impl Config {
     /// Load defaults plus user and project files. A broken file is reported in
     /// the returned warning instead of aborting, so the composer always starts.
     pub fn load(cwd: &Path) -> (Self, Vec<String>) {
+        Self::load_with_user_file(cwd, None)
+    }
+
+    /// Same as [`load`](Self::load), with an explicit user file instead of the
+    /// standard user config candidates. `None` keeps the standard candidates,
+    /// including the legacy names; `Some` reads exactly that file (a missing
+    /// file is simply skipped). Project files are still searched upwards from
+    /// `cwd`, so the project keeps overriding.
+    pub fn load_with_user_file(cwd: &Path, user_file: Option<&Path>) -> (Self, Vec<String>) {
         let mut config = Self::conventional();
         let mut warnings = Vec::new();
-
-        for path in Self::candidate_paths(cwd) {
+        let user_paths = match user_file {
+            Some(path) => vec![path.to_path_buf()],
+            None => Self::user_candidate_paths(),
+        };
+        let mut layers: Vec<(PathBuf, bool)> =
+            user_paths.into_iter().map(|path| (path, false)).collect();
+        layers.extend(
+            Self::project_candidate_paths(cwd)
+                .into_iter()
+                .map(|path| (path, true)),
+        );
+        for (path, project) in layers {
             let text = match std::fs::read_to_string(&path) {
                 Ok(text) => text,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -279,6 +305,14 @@ impl Config {
             };
             match toml::from_str::<ConfigFile>(&text) {
                 Ok(file) => {
+                    if project {
+                        for key in file.keys_set() {
+                            if !config.project_keys.iter().any(|seen| seen == key) {
+                                config.project_keys.push(key.to_string());
+                            }
+                        }
+                        config.project_file = Some(path.clone());
+                    }
                     config.apply(file);
                     config.sources.push(path);
                 }
@@ -289,21 +323,39 @@ impl Config {
         (config, warnings)
     }
 
-    /// User config first, then the project file, so the project wins.
-    ///
-    /// The two earlier names (`commit-tui`, `coggit`) are still read, so an
-    /// existing setup keeps working; `.commitsmith.toml` wins when both exist.
-    fn candidate_paths(cwd: &Path) -> Vec<PathBuf> {
+    /// Keys set by the project file; empty when no project file applied.
+    pub fn project_keys(&self) -> &[String] {
+        &self.project_keys
+    }
+
+    /// The project file that last applied, if any.
+    pub fn project_file(&self) -> Option<&Path> {
+        self.project_file.as_deref()
+    }
+
+    /// True when the project file sets `key`.
+    pub fn project_sets(&self, key: &str) -> bool {
+        self.project_keys.iter().any(|seen| seen == key)
+    }
+
+    fn user_candidate_paths() -> Vec<PathBuf> {
         let mut paths = Vec::new();
         if let Some(config_dir) = Self::user_config_dir() {
             paths.push(config_dir.join("commit-tui/config.toml"));
             paths.push(config_dir.join("coggit/config.toml"));
             paths.push(config_dir.join("commitsmith/config.toml"));
         }
-        paths.push(cwd.join(".commit-tui.toml"));
-        paths.push(cwd.join(".coggit.toml"));
-        paths.push(cwd.join(".commitsmith.toml"));
         paths
+    }
+
+    /// The two earlier names (`commit-tui`, `coggit`) are still read, so an
+    /// existing setup keeps working; `.commitsmith.toml` wins when both exist.
+    fn project_candidate_paths(cwd: &Path) -> Vec<PathBuf> {
+        vec![
+            cwd.join(".commit-tui.toml"),
+            cwd.join(".coggit.toml"),
+            cwd.join(".commitsmith.toml"),
+        ]
     }
 
     /// `$XDG_CONFIG_HOME`, else `%APPDATA%` on Windows, else `~/.config`.
@@ -503,6 +555,37 @@ struct ConfigFile {
     prefix: Option<String>,
 }
 
+impl ConfigFile {
+    /// The config keys this file sets, as the settings surface names them.
+    fn keys_set(&self) -> Vec<&'static str> {
+        let mut keys = Vec::new();
+        let mut add = |present: bool, key: &'static str| {
+            if present {
+                keys.push(key);
+            }
+        };
+        add(self.profile.is_some(), "profile");
+        add(self.profiles.is_some(), "profiles");
+        add(self.author.is_some(), "author");
+        add(self.ticket_prefix.is_some(), "ticket_prefix");
+        add(self.reference.is_some(), "reference");
+        add(self.branch_template.is_some(), "branch_template");
+        add(self.co_author.is_some(), "co_author");
+        add(self.co_author_name.is_some(), "co_author_name");
+        add(self.release_tag_prefix.is_some(), "release_tag_prefix");
+        add(self.release_base_branch.is_some(), "release_base_branch");
+        add(self.repos.is_some(), "repos");
+        add(self.scopes.is_some(), "scopes");
+        add(self.emoji.is_some(), "emoji");
+        add(self.history_depth.is_some(), "history_depth");
+        add(self.max_subject.is_some(), "max_subject");
+        add(self.recommended_subject.is_some(), "recommended_subject");
+        add(self.user.is_some(), "user");
+        add(self.prefix.is_some(), "prefix");
+        keys
+    }
+}
+
 /// Pick the directory the user config lives in.
 ///
 /// Windows has neither `XDG_CONFIG_HOME` nor, outside a POSIX shell, `HOME`; the
@@ -616,6 +699,214 @@ impl Default for TomlConfigStore {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// One settings change for the user file; `None` leaves a key untouched.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserSettingsPatch {
+    pub author: Option<String>,
+    pub user: Option<String>,
+    pub prefix: Option<String>,
+    pub profile: Option<String>,
+    pub scopes: Option<Vec<String>>,
+    pub ticket_prefix: Option<String>,
+    pub reference: Option<String>,
+    pub branch_template: Option<String>,
+    pub emoji: Option<bool>,
+    pub co_author: Option<bool>,
+    pub co_author_name: Option<String>,
+    pub max_subject: Option<usize>,
+    pub recommended_subject: Option<usize>,
+    pub release_tag_prefix: Option<String>,
+    pub release_base_branch: Option<String>,
+    pub history_depth: Option<usize>,
+}
+
+/// The one write path for the user config: settings values or one repository
+/// entry. Comments and key order stay as they are because the document is
+/// edited, not re-serialized from a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserConfigEdit {
+    Settings(Box<UserSettingsPatch>),
+    /// Add the canonical repository root unless an equivalent entry exists.
+    AddRepo(PathBuf),
+    /// Remove entries whose expanded canonical path matches.
+    RemoveRepo(PathBuf),
+}
+
+/// Applies `edit` to the user config document and writes it atomically.
+///
+/// An existing file that does not parse is refused and left untouched; the
+/// error names its path. A missing file starts from an empty document.
+pub fn update_user_config(
+    store: &dyn ConfigStore,
+    edit: &UserConfigEdit,
+) -> Result<PathBuf, ConfigError> {
+    let existing = store.user_document()?;
+    let label = existing
+        .as_ref()
+        .map(|doc| doc.path.display().to_string())
+        .unwrap_or_else(|| "user config".to_string());
+    let mut document = match existing.as_ref().map(|doc| doc.text.trim()) {
+        Some(text) if !text.is_empty() => {
+            if let Err(error) = toml::from_str::<ConfigFile>(text) {
+                return Err(ConfigError::parse(label, format!("{error}")));
+            }
+            text.parse::<toml_edit::DocumentMut>()
+                .map_err(|error| ConfigError::parse(label.clone(), format!("{error}")))?
+        }
+        _ => toml_edit::DocumentMut::new(),
+    };
+    match edit {
+        UserConfigEdit::Settings(patch) => {
+            apply_settings_patch(&mut document, patch.as_ref());
+        }
+        UserConfigEdit::AddRepo(path) => add_repo_entry(&mut document, path, &label)?,
+        UserConfigEdit::RemoveRepo(path) => remove_repo_entry(&mut document, path, &label)?,
+    }
+    store.write_user(&document.to_string())
+}
+
+fn set_string(document: &mut toml_edit::DocumentMut, key: &str, text: &str) {
+    document[key] = toml_edit::value(text);
+}
+
+fn set_usize(document: &mut toml_edit::DocumentMut, key: &str, value: usize) {
+    document[key] = toml_edit::value(i64::try_from(value).unwrap_or(i64::MAX));
+}
+
+fn apply_settings_patch(document: &mut toml_edit::DocumentMut, patch: &UserSettingsPatch) {
+    if let Some(value) = &patch.author {
+        set_string(document, "author", value);
+    }
+    if let Some(value) = &patch.user {
+        set_string(document, "user", value);
+    }
+    if let Some(value) = &patch.prefix {
+        set_string(document, "prefix", value);
+    }
+    if let Some(value) = &patch.profile {
+        set_string(document, "profile", value);
+    }
+    if let Some(scopes) = &patch.scopes {
+        let mut array = toml_edit::Array::new();
+        for scope in scopes {
+            array.push(scope.as_str());
+        }
+        document["scopes"] = toml_edit::Item::Value(toml_edit::Value::Array(array));
+    }
+    if let Some(value) = &patch.ticket_prefix {
+        set_string(document, "ticket_prefix", value);
+    }
+    if let Some(value) = &patch.reference {
+        set_string(document, "reference", value);
+    }
+    if let Some(value) = &patch.branch_template {
+        set_string(document, "branch_template", value);
+    }
+    if let Some(value) = patch.emoji {
+        document["emoji"] = toml_edit::value(value);
+    }
+    if let Some(value) = patch.co_author {
+        document["co_author"] = toml_edit::value(value);
+    }
+    if let Some(value) = &patch.co_author_name {
+        set_string(document, "co_author_name", value);
+    }
+    if let Some(value) = patch.max_subject {
+        set_usize(document, "max_subject", value);
+    }
+    if let Some(value) = patch.recommended_subject {
+        set_usize(document, "recommended_subject", value);
+    }
+    if let Some(value) = &patch.release_tag_prefix {
+        set_string(document, "release_tag_prefix", value);
+    }
+    if let Some(value) = &patch.release_base_branch {
+        set_string(document, "release_base_branch", value);
+    }
+    if let Some(value) = patch.history_depth {
+        set_usize(document, "history_depth", value);
+    }
+}
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if raw == "~" {
+        if let Some(home) = &home {
+            return home.clone();
+        }
+    }
+    for prefix in ["~/", "~\\"] {
+        if let Some(rest) = raw.strip_prefix(prefix) {
+            if let Some(home) = &home {
+                return home.join(rest);
+            }
+        }
+    }
+    PathBuf::from(raw)
+}
+
+/// Canonical form of a configured repository entry for comparison.
+fn repo_key(raw: &str) -> PathBuf {
+    let expanded = expand_tilde(raw);
+    std::fs::canonicalize(&expanded).unwrap_or(expanded)
+}
+
+fn repo_array(
+    document: &toml_edit::DocumentMut,
+    label: &str,
+) -> Result<Option<toml_edit::Array>, ConfigError> {
+    match document.get("repos") {
+        None => Ok(None),
+        Some(item) => item
+            .as_array()
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| ConfigError::parse(label.to_string(), "`repos` is not an array")),
+    }
+}
+
+fn add_repo_entry(
+    document: &mut toml_edit::DocumentMut,
+    path: &Path,
+    label: &str,
+) -> Result<(), ConfigError> {
+    let mut array = repo_array(document, label)?.unwrap_or_default();
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let present = array
+        .iter()
+        .filter_map(|value| value.as_str())
+        .any(|entry| repo_key(entry) == target);
+    if !present {
+        array.push(path.display().to_string());
+        document["repos"] = toml_edit::Item::Value(toml_edit::Value::Array(array));
+    }
+    Ok(())
+}
+
+fn remove_repo_entry(
+    document: &mut toml_edit::DocumentMut,
+    path: &Path,
+    label: &str,
+) -> Result<(), ConfigError> {
+    let Some(array) = repo_array(document, label)? else {
+        return Ok(());
+    };
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut kept = toml_edit::Array::new();
+    for value in array.iter() {
+        let matches = value
+            .as_str()
+            .is_some_and(|entry| repo_key(entry) == target);
+        if !matches {
+            kept.push(value.clone());
+        }
+    }
+    document["repos"] = toml_edit::Item::Value(toml_edit::Value::Array(kept));
+    Ok(())
 }
 
 impl ConfigStore for TomlConfigStore {
@@ -999,6 +1290,120 @@ mod tests {
             .any(|warning| warning.contains(".commitsmith.toml"));
         assert!(reported, "the unreadable file is named: {warnings:?}");
         assert!(!config.types().is_empty(), "the defaults still apply");
-        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn update_user_config_keeps_comments_and_order_and_only_touches_present_keys() {
+        let dir = temp("edit");
+        let store = TomlConfigStore::at(&dir);
+        store
+            .write_user(
+                "# top comment\nuser = \"Marc Hinte\"\n# before reference\nreference = \"Refs\"\nprefix = \"himar\"\n",
+            )
+            .unwrap();
+        let patch = UserSettingsPatch {
+            reference: Some("Closes".to_string()),
+            max_subject: Some(80),
+            ..UserSettingsPatch::default()
+        };
+        update_user_config(&store, &UserConfigEdit::Settings(Box::new(patch))).unwrap();
+        let text = store.user_document().unwrap().unwrap().text;
+        assert!(text.contains("# top comment"), "{text}");
+        assert!(text.contains("# before reference"), "{text}");
+        assert!(text.contains("reference = \"Closes\""), "{text}");
+        assert!(text.contains("max_subject = 80"), "{text}");
+        let user_at = text.find("user =").unwrap();
+        let reference_at = text.find("reference =").unwrap();
+        let prefix_at = text.find("prefix =").unwrap();
+        assert!(
+            user_at < reference_at && reference_at < prefix_at,
+            "key order stays: {text}"
+        );
+        assert!(
+            !text.contains("ticket_prefix"),
+            "keys not in the patch stay absent: {text}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn repository_entries_are_added_once_and_removed_canonically() {
+        let dir = temp("repos-edit");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let store = TomlConfigStore::at(&dir);
+        store
+            .write_user(&format!(
+                "# keep me\nuser = \"Marc Hinte\"\n# before repos\nrepos = [\"{}\"]\n",
+                first.display()
+            ))
+            .unwrap();
+        update_user_config(&store, &UserConfigEdit::AddRepo(second.clone())).unwrap();
+        update_user_config(&store, &UserConfigEdit::AddRepo(second.clone())).unwrap();
+        let text = store.user_document().unwrap().unwrap().text;
+        assert!(text.contains("# keep me"), "{text}");
+        assert!(text.contains("# before repos"), "{text}");
+        assert_eq!(
+            text.matches(&second.display().to_string()).count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains(&first.display().to_string()), "{text}");
+        update_user_config(&store, &UserConfigEdit::RemoveRepo(first.clone())).unwrap();
+        let text = store.user_document().unwrap().unwrap().text;
+        assert!(!text.contains(&first.display().to_string()), "{text}");
+        assert!(text.contains(&second.display().to_string()), "{text}");
+        assert!(text.contains("# keep me"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unparseable_user_config_is_not_overwritten() {
+        let dir = temp("broken-edit");
+        let store = TomlConfigStore::at(&dir);
+        let broken = "this is [ not toml\n";
+        store.write_user(broken).unwrap();
+        let error = update_user_config(
+            &store,
+            &UserConfigEdit::Settings(Box::new(UserSettingsPatch {
+                reference: Some("Closes".to_string()),
+                ..UserSettingsPatch::default()
+            })),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("cannot parse"), "{error}");
+        assert!(error.to_string().contains("config.toml"), "{error}");
+        assert_eq!(store.user_document().unwrap().unwrap().text, broken);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_loader_tracks_which_keys_a_project_file_sets() {
+        let dir = temp("project-keys");
+        let user = dir.join("user.toml");
+        std::fs::write(&user, "reference = \"Refs\"\nemoji = true\n").unwrap();
+        std::fs::write(
+            dir.join(".commitsmith.toml"),
+            "reference = \"Closes\"\nemoji = false\n",
+        )
+        .unwrap();
+        let (config, warnings) = Config::load_with_user_file(&dir, Some(&user));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.reference, "Closes");
+        assert!(!config.emoji);
+        assert!(config.project_sets("reference"));
+        assert!(config.project_sets("emoji"));
+        assert!(!config.project_sets("profile"));
+        assert_eq!(
+            config.project_file(),
+            Some(dir.join(".commitsmith.toml").as_path())
+        );
+        let keys = config.project_keys();
+        assert!(keys.iter().any(|key| key == "reference"), "{keys:?}");
+        assert!(keys.iter().any(|key| key == "emoji"), "{keys:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
