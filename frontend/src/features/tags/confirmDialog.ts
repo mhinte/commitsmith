@@ -6,18 +6,18 @@ import { modal } from "../../components/modal";
 import { closeTagConfirm, confirmTag, state } from "../../state/store";
 
 export function tagConfirmDialog(): HTMLElement {
-  const name = state.tagConfirm ?? "";
+  const tag = state.tagConfirm?.tag ?? "";
   return modal({
     id: "tag-confirm",
     title: "Tag setzen",
     onClose: closeTagConfirm,
     children: [
-      h("div", {}, "Tag ", h("code", {}, name), " lokal auf HEAD setzen?"),
+      h("div", {}, "Tag ", h("code", {}, tag), " lokal auf HEAD setzen?"),
       h(
         "div",
         { class: "hint" },
         "Nur lokal — veröffentlichen mit ",
-        h("code", {}, `git push origin ${name}`),
+        h("code", {}, `git push origin ${tag}`),
         ".",
       ),
       h(

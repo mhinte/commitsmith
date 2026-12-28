@@ -80,6 +80,8 @@ pub struct Session {
     message_id: u64,
     warnings: Vec<String>,
     tag_suggestion: Option<release::TagSuggestion>,
+    /// Cached with the suggestion; freshly computed on reload, not per snapshot.
+    on_default_branch: bool,
     created_tag: Option<String>,
     history: Vec<PastCommit>,
     view: HistoryView,
@@ -123,6 +125,7 @@ impl Session {
             message_id: 0,
             warnings,
             tag_suggestion: None,
+            on_default_branch: false,
             created_tag: None,
             history: Vec::new(),
             view: HistoryView::default(),
@@ -239,18 +242,10 @@ impl Session {
                     next: suggestion.next.to_string(),
                     bump: suggestion.bump.as_str().to_string(),
                     exists: suggestion.exists,
-                    on_default_branch: self.on_default_branch(),
+                    on_default_branch: self.on_default_branch,
+                    prefix: self.config().release_tag_prefix.clone(),
                 }),
             created_tag: self.created_tag.clone(),
-        }
-    }
-
-    /// Automatic tags (and nothing else) need the default branch. Without a
-    /// remote every branch counts as default.
-    fn on_default_branch(&self) -> bool {
-        match git::default_branch(&self.root) {
-            None => true,
-            Some(default) => default == self.branch(),
         }
     }
 
@@ -480,15 +475,10 @@ impl Session {
                         "cannot tag during a {kind} · finish or abort it first"
                     )));
                 }
-                let tag = match name {
-                    Some(raw) => {
-                        let version = release::SemVer::parse(&raw).ok_or_else(|| {
-                            Failure::bad_request(format!(
-                                "`{raw}` is not a version · expected vX.Y.Z"
-                            ))
-                        })?;
-                        format!("v{version}")
-                    }
+                let version = match name {
+                    Some(raw) => release::SemVer::parse(&raw).ok_or_else(|| {
+                        Failure::bad_request(format!("`{raw}` is not a version · expected vX.Y.Z"))
+                    })?,
                     None => {
                         let suggestion = self
                             .tag_suggestion
@@ -505,25 +495,31 @@ impl Session {
                                 suggestion.next
                             )));
                         }
-                        if !self.on_default_branch() {
+                        if !self.on_default_branch {
                             return Err(Failure::conflict(
                                 "automatic tags are only set on the default branch",
                             ));
                         }
-                        format!("v{}", suggestion.next)
+                        suggestion.next
                     }
                 };
+                // Semantic duplicate check: `0.6.0` and `v0.6.0` are the same
+                // version, and so are prefixed tags of the configured family.
                 if git::tags(&self.root)
                     .iter()
-                    .any(|existing| existing == &tag)
+                    .any(|existing| release::version_of_tag(existing) == Some(version))
                 {
-                    return Err(Failure::conflict(format!("tag `{tag}` already exists")));
+                    return Err(Failure::conflict(format!(
+                        "a tag for version {version} already exists"
+                    )));
                 }
-                let version = tag.trim_start_matches('v');
+                let prefix = self.config().release_tag_prefix.clone();
+                let tag = format!("{prefix}v{version}");
                 git::create_tag(&self.root, &tag, &format!("commitsmith {version}"))
                     .map_err(git_failure)?;
                 self.created_tag = Some(tag.clone());
                 self.reload_history();
+                self.rebuild_plan(self.view.basis, false);
                 self.note(format!("tagged {tag} locally"));
                 Ok(())
             }
@@ -666,6 +662,11 @@ impl Session {
             .iter()
             .any(|tag| release::version_of_tag(tag) == Some(suggestion.next));
         self.tag_suggestion = Some(suggestion);
+        self.on_default_branch = match git::default_branch(&self.root) {
+            git::DefaultBranch::Any => true,
+            git::DefaultBranch::Named(default) => default == self.branch(),
+            git::DefaultBranch::Unknown => false,
+        };
     }
 
     /// Header and file list of `history[index]`; the diff starts empty.

@@ -182,6 +182,13 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
   );
 }
 
+/** `0.6.0`/`v0.6.0` → `v0.6.0`; anything else stays trimmed and fails later. */
+function normalizeTagVersion(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+  return match ? `v${match[1]}.${match[2]}.${match[3]}` : trimmed;
+}
+
 /** The tag block of the release card: suggestion, manual button, auto switch. */
 function tagSection(snapshot: Snapshot): HTMLElement | null {
   const suggestion = snapshot.tag_suggestion;
@@ -189,14 +196,19 @@ function tagSection(snapshot: Snapshot): HTMLElement | null {
     return null;
   }
   const suggested = `v${suggestion.next}`;
-  const draft = state.tagDraftFor === suggested ? state.tagDraft : suggested;
-  const current = suggestion.current ? `v${suggestion.current}` : "kein Tag";
+  const prefix = suggestion.prefix ?? "";
+  const draftKey = `${snapshot.repo?.path ?? ""}|${suggested}`;
+  const draft = state.tagDraftFor === draftKey ? state.tagDraft : suggested;
+  const version = normalizeTagVersion(draft) || suggested;
+  const versionOk = /^v\d+\.\d+\.\d+$/.test(version);
+  const tag = versionOk ? `${prefix}${version}` : version;
+  const current = suggestion.current ? `${prefix}v${suggestion.current}` : "kein Tag";
   const headline =
     suggestion.bump === "none"
       ? `${current} — keine neuen Release-Commits`
-      : `${current} → ${suggested} (${suggestion.bump})`;
+      : `${current} → ${tag} (${suggestion.bump})`;
   const disabled =
-    draft.trim() === "" || (suggestion.exists && draft.trim() === suggested);
+    draft.trim() === "" || !versionOk || (suggestion.exists && version === suggested);
   return h(
     "div",
     { class: "release-tags" },
@@ -208,13 +220,13 @@ function tagSection(snapshot: Snapshot): HTMLElement | null {
         type: "text",
         class: "tag-input",
         "data-focus": "tag:name",
-        "aria-label": "Tag-Name",
+        "aria-label": "Tag-Name (Version)",
         placeholder: suggested,
         value: draft,
-        title: "SemVer, v wird ergänzt — z. B. v1.2.3",
+        title: "SemVer mit oder ohne v — z. B. v1.2.3",
         oninput: (event: Event) => {
           const value = (event.target as HTMLInputElement).value;
-          state.tagDraftFor = suggested;
+          state.tagDraftFor = draftKey;
           state.tagDraft = value;
         },
       }),
@@ -223,9 +235,9 @@ function tagSection(snapshot: Snapshot): HTMLElement | null {
         {
           "data-focus": "tag:set",
           disabled,
-          onclick: () => openTagConfirm(draft.trim()),
+          onclick: () => openTagConfirm(version, tag),
         },
-        `Tag ${draft.trim() || suggested} setzen`,
+        `Tag ${tag} setzen`,
       ),
     ),
     h(

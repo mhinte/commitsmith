@@ -79,6 +79,7 @@ export interface TagSuggestionDto {
   bump: "major" | "minor" | "patch" | "none";
   exists: boolean;
   on_default_branch: boolean;
+  prefix: string;
 }
 
 export interface BranchDto {

@@ -322,6 +322,8 @@ pub struct TagSuggestionDto {
     pub exists: bool,
     /// Automatic tagging (name `None`) is allowed on the current branch.
     pub on_default_branch: bool,
+    /// Configured tag prefix (release_tag_prefix); tags are `<prefix>vX.Y.Z`.
+    pub prefix: String,
 }
 
 /// The answer of `GET /api/repos`: the entries and, for an empty allowlist,
@@ -799,6 +801,7 @@ mod tests {
                 bump: "minor".to_string(),
                 exists: false,
                 on_default_branch: true,
+                prefix: String::new(),
             }),
             created_tag: None,
         };
@@ -828,6 +831,7 @@ mod tests {
         assert_eq!(value["warnings"], serde_json::json!([]));
         assert_eq!(value["tag_suggestion"]["next"], "0.6.0");
         assert_eq!(value["tag_suggestion"]["bump"], "minor");
+        assert_eq!(value["tag_suggestion"]["prefix"], "");
         assert!(value["created_tag"].is_null());
         assert_eq!(value["config"]["max_subject"], 72);
         assert_eq!(value["config"]["recommended_subject"], 50);

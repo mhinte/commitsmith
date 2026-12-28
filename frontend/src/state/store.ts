@@ -55,8 +55,8 @@ export interface State {
   warning: string | null;
   /** Tag after a successful commit when the suggestion is tag-worthy. */
   autoTag: boolean;
-  /** The manual tag name waiting for its confirmation; null when closed. */
-  tagConfirm: string | null;
+  /** The manual tag waiting for confirmation: version to send + tag to show. */
+  tagConfirm: { name: string; tag: string } | null;
   /** The edited tag name belongs to this suggestion (`vX.Y.Z`). */
   tagDraftFor: string;
   tagDraft: string;
@@ -182,27 +182,27 @@ export function setAutoTag(enabled: boolean): void {
   requestRender();
 }
 
-export function openTagConfirm(name: string): void {
+export function openTagConfirm(name: string, tag: string): void {
   state.menu = null;
-  state.tagConfirm = name;
+  state.tagConfirm = { name, tag };
   requestRender();
 }
 
 export function closeTagConfirm(): void {
   state.tagConfirm = null;
-  state.pendingFocus = "tag:set";
+  state.pendingFocus = "tag:name";
   requestRender();
 }
 
 /** The manual tag button: the dialog is the confirmation, then create. */
 export function confirmTag(): void {
-  const name = state.tagConfirm;
-  if (!name) {
+  const pending = state.tagConfirm;
+  if (!pending) {
     return;
   }
   state.tagConfirm = null;
-  state.pendingFocus = null;
-  void act({ action: "tag_create", name });
+  state.pendingFocus = "tag:name";
+  void act({ action: "tag_create", name: pending.name });
 }
 
 /** Opens the release preview after a fresh snapshot, so `exists` is current. */
