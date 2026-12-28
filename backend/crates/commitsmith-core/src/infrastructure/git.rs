@@ -463,20 +463,23 @@ pub fn branch_preview(root: &Path, kind: &str, source: &str) -> Result<Preview, 
             .map_or(0, |elapsed| elapsed.as_nanos())
     ));
     let tmp_text = tmp.to_string_lossy().into_owned();
-    let added = process::run_timeout(
+    // Whatever happens after this point — timeout, spawn error, conflict — the
+    // temp worktree and its registration are removed before returning.
+    let outcome = match process::run_timeout(
         Some(root),
         &["worktree", "add", "--detach", &tmp_text, &head],
         &[],
         OPERATION_TIMEOUT,
-    )?;
-    if !added.status.success() {
-        let said = combined_output(&added);
-        let _ = process::run(Some(root), &["worktree", "prune"], &[]);
-        return Err(GitError::invalid_state(format!(
-            "cannot create a preview worktree: {said}"
-        )));
-    }
-    let outcome = preview_in(&tmp, kind, &head, &source_id);
+    ) {
+        Ok(added) if added.status.success() => preview_in(&tmp, kind, &head, &source_id),
+        Ok(added) => {
+            let said = combined_output(&added);
+            Err(GitError::invalid_state(format!(
+                "cannot create a preview worktree: {said}"
+            )))
+        }
+        Err(error) => Err(error),
+    };
     // Cleanup always runs, whatever the preview did.
     let removed = process::run_timeout(
         Some(root),

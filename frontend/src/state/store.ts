@@ -1108,7 +1108,10 @@ export function executeBranchPreview(): void {
   if (!pending || !preview || !previewExecuteEnabled(preview, state.busy > 0)) {
     return;
   }
-  const seq = previewSeq;
+  // Taken before queueing: a second click before the first task runs
+  // invalidates the first one, so even a failed request is sent only once.
+  const seq = previewSeq + 1;
+  previewSeq = seq;
   void enqueue(async () => {
     // A second click or a close before this task ran must not execute twice.
     if (seq !== previewSeq || state.previewDialog !== pending) {
@@ -1135,14 +1138,21 @@ export function executeBranchPreview(): void {
         state.preview = null;
         state.previewError = null;
       }
-      // A conflict hands over to the operation banner; otherwise the trigger
-      // branch button takes the keyboard again.
+      // A conflict hands over to the operation banner; the disabled Weiter is
+      // no focus target, so prefer Abbrechen while conflicts remain.
       state.pendingFocus = answered.operation
-        ? "operation:continue"
+        ? answered.operation.can_continue
+          ? "operation:continue"
+          : "operation:abort"
         : previewFocusKey(pending.kind, pending.source);
     } catch (error) {
       if (seq === previewSeq) {
-        state.previewError = messageOf(error);
+        const message = messageOf(error);
+        state.previewError = message;
+        if (error instanceof ApiError && error.status === 409 && message.includes("preview is stale")) {
+          // The ids are known stale: force a fresh preview before another try.
+          state.preview = null;
+        }
       }
       recordError(error);
     } finally {

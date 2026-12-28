@@ -1211,6 +1211,7 @@ impl Session {
     /// `branch_preview`: validates the request and computes the dry-run in a
     /// throwaway worktree; stores the result in the snapshot.
     fn preview_merge(&mut self, kind: &str, source: &str) -> Result<(), Failure> {
+        self.preview = None;
         if kind != "merge" && kind != "rebase" {
             return Err(Failure::bad_request(format!(
                 "unknown preview kind `{kind}` · expected merge or rebase"
@@ -1279,6 +1280,7 @@ impl Session {
             return Err(Failure::conflict("nothing to do · no commit yet"));
         };
         if actual_head != head || actual_source != source_id {
+            self.preview = None;
             return Err(Failure::conflict("preview is stale — run it again"));
         }
         let current = git::open(&self.root)
@@ -1295,10 +1297,14 @@ impl Session {
         // A conflict is git's markers, never the exit code.
         if let Some(state) = git::operation_state(&self.root) {
             self.after_operation_refresh();
-            self.note(format!(
-                "{} has conflicts · resolve, stage, then continue or abort",
-                state.kind
-            ));
+            self.note(if state.conflicts.is_empty() {
+                format!("{} stopped · continue or abort", state.kind)
+            } else {
+                format!(
+                    "{} has conflicts · resolve, stage, then continue or abort",
+                    state.kind
+                )
+            });
             return Ok(());
         }
         if let Err(error) = result {
