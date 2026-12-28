@@ -245,6 +245,12 @@ pub enum Action {
     OperationContinue,
     /// Abort the open merge or rebase.
     OperationAbort,
+    /// Load one unmerged path's three sides into `conflict_file` for the modal.
+    ConflictOpen { path: String },
+    /// Stage one side of an unmerged path: `ours`, `theirs` or `both`.
+    ConflictResolve { path: String, choice: String },
+    /// Write the edited text to the work tree of an unmerged path (no staging).
+    ConflictSave { path: String, text: String },
 }
 
 /// One entry of the repository allowlist.
@@ -728,6 +734,38 @@ pub struct ReflogEntryDto {
 pub struct ConflictDto {
     pub kind: String,
     pub summary: String,
+    /// The unmerged paths with their three sides, one row per path.
+    #[serde(default)]
+    pub files: Vec<ConflictFileDto>,
+}
+
+/// One unmerged path as the conflict view shows it: the three index stages
+/// (missing when the path is absent on that side) and how readable the file
+/// is in a browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictFileDto {
+    pub path: String,
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    /// A NUL byte anywhere in the work-tree text: no browser resolution.
+    pub binary: bool,
+    /// Above the 2 MiB limit: no browser resolution.
+    pub too_large: bool,
+}
+
+/// The open conflict modal: one unmerged path with its sides and the raw
+/// work-tree text (markers included). `text` is `None` for a deleted side or
+/// when the file cannot be shown (binary, too large).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictFileViewDto {
+    pub path: String,
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    pub binary: bool,
+    pub too_large: bool,
+    pub text: Option<String>,
 }
 
 /// A merge or rebase that git holds open, derived from its markers so it
@@ -740,6 +778,9 @@ pub struct OperationDto {
     pub source: Option<String>,
     pub conflicts: Vec<String>,
     pub can_continue: bool,
+    /// The unmerged paths with their three sides.
+    #[serde(default)]
+    pub files: Vec<ConflictFileDto>,
 }
 
 /// One commit of a merge/rebase preview.
@@ -821,6 +862,10 @@ pub struct Snapshot {
     /// The last merge/rebase preview; cleared by any mutating action.
     #[serde(default)]
     pub preview: Option<MergePreviewDto>,
+    /// The unmerged path `conflict_open` loaded for the conflict modal: its
+    /// three sides plus the work-tree text as edited by `conflict_save`.
+    #[serde(default)]
+    pub conflict_file: Option<ConflictFileViewDto>,
 }
 
 /// The branch list as the snapshot shows it. With an upstream the counts are
@@ -999,6 +1044,26 @@ mod tests {
                 },
             ),
             (r#"{"action":"refresh"}"#, Action::Refresh),
+            (
+                r#"{"action":"conflict_open","path":"a.txt"}"#,
+                Action::ConflictOpen {
+                    path: "a.txt".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"conflict_resolve","path":"a.txt","choice":"both"}"#,
+                Action::ConflictResolve {
+                    path: "a.txt".to_string(),
+                    choice: "both".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"conflict_save","path":"a.txt","text":"resolved\n"}"#,
+                Action::ConflictSave {
+                    path: "a.txt".to_string(),
+                    text: "resolved\n".to_string(),
+                },
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(parse(text).unwrap(), expected, "{text}");
@@ -1176,6 +1241,14 @@ mod tests {
             conflict: Some(ConflictDto {
                 kind: "cherry_pick".to_string(),
                 summary: "cherry-pick has conflicts".to_string(),
+                files: vec![ConflictFileDto {
+                    path: "a.txt".to_string(),
+                    base: Some("base\n".to_string()),
+                    ours: Some("main\n".to_string()),
+                    theirs: Some("side\n".to_string()),
+                    binary: false,
+                    too_large: false,
+                }],
             }),
             amending: true,
             draft_empty: false,
@@ -1184,6 +1257,14 @@ mod tests {
                 source: Some("feature/x".to_string()),
                 conflicts: vec!["a.txt".to_string()],
                 can_continue: false,
+                files: vec![ConflictFileDto {
+                    path: "a.txt".to_string(),
+                    base: Some("base\n".to_string()),
+                    ours: Some("main\n".to_string()),
+                    theirs: Some("side\n".to_string()),
+                    binary: false,
+                    too_large: false,
+                }],
             }),
             preview: Some(MergePreviewDto {
                 kind: "merge".to_string(),
@@ -1198,6 +1279,15 @@ mod tests {
                 fast_forward: false,
                 conflicts: vec!["a.txt".to_string()],
                 can_execute: false,
+            }),
+            conflict_file: Some(ConflictFileViewDto {
+                path: "a.txt".to_string(),
+                base: Some("base\n".to_string()),
+                ours: Some("main\n".to_string()),
+                theirs: Some("side\n".to_string()),
+                binary: false,
+                too_large: false,
+                text: Some("<<<<<<< HEAD\nmain\n=======\nside\n>>>>>>> side\n".to_string()),
             }),
         };
         let value = serde_json::to_value(&snapshot).unwrap();
@@ -1228,9 +1318,22 @@ mod tests {
             "amending",
             "operation",
             "preview",
+            "conflict_file",
         ] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
+        assert_eq!(value["conflict"]["files"][0]["path"], "a.txt");
+        assert_eq!(value["conflict"]["files"][0]["ours"], "main\n");
+        assert_eq!(value["conflict"]["files"][0]["binary"], false);
+        assert_eq!(value["operation"]["files"][0]["path"], "a.txt");
+        assert_eq!(value["conflict_file"]["path"], "a.txt");
+        assert_eq!(value["conflict_file"]["theirs"], "side\n");
+        assert_eq!(value["conflict_file"]["too_large"], false);
+        assert!(
+            value["conflict_file"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("<<<<<<<"))
+        );
         assert_eq!(value["head_pushed"], true);
         assert_eq!(value["stashes"][0]["index"], 0);
         assert_eq!(value["reflog"][0]["action"], "commit:");

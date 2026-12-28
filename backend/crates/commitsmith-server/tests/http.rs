@@ -2141,3 +2141,176 @@ async fn merge_preview_conflict_and_continue_work_over_http() {
     assert_eq!(json["message"], "merge continued", "{json}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn conflict_files_resolve_and_open_work_over_http() {
+    let dir = repository("r8b-http-conflict");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: side change"]).unwrap();
+    let side_id = git(&dir, &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main change"]).unwrap();
+    let head = git(&dir, &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
+
+    let router = app(&[dir.display().to_string()]);
+    let open = serde_json::json!({ "repo": dir.display().to_string() }).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let merge = serde_json::json!({
+        "action": "branch_merge",
+        "source": "side",
+        "head": head,
+        "source_id": side_id,
+    })
+    .to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&merge)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["operation"]["files"][0]["path"], "a.txt", "{json}");
+    assert_eq!(json["operation"]["files"][0]["ours"], "main\n", "{json}");
+    assert_eq!(json["operation"]["files"][0]["theirs"], "side\n", "{json}");
+    assert_eq!(json["operation"]["files"][0]["base"], "x", "{json}");
+    assert_eq!(json["operation"]["files"][0]["binary"], false, "{json}");
+    assert_eq!(json["operation"]["files"][0]["too_large"], false, "{json}");
+    assert!(json["conflict_file"].is_null(), "{json}");
+
+    // The diff of an unmerged file is the raw work-tree text with markers.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"diff","path":"a.txt","staged":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        json["diff"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("<<<<<<<")),
+        "{json}"
+    );
+
+    // Open the modal: sides and the work-tree text come back.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"conflict_open","path":"a.txt"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["conflict_file"]["path"], "a.txt", "{json}");
+    assert_eq!(json["conflict_file"]["ours"], "main\n", "{json}");
+    assert_eq!(json["conflict_file"]["theirs"], "side\n", "{json}");
+    assert!(
+        json["conflict_file"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("=======")),
+        "{json}"
+    );
+
+    // A write action is still refused while the conflict is open.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"commit"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+
+    // An unknown choice is a 400.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"conflict_resolve","path":"a.txt","choice":"union"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("unknown choice")),
+        "{json}"
+    );
+
+    // Saving writes the work tree only and keeps the modal open.
+    let save = serde_json::json!({
+        "action": "conflict_save",
+        "path": "a.txt",
+        "text": "hand edited\n",
+    })
+    .to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&save)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["conflict_file"]["text"], "hand edited\n", "{json}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "hand edited\n"
+    );
+    assert!(
+        git(&dir, &["diff", "--name-only", "--diff-filter=U"])
+            .unwrap()
+            .contains("a.txt"),
+        "saving stages nothing"
+    );
+
+    // Resolving with "both" stages ours, a newline, theirs and closes the modal.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"conflict_resolve","path":"a.txt","choice":"both"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(
+        json["message"], "a.txt: both übernommen und gestaged",
+        "{json}"
+    );
+    assert!(json["conflict_file"].is_null(), "{json}");
+    assert_eq!(json["operation"]["can_continue"], true, "{json}");
+    assert_eq!(
+        json["operation"]["conflicts"],
+        serde_json::json!([]),
+        "{json}"
+    );
+    assert_eq!(json["operation"]["files"], serde_json::json!([]), "{json}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "main\n\nside\n"
+    );
+    assert_eq!(git(&dir, &["show", ":a.txt"]).unwrap(), "main\n\nside\n");
+
+    // Opening a path that is no longer conflicted is a 400.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"conflict_open","path":"a.txt"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"operation_continue"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["operation"].is_null(), "{json}");
+    let _ = std::fs::remove_dir_all(dir);
+}
