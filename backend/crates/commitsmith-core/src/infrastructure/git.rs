@@ -610,6 +610,221 @@ pub fn operation_in_progress(root: &Path) -> Option<&'static str> {
     None
 }
 
+/// The current branch of `root`; a detached head is a state refusal.
+fn current_branch(root: &Path) -> Result<String, GitError> {
+    let branch = process::git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map_err(|_| GitError::invalid_state("HEAD is detached; check out a branch first"))?;
+    let branch = branch.trim().to_string();
+    if branch.is_empty() {
+        return Err(GitError::invalid_state(
+            "HEAD is detached; check out a branch first",
+        ));
+    }
+    Ok(branch)
+}
+
+/// The remote the current branch tracks, when it has one.
+fn upstream_remote(root: &Path) -> Option<String> {
+    let branch = process::git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
+    let branch = branch.trim();
+    if branch.is_empty() {
+        return None;
+    }
+    let key = format!("branch.{branch}.remote");
+    let remote = process::git(root, &["config", "--get", &key]).ok()?;
+    let remote = remote.trim().to_string();
+    if remote.is_empty() || remote == "." {
+        None
+    } else {
+        Some(remote)
+    }
+}
+
+fn remote_exists(root: &Path, remote: &str) -> bool {
+    process::git(root, &["remote"])
+        .map(|text| text.lines().any(|line| line.trim() == remote))
+        .unwrap_or(false)
+}
+
+fn refuse_operation(root: &Path, operation: &str) -> Result<(), GitError> {
+    if let Some(kind) = operation_in_progress(root) {
+        return Err(GitError::invalid_state(format!(
+            "cannot {operation} during a {kind} · finish or abort it first"
+        )));
+    }
+    Ok(())
+}
+
+fn combined_output(output: &std::process::Output) -> String {
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let err = String::from_utf8_lossy(&output.stderr);
+    if !text.trim().is_empty() && !err.trim().is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&err);
+    text.trim().to_string()
+}
+
+/// Git's own words for a failed remote operation, splitting state refusals
+/// (diverged, non-fast-forward, no upstream) from network/auth/rejection.
+fn remote_error(operation: &str, said: &str) -> GitError {
+    let lower = said.to_lowercase();
+    let network_or_auth = [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "could not read from remote repository",
+        "could not resolve host",
+        "network is unreachable",
+        "connection timed out",
+        "connection refused",
+        "permission denied (publickey)",
+        "repository not found",
+        "does not appear to be a git repository",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if network_or_auth {
+        return GitError::remote(
+            operation,
+            if said.is_empty() {
+                "git gave no message".to_string()
+            } else {
+                said.to_string()
+            },
+        );
+    }
+    let state = [
+        "not possible to fast-forward",
+        "fast-forward",
+        "diverging",
+        "diverged",
+        "non-fast-forward",
+        "fetch first",
+        "rejected",
+        "failed to push some refs",
+        "no tracking information",
+        "no upstream",
+        "no configured push destination",
+        "local changes",
+        "would be overwritten",
+        "not currently on a branch",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if state {
+        GitError::invalid_state(if said.is_empty() {
+            format!("`{operation}` was refused by git")
+        } else {
+            said.to_string()
+        })
+    } else {
+        GitError::remote(
+            operation,
+            if said.is_empty() {
+                "git gave no message".to_string()
+            } else {
+                said.to_string()
+            },
+        )
+    }
+}
+
+/// Fetches from `remote`, or the current branch's upstream remote, or
+/// `origin` — pruning deleted remote branches. Never fetches from a remote
+/// that is not configured.
+pub fn fetch(root: &Path, remote: Option<&str>) -> Result<String, GitError> {
+    let remote = match remote.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => name.to_string(),
+        None => upstream_remote(root).unwrap_or_else(|| "origin".to_string()),
+    };
+    if !remote_exists(root, &remote) {
+        return Err(GitError::invalid_state(format!(
+            "remote `{remote}` is not configured"
+        )));
+    }
+    let output = process::run(
+        Some(root),
+        &["fetch", "--prune", &remote],
+        &[("GIT_TERMINAL_PROMPT", "0")],
+    )?;
+    let said = combined_output(&output);
+    if output.status.success() {
+        Ok(if said.is_empty() {
+            "already up to date".to_string()
+        } else {
+            said
+        })
+    } else {
+        Err(remote_error("fetch", &said))
+    }
+}
+
+/// Fast-forwards the current branch from its upstream. Refuses a dirty working
+/// tree, a running git operation and a diverged branch (no merge, no rebase).
+pub fn pull(root: &Path) -> Result<String, GitError> {
+    refuse_operation(root, "pull")?;
+    let _branch = current_branch(root)?;
+    let dirty = process::git(root, &["status", "--porcelain"])
+        .map(|text| !text.trim().is_empty())
+        .unwrap_or(false);
+    if dirty {
+        return Err(GitError::invalid_state(
+            "the working tree has uncommitted changes; commit or stash them first",
+        ));
+    }
+    let output = process::run(
+        Some(root),
+        &["pull", "--ff-only", "--no-edit"],
+        &[("GIT_TERMINAL_PROMPT", "0")],
+    )?;
+    let said = combined_output(&output);
+    if output.status.success() {
+        Ok(if said.is_empty() {
+            "already up to date".to_string()
+        } else {
+            said
+        })
+    } else {
+        Err(remote_error("pull", &said))
+    }
+}
+
+/// Pushes the current branch: with an upstream `git push`, without one
+/// `git push -u origin <branch>`. Never forces.
+pub fn push(root: &Path) -> Result<String, GitError> {
+    refuse_operation(root, "push")?;
+    let branch = current_branch(root)?;
+    let has_upstream = process::succeeds(
+        root,
+        &["rev-parse", "--abbrev-ref", "--quiet", "@{upstream}"],
+    );
+    let output = if has_upstream {
+        process::run(Some(root), &["push"], &[("GIT_TERMINAL_PROMPT", "0")])?
+    } else {
+        if !remote_exists(root, "origin") {
+            return Err(GitError::invalid_state(
+                "no upstream and no `origin` remote to push to",
+            ));
+        }
+        process::run(
+            Some(root),
+            &["push", "-u", "origin", &branch],
+            &[("GIT_TERMINAL_PROMPT", "0")],
+        )?
+    };
+    let said = combined_output(&output);
+    if output.status.success() {
+        Ok(if said.is_empty() {
+            format!("pushed `{branch}`")
+        } else {
+            said
+        })
+    } else {
+        Err(remote_error("push", &said))
+    }
+}
+
 /// Version tags that are ancestors of `HEAD`, optionally limited to one tag
 /// family: only what follows `prefix` has to parse as `v?MAJOR.MINOR.PATCH`,
 /// so `tool-a-v1.2.0` counts with `prefix = "tool-a-"` and `v1.2.0` with an
@@ -823,12 +1038,12 @@ mod tests {
     use super::{CommitFailure, commit as git_commit};
     use super::{
         DefaultBranch, branch_window_exists, branches, changes, checkout, commits_not_on,
-        commits_since, create_branch, create_tag, default_branch, diff_for, fingerprint, open,
-        operation_in_progress, recent_commits, remove_alias_in, set_alias_in, stage, tags, unstage,
-        version_tags,
+        commits_since, create_branch, create_tag, default_branch, diff_for, fetch, fingerprint,
+        open, operation_in_progress, pull, push, recent_commits, remove_alias_in, set_alias_in,
+        stage, tags, unstage, version_tags,
     };
     use crate::domain::workspace::FileState;
-    use crate::infrastructure::process::git;
+    use crate::infrastructure::process::{self, git};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1578,5 +1793,213 @@ mod tests {
         let merge = commit_diff(&dir, id, "a.txt", true, DiffOptions::default());
         assert_eq!(merge.text, "diff --cc a.txt\n");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn bare_remote(name: &str) -> PathBuf {
+        let bare = scratch(name);
+        git(&bare, &["init", "-q", "--bare"]).unwrap();
+        git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+        bare
+    }
+
+    /// A repository with one commit, `origin` pointing at `bare`, `main` pushed.
+    fn seeded_clone(bare: &Path, name: &str) -> PathBuf {
+        let dir = repository(name);
+        commit_named(&dir, "a.txt", "chore: init", "");
+        git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]).unwrap();
+        git(&dir, &["push", "-q", "-u", "origin", "main"]).unwrap();
+        dir
+    }
+
+    fn clone_remote(bare: &Path, name: &str) -> PathBuf {
+        let dir = scratch(name);
+        let output = process::run(
+            None,
+            &["clone", "-q", bare.to_str().unwrap(), dir.to_str().unwrap()],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "clone failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        git(&dir, &["config", "user.email", "c@example.com"]).unwrap();
+        git(&dir, &["config", "user.name", "C"]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fetch_sees_a_new_commit_and_refuses_an_unknown_remote() {
+        let bare = bare_remote("fetch-bare");
+        let a = seeded_clone(&bare, "fetch-a");
+        let b = clone_remote(&bare, "fetch-b");
+        commit_named(&b, "b.txt", "feat: from b", "");
+        git(&b, &["push", "-q"]).unwrap();
+
+        let said = fetch(&a, None).expect("fetch from the upstream remote");
+        assert!(!said.is_empty(), "git output or a short text comes back");
+        let remote_head = git(&bare, &["rev-parse", "main"]).unwrap();
+        let seen = git(&a, &["rev-parse", "origin/main"]).unwrap();
+        assert_eq!(seen.trim(), remote_head.trim(), "the new commit arrived");
+
+        fetch(&a, Some("origin")).expect("an explicit configured remote works");
+        let error = fetch(&a, Some("nope")).expect_err("an unknown remote is refused");
+        assert!(
+            matches!(error, crate::domain::errors::GitError::InvalidState { .. }),
+            "{error:?}"
+        );
+        assert!(
+            error.reason().contains("not configured"),
+            "{}",
+            error.reason()
+        );
+        let _ = std::fs::remove_dir_all(a);
+        let _ = std::fs::remove_dir_all(b);
+        let _ = std::fs::remove_dir_all(bare);
+    }
+
+    #[test]
+    fn pull_fast_forwards_a_clean_branch_behind_its_upstream() {
+        let bare = bare_remote("pull-bare");
+        let a = seeded_clone(&bare, "pull-a");
+        let b = clone_remote(&bare, "pull-b");
+        commit_named(&a, "a2.txt", "feat: from a", "");
+        git(&a, &["push", "-q"]).unwrap();
+        let target = git(&a, &["rev-parse", "HEAD"]).unwrap();
+
+        pull(&b).expect("fast-forward pull");
+        assert_eq!(
+            git(&b, &["rev-parse", "HEAD"]).unwrap().trim(),
+            target.trim()
+        );
+        let _ = std::fs::remove_dir_all(a);
+        let _ = std::fs::remove_dir_all(b);
+        let _ = std::fs::remove_dir_all(bare);
+    }
+
+    #[test]
+    fn pull_refuses_diverged_dirty_and_in_progress_states() {
+        use crate::domain::errors::GitError;
+        let bare = bare_remote("pull-refuse-bare");
+        let a = seeded_clone(&bare, "pull-refuse-a");
+        let b = clone_remote(&bare, "pull-refuse-b");
+
+        // Diverged: both sides commit, no merge may be created.
+        commit_named(&a, "a2.txt", "feat: from a", "");
+        git(&a, &["push", "-q"]).unwrap();
+        commit_named(&b, "b2.txt", "feat: local b", "");
+        let before = git(&b, &["rev-parse", "HEAD"]).unwrap();
+        let error = pull(&b).expect_err("diverged pull is refused");
+        assert!(matches!(error, GitError::InvalidState { .. }), "{error:?}");
+        assert!(
+            error.reason().to_lowercase().contains("fast-forward")
+                || error.reason().to_lowercase().contains("diverg"),
+            "{}",
+            error.reason()
+        );
+        assert_eq!(
+            git(&b, &["rev-parse", "HEAD"]).unwrap(),
+            before,
+            "no merge commit was made"
+        );
+
+        // Dirty working tree.
+        std::fs::write(b.join("a.txt"), "dirty").unwrap();
+        let error = pull(&b).expect_err("dirty pull is refused");
+        assert!(matches!(error, GitError::InvalidState { .. }), "{error:?}");
+        assert!(
+            error.reason().to_lowercase().contains("working tree")
+                || error.reason().to_lowercase().contains("local changes"),
+            "{}",
+            error.reason()
+        );
+        git(&b, &["checkout", "--", "a.txt"]).unwrap();
+
+        // A merge in progress.
+        std::fs::write(b.join(".git/MERGE_HEAD"), "deadbeef\n").unwrap();
+        let error = pull(&b).expect_err("pull during a merge is refused");
+        assert!(matches!(error, GitError::InvalidState { .. }), "{error:?}");
+        assert!(error.reason().contains("merge"), "{}", error.reason());
+        std::fs::remove_file(b.join(".git/MERGE_HEAD")).unwrap();
+
+        // A branch without an upstream.
+        let loner = repository("pull-no-upstream");
+        commit_named(&loner, "a.txt", "chore: init", "");
+        let error = pull(&loner).expect_err("pull without upstream is refused");
+        assert!(matches!(error, GitError::InvalidState { .. }), "{error:?}");
+        let _ = std::fs::remove_dir_all(loner);
+        let _ = std::fs::remove_dir_all(a);
+        let _ = std::fs::remove_dir_all(b);
+        let _ = std::fs::remove_dir_all(bare);
+    }
+
+    #[test]
+    fn push_updates_the_remote_sets_upstream_and_never_forces() {
+        use crate::domain::errors::GitError;
+        let bare = bare_remote("push-bare");
+        let a = seeded_clone(&bare, "push-a");
+        let b = clone_remote(&bare, "push-b");
+
+        // With an upstream (from the clone) a plain push updates the remote.
+        commit_named(&b, "b2.txt", "feat: from b", "");
+        push(&b).expect("push with upstream");
+        assert_eq!(
+            git(&bare, &["rev-parse", "main"]).unwrap().trim(),
+            git(&b, &["rev-parse", "HEAD"]).unwrap().trim()
+        );
+        pull(&a).expect("a catches up before its own commit");
+
+        // Without an upstream the new branch is pushed and tracked.
+        create_branch(&b, "feat/x").unwrap();
+        commit_named(&b, "x.txt", "feat: on x", "");
+        push(&b).expect("push a new branch");
+        assert_eq!(
+            git(&b, &["config", "--get", "branch.feat/x.remote"])
+                .unwrap()
+                .trim(),
+            "origin"
+        );
+        assert_eq!(
+            git(&bare, &["rev-parse", "feat/x"]).unwrap().trim(),
+            git(&b, &["rev-parse", "HEAD"]).unwrap().trim()
+        );
+        git(&b, &["checkout", "-q", "main"]).unwrap();
+
+        // A diverged push is rejected and leaves the remote alone: no force.
+        commit_named(&a, "a2.txt", "feat: from a", "");
+        push(&a).expect("push a2");
+        let remote_before = git(&bare, &["rev-parse", "main"]).unwrap();
+        commit_named(&b, "b3.txt", "feat: local b3", "");
+        let local_before = git(&b, &["rev-parse", "HEAD"]).unwrap();
+        let error = push(&b).expect_err("a diverged push is rejected");
+        assert!(matches!(error, GitError::InvalidState { .. }), "{error:?}");
+        let reason = error.reason().to_lowercase();
+        assert!(
+            reason.contains("rejected")
+                || reason.contains("fast-forward")
+                || reason.contains("fetch first"),
+            "{}",
+            error.reason()
+        );
+        assert_eq!(
+            git(&bare, &["rev-parse", "main"]).unwrap(),
+            remote_before,
+            "the remote was not overwritten"
+        );
+        assert_eq!(
+            git(&b, &["rev-parse", "HEAD"]).unwrap(),
+            local_before,
+            "the local branch was not rewritten"
+        );
+        fetch(&b, None).unwrap();
+        assert_eq!(
+            branches(&b).sync_of("main"),
+            Some((1, 1)),
+            "after fetching both sides have one commit the other lacks"
+        );
+        let _ = std::fs::remove_dir_all(a);
+        let _ = std::fs::remove_dir_all(b);
+        let _ = std::fs::remove_dir_all(bare);
     }
 }

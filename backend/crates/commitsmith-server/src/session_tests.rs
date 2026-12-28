@@ -1299,3 +1299,132 @@ fn tags_follow_the_configured_prefix_and_compare_versions() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn snapshot_exposes_version_emoji_and_ticket_prefix() {
+    let dir = repository("dto-fields", "feat/TICKET-7/x");
+    let mut config = Config::conventional();
+    config.emoji = false;
+    config.ticket_prefix = "ABC".to_string();
+    let snapshot = Session::open_with(&dir, config).unwrap().snapshot();
+    assert_eq!(snapshot.version, env!("CARGO_PKG_VERSION"));
+    assert!(!snapshot.config.emoji);
+    assert_eq!(snapshot.config.ticket_prefix, "ABC");
+    let feat = snapshot
+        .config
+        .types
+        .iter()
+        .find(|kind| kind.name == "feat")
+        .expect("feat is in the conventional profile");
+    assert_eq!(feat.emoji.as_deref(), Some("✨"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn extra_commit(dir: &std::path::Path, file: &str, subject: &str) {
+    std::fs::write(dir.join(file), "x\n").unwrap();
+    git(dir, &["add", file]).unwrap();
+    git(dir, &["commit", "-q", "-m", subject]).unwrap();
+}
+
+#[test]
+fn update_config_refreshes_history_depth_plan_and_tag_suggestion() {
+    let dir = repository("update-derived", "main");
+    extra_commit(&dir, "one.txt", "feat: one");
+    extra_commit(&dir, "two.txt", "feat: two");
+    extra_commit(&dir, "three.txt", "feat: three");
+    let first = git(&dir, &["rev-list", "--max-parents=0", "HEAD"]).unwrap();
+    let first = first.trim().to_string();
+    git(&dir, &["tag", "v0.1.0", &first]).unwrap();
+    assert!(git(&dir, &["rev-list", "--count", "HEAD"]).unwrap().trim() == "4");
+
+    let mut config = Config::conventional();
+    config.history_depth = 10;
+    let mut session = Session::open_with(&dir, config.clone()).unwrap();
+    let before = session.snapshot();
+    assert_eq!(before.history.total, 4);
+    let old_plan = before.plan.expect("a plan is built");
+    assert_eq!(old_plan.last_tag.as_deref(), Some("v0.1.0"));
+    let old_suggestion = before.tag_suggestion.expect("a suggestion is built");
+    assert_eq!(old_suggestion.current.as_deref(), Some("0.1.0"));
+    assert_eq!(old_suggestion.prefix, "");
+
+    let mut changed = config;
+    changed.release_tag_prefix = "app-".to_string();
+    changed.history_depth = 2;
+    session.update_config(changed, Vec::new());
+    let after = session.snapshot();
+    assert_eq!(after.history.total, 2, "history follows history_depth");
+    let plan = after.plan.expect("a plan is rebuilt");
+    assert_eq!(
+        plan.last_tag, None,
+        "the old tag is outside the new release_tag_prefix family"
+    );
+    assert_ne!(
+        plan.lines, old_plan.lines,
+        "the plan fields change with the new prefix"
+    );
+    let suggestion = after.tag_suggestion.expect("a suggestion is rebuilt");
+    assert_eq!(suggestion.prefix, "app-");
+    assert_eq!(
+        suggestion.current, None,
+        "the v0.1.0 tag no longer belongs to the configured family"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn update_config_rebuilds_the_plan_for_a_new_base_branch() {
+    let dir = repository("update-base", "main");
+    git(&dir, &["checkout", "-q", "-b", "feat/x"]).unwrap();
+    extra_commit(&dir, "x.txt", "feat: on the branch");
+    let mut config = Config::conventional();
+    let mut session = Session::open_with(&dir, config.clone()).unwrap();
+    let before = session.snapshot().plan.expect("a plan");
+    assert_eq!(before.label.as_deref(), Some("on this branch, not on main"));
+    assert!(before.can_export);
+
+    config.release_base_branch = Some("nope".to_string());
+    session.update_config(config, Vec::new());
+    let after = session.snapshot().plan.expect("a rebuilt plan");
+    assert_eq!(
+        after.label.as_deref(),
+        Some("on this branch, not on nope"),
+        "the plan label follows release_base_branch"
+    );
+    assert!(
+        !after.can_export,
+        "a base that does not exist leaves the window empty"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn update_config_refreshes_only_an_untouched_footer_in_a_session() {
+    let dir = repository("update-footer", "feat/TICKET-7/x");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    assert_eq!(session.snapshot().form.footer, "Refs TICKET-7");
+
+    let mut changed = Config::conventional();
+    changed.reference = "Closes".to_string();
+    session.update_config(changed.clone(), Vec::new());
+    assert_eq!(
+        session.snapshot().form.footer,
+        "Closes TICKET-7",
+        "an untouched auto footer follows the new config"
+    );
+
+    subject(&mut session, "keep this draft");
+    session
+        .apply(Action::SetField {
+            field: FieldDto::Footer,
+            value: "Refs TICKET-99".to_string(),
+        })
+        .unwrap();
+    let mut again = changed;
+    again.reference = "Fixes".to_string();
+    session.update_config(again, Vec::new());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.form.footer, "Refs TICKET-99");
+    assert_eq!(snapshot.form.subject, "keep this draft");
+    let _ = std::fs::remove_dir_all(dir);
+}

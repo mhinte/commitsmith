@@ -55,7 +55,12 @@ impl Composer {
     /// Replaces the configuration without touching the draft: the message
     /// keeps its text. A type the new profile no longer offers falls back to
     /// the first one, and the findings are checked against the new rules.
+    /// The auto footer follows the new config only while the draft still
+    /// carries what the old config suggested; a user-edited footer stays.
     pub fn update_config(&mut self, config: Config) {
+        let old_suggestion = self.suggested_footer();
+        let untouched = self.form.commit.footer.trim().is_empty()
+            || old_suggestion.as_deref() == Some(self.form.commit.footer.as_str());
         self.config = config;
         self.rules = self.config.rules();
         let names = self.config.type_names();
@@ -65,6 +70,13 @@ impl Composer {
             }
         }
         self.fixes.clear();
+        if untouched {
+            // Force a fresh seed even when the old footer was empty (the old
+            // suggestion may have been `None` while the new one is not).
+            self.form.set(Field::Footer, String::new());
+            self.form.footer_seed = None;
+            self.seed_footer();
+        }
         self.revalidate();
     }
 
@@ -515,6 +527,46 @@ mod tests {
         assert_eq!(composer.form().commit.kind, "feat");
         assert_eq!(composer.rules().max_subject, 60);
         assert_eq!(composer.config().reference, "Closes");
+    }
+
+    #[test]
+    fn update_config_refreshes_an_untouched_auto_footer() {
+        let mut composer = Composer::new(conventional(), "feat/TICKET-4/x");
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-4");
+        let mut changed = conventional();
+        changed.reference = "Closes".to_string();
+        composer.update_config(changed);
+        assert_eq!(
+            composer.form().commit.footer,
+            "Closes TICKET-4",
+            "the untouched auto footer follows the new reference keyword"
+        );
+
+        // An empty auto footer (no ticket, no co-author) becomes one when the
+        // config now names a co-author.
+        let mut plain = Composer::new(conventional(), "main");
+        assert_eq!(plain.form().commit.footer, "");
+        let mut with_co = conventional();
+        with_co.co_author_name = Some("Marc Hinte".to_string());
+        plain.update_config(with_co);
+        assert_eq!(
+            plain.form().commit.footer,
+            "Co-authored-by: Marc Hinte",
+            "a footer appears on an untouched draft"
+        );
+    }
+
+    #[test]
+    fn update_config_keeps_a_footer_the_user_edited() {
+        let mut composer = Composer::new(conventional(), "feat/TICKET-4/x");
+        composer.set_field(Field::Footer, "Refs TICKET-99".to_string());
+        let mut changed = conventional();
+        changed.reference = "Closes".to_string();
+        changed.co_author = true;
+        changed.co_author_name = Some("Marc Hinte".to_string());
+        composer.update_config(changed);
+        assert_eq!(composer.form().commit.footer, "Refs TICKET-99");
+        assert_eq!(composer.form().commit.subject, "");
     }
 
     #[test]

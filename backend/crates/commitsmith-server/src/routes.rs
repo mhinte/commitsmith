@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{OriginalUri, Query, Request, State};
 use axum::http::header::{
@@ -17,14 +18,17 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
+use commitsmith_core::domain::errors::GitError;
+use commitsmith_core::infrastructure::git;
+use commitsmith_core::infrastructure::git_config;
 use futures_util::stream::{self, Stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::api::{
-    Action, BrowseDto, ErrorBody, ReposDto, SettingsDto, SettingsRequest, SettingsResponse,
-    Snapshot,
+    Action, BrowseDto, ErrorBody, FetchRequest, GitConfigDto, GitConfigRequest, GitConfigResponse,
+    RemoteResponse, ReposDto, SettingsDto, SettingsRequest, SettingsResponse, Snapshot,
 };
 use crate::guard::Access;
 use crate::session::{Failure, SessionManager};
@@ -90,6 +94,10 @@ pub fn router_with_access(
         .route("/repos", get(repos))
         .route("/repos/remove", post(remove_repo))
         .route("/settings", get(settings).post(save_settings))
+        .route("/git-config", get(git_config).post(save_git_config))
+        .route("/remote/fetch", post(remote_fetch))
+        .route("/remote/pull", post(remote_pull))
+        .route("/remote/push", post(remote_push))
         .route("/browse", get(browse))
         .route("/snapshot", get(snapshot))
         .route("/open", post(open))
@@ -332,6 +340,7 @@ async fn repos(State(manager): State<Shared>) -> Result<Json<ReposDto>, Refusal>
         Ok::<_, Failure>(ReposDto {
             repos: entries,
             message,
+            version: env!("CARGO_PKG_VERSION").to_string(),
         })
     })
     .await
@@ -447,6 +456,133 @@ async fn remove_repo(
     })
     .await
     .map_err(join_failure)??;
+    Ok(Json(response))
+}
+
+/// `GET /api/git-config`: works with or without an open session; an open
+/// session's root supplies the local override.
+async fn git_config(State(manager): State<Shared>) -> Result<Json<GitConfigDto>, Refusal> {
+    let dto = tokio::task::spawn_blocking(move || {
+        let (root, global) = {
+            let guard = manager
+                .lock()
+                .map_err(|_| Failure::internal("session lock poisoned"))?;
+            (
+                guard.open_root().map(Path::to_path_buf),
+                guard.git_global_config().map(Path::to_path_buf),
+            )
+        };
+        Ok::<_, Failure>(GitConfigDto::from(&git_config::git_config_read_with(
+            root.as_deref(),
+            global.as_deref(),
+        )))
+    })
+    .await
+    .map_err(join_failure)??;
+    Ok(Json(dto))
+}
+
+/// `POST /api/git-config`: writes only the global Git config, then returns the
+/// fresh identity and the open snapshot when there is a session.
+async fn save_git_config(
+    State(manager): State<Shared>,
+    body: Result<Json<GitConfigRequest>, JsonRejection>,
+) -> Result<Json<GitConfigResponse>, Refusal> {
+    let Json(request) = body.map_err(bad_body)?;
+    let response = tokio::task::spawn_blocking(move || {
+        let (root, global, snapshot) = {
+            let guard = manager
+                .lock()
+                .map_err(|_| Failure::internal("session lock poisoned"))?;
+            (
+                guard.open_root().map(Path::to_path_buf),
+                guard.git_global_config().map(Path::to_path_buf),
+                guard.session().map(|session| session.snapshot()),
+            )
+        };
+        git_config::git_config_write_global_with(
+            request.patch.name.as_deref(),
+            request.patch.email.as_deref(),
+            global.as_deref(),
+        )
+        .map_err(|error| Failure::bad_request(error.reason()))?;
+        let config = git_config::git_config_read_with(root.as_deref(), global.as_deref());
+        Ok::<_, Failure>(GitConfigResponse {
+            git_config: GitConfigDto::from(&config),
+            snapshot,
+        })
+    })
+    .await
+    .map_err(join_failure)??;
+    Ok(Json(response))
+}
+
+/// Runs one remote operation under the manager lock: the core does the git
+/// work, the session is refreshed afterwards so the snapshot shows the new
+/// branches and ahead/behind counts.
+fn run_remote<F>(manager: Shared, operation: F) -> Result<RemoteResponse, Failure>
+where
+    F: FnOnce(&Path) -> Result<String, GitError>,
+{
+    let mut guard = manager
+        .lock()
+        .map_err(|_| Failure::internal("session lock poisoned"))?;
+    let session = guard
+        .session_mut()
+        .ok_or_else(|| Failure::conflict("no repository open"))?;
+    let root = session.root().to_path_buf();
+    let message = operation(&root).map_err(remote_failure)?;
+    session.refresh_after_remote();
+    Ok(RemoteResponse {
+        snapshot: session.snapshot(),
+        message,
+    })
+}
+
+/// State refusals from git are 409; network/auth/rejected answers are 502.
+fn remote_failure(error: GitError) -> Failure {
+    match error {
+        GitError::InvalidState { .. } | GitError::Conflict { .. } | GitError::NotFound { .. } => {
+            Failure::conflict(error.reason())
+        }
+        GitError::Remote { .. } => Failure::bad_gateway(error.reason()),
+        GitError::Io { .. } => Failure::internal(error.reason()),
+    }
+}
+
+/// `POST /api/remote/fetch[ { "remote": "origin" } ]`.
+async fn remote_fetch(
+    State(manager): State<Shared>,
+    body: Bytes,
+) -> Result<Json<RemoteResponse>, Refusal> {
+    let request: FetchRequest = if body.is_empty() {
+        FetchRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|error| Refusal(Failure::bad_request(format!("bad request body: {error}"))))?
+    };
+    let remote = request.remote;
+    let response = tokio::task::spawn_blocking(move || {
+        run_remote(manager, move |root| git::fetch(root, remote.as_deref()))
+    })
+    .await
+    .map_err(join_failure)??;
+    Ok(Json(response))
+}
+
+/// `POST /api/remote/pull`.
+async fn remote_pull(State(manager): State<Shared>) -> Result<Json<RemoteResponse>, Refusal> {
+    let response = tokio::task::spawn_blocking(move || run_remote(manager, git::pull))
+        .await
+        .map_err(join_failure)??;
+    Ok(Json(response))
+}
+
+/// `POST /api/remote/push`.
+async fn remote_push(State(manager): State<Shared>) -> Result<Json<RemoteResponse>, Refusal> {
+    let response = tokio::task::spawn_blocking(move || run_remote(manager, git::push))
+        .await
+        .map_err(join_failure)??;
     Ok(Json(response))
 }
 

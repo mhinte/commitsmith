@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use commitsmith_core::infrastructure::config::Config;
-use commitsmith_core::infrastructure::process::git;
+use commitsmith_core::infrastructure::process::{self, git};
 use commitsmith_server::browse::BrowseRoots;
 use commitsmith_server::guard::Access;
 use commitsmith_server::repos::AllowList;
@@ -64,6 +64,37 @@ fn app(allow: &[String]) -> axum::Router {
     commitsmith_server::router(shared(
         SessionManager::new(AllowList::new(allow)).with_config(Config::conventional()),
     ))
+}
+
+fn bare_remote(name: &str) -> PathBuf {
+    let bare = scratch(name);
+    git(&bare, &["init", "-q", "--bare"]).unwrap();
+    git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+    bare
+}
+
+fn clone_remote(bare: &Path, name: &str) -> PathBuf {
+    let dir = scratch(name);
+    let output = process::run(
+        None,
+        &["clone", "-q", bare.to_str().unwrap(), dir.to_str().unwrap()],
+        &[],
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "clone failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    git(&dir, &["config", "user.email", "c@example.com"]).unwrap();
+    git(&dir, &["config", "user.name", "C"]).unwrap();
+    dir
+}
+
+fn extra_commit(dir: &Path, file: &str, subject: &str) {
+    std::fs::write(dir.join(file), "x\n").unwrap();
+    git(dir, &["add", file]).unwrap();
+    git(dir, &["commit", "-q", "-m", subject]).unwrap();
 }
 
 async fn call(
@@ -1420,4 +1451,282 @@ async fn settings_validation_returns_400_with_the_field_name() {
     // Nothing was written by any refused request.
     assert!(!config_root.join("commitsmith/config.toml").exists());
     let _ = std::fs::remove_dir_all(config_root);
+}
+
+#[tokio::test]
+async fn version_is_served_in_repos_settings_and_snapshot() {
+    let repo = repository("version-api");
+    let router = app(&[repo.display().to_string()]);
+    let version = env!("CARGO_PKG_VERSION");
+
+    let (status, json) = call(&router, "GET", "/api/repos", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["version"], version);
+
+    let (status, json) = call(&router, "GET", "/api/settings", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["version"], version);
+
+    let open = serde_json::json!({ "repo": repo.display().to_string() }).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["version"], version);
+    assert_eq!(json["config"]["emoji"], true);
+    assert_eq!(json["config"]["ticket_prefix"], "TICKET");
+    let _ = std::fs::remove_dir_all(repo);
+}
+
+#[tokio::test]
+async fn git_config_reads_effective_values_and_writes_only_the_global_file() {
+    let repo = repository("git-config");
+    let config_root = scratch("git-config-global");
+    let global = config_root.join("global.gitconfig");
+    let manager = SessionManager::new(AllowList::new(&[repo.display().to_string()]))
+        .with_config(Config::conventional())
+        .with_working_dir(&repo)
+        .with_git_global_config(&global);
+    let router = commitsmith_server::router(shared(manager));
+
+    // Works without a session; nothing is set yet.
+    let (status, json) = call(&router, "GET", "/api/git-config", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["name"], "");
+    assert_eq!(json["email"], "");
+    assert_eq!(json["name_source"], "unset");
+    assert_eq!(json["email_source"], "unset");
+    assert_eq!(json["local_name"], "");
+    assert_eq!(json["local_email"], "");
+
+    // Writes both keys globally; no session means no snapshot.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/git-config",
+        Some(r#"{"patch":{"name":"Marc Hinte","email":"marc@example.com"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["git_config"]["name"], "Marc Hinte");
+    assert_eq!(json["git_config"]["email"], "marc@example.com");
+    assert_eq!(json["git_config"]["name_source"], "global");
+    assert_eq!(json["git_config"]["email_source"], "global");
+    assert!(
+        json["git_config"]["global_path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("global.gitconfig")),
+        "{json}"
+    );
+    assert!(json["snapshot"].is_null());
+    assert!(global.exists(), "the global file was created");
+
+    // A local override wins and is reported as local; the global values stay.
+    let _ = git(&repo, &["config", "--local", "--unset", "user.email"]);
+    git(&repo, &["config", "--local", "user.name", "Local Name"]).unwrap();
+    let open = serde_json::json!({ "repo": repo.display().to_string() }).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, json) = call(&router, "GET", "/api/git-config", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["name"], "Local Name");
+    assert_eq!(json["name_source"], "local");
+    assert_eq!(json["local_name"], "Local Name");
+    assert_eq!(json["email"], "marc@example.com");
+    assert_eq!(json["email_source"], "global");
+    assert_eq!(json["local_email"], "");
+
+    // Writing only the email leaves the local override alone and returns the
+    // fresh identity plus the open snapshot.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/git-config",
+        Some(r#"{"patch":{"email":"new@example.com"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["git_config"]["name"], "Local Name");
+    assert_eq!(json["git_config"]["name_source"], "local");
+    assert_eq!(json["git_config"]["email"], "new@example.com");
+    assert_eq!(json["git_config"]["email_source"], "global");
+    assert!(json["snapshot"].is_object(), "{json}");
+    let text = std::fs::read_to_string(&global).unwrap();
+    assert!(text.contains("new@example.com"), "{text}");
+    assert!(text.contains("Marc Hinte"), "{text}");
+    assert!(!text.contains("Local Name"), "{text}");
+
+    // Empty, whitespace and line breaks are refused; the file stays as it was.
+    for body in [
+        r#"{"patch":{"name":""}}"#,
+        r#"{"patch":{"name":"   "}}"#,
+        r#"{"patch":{"email":"a\nb"}}"#,
+    ] {
+        let (status, json) = call(&router, "POST", "/api/git-config", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {json}");
+        assert!(!json["error"].as_str().unwrap().is_empty(), "{json}");
+    }
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), text);
+    // Unknown patch keys are a bad body.
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/git-config",
+        Some(r#"{"patch":{"user":"nope"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let _ = std::fs::remove_dir_all(config_root);
+    let _ = std::fs::remove_dir_all(repo);
+}
+
+#[tokio::test]
+async fn remote_actions_require_a_session_refresh_the_snapshot_and_map_errors() {
+    let bare = bare_remote("remote-http-bare");
+    let repo = repository("remote-http-a");
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]).unwrap();
+    git(&repo, &["push", "-q", "-u", "origin", "main"]).unwrap();
+    let other = clone_remote(&bare, "remote-http-b");
+    let manager = SessionManager::new(AllowList::new(&[repo.display().to_string()]))
+        .with_config(Config::conventional())
+        .with_working_dir(&repo);
+    let router = commitsmith_server::router(shared(manager));
+
+    // No session: every remote route is a 409.
+    for uri in ["/api/remote/fetch", "/api/remote/pull", "/api/remote/push"] {
+        let (status, json) = call(&router, "POST", uri, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}: {json}");
+        assert!(
+            json["error"]
+                .as_str()
+                .unwrap()
+                .contains("no repository open")
+        );
+    }
+
+    let open = serde_json::json!({ "repo": repo.display().to_string() }).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"set_field","field":"subject","value":"keep this draft"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The other clone pushes a commit; fetch makes it visible in the snapshot.
+    extra_commit(&other, "b.txt", "feat: from b");
+    git(&other, &["push", "-q"]).unwrap();
+    let (status, json) = call(&router, "POST", "/api/remote/fetch", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "{json}"
+    );
+    let main = json["snapshot"]["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|branch| branch["name"] == "main")
+        .expect("main is listed");
+    assert_eq!(main["behind"], 1, "{json}");
+    assert_eq!(main["ahead"], 0, "{json}");
+
+    // Pull fast-forwards, refreshes the branch counts and keeps the draft.
+    let (status, json) = call(&router, "POST", "/api/remote/pull", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "{json}"
+    );
+    let main = json["snapshot"]["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|branch| branch["name"] == "main")
+        .expect("main is listed");
+    assert_eq!(main["behind"], 0, "{json}");
+    assert_eq!(main["ahead"], 0, "{json}");
+    assert_eq!(json["snapshot"]["form"]["subject"], "keep this draft");
+    assert_eq!(
+        git(&repo, &["rev-parse", "HEAD"]).unwrap().trim(),
+        git(&bare, &["rev-parse", "main"]).unwrap().trim()
+    );
+
+    // Push updates the bare remote; the draft is still untouched.
+    extra_commit(&repo, "a.txt", "feat: from a");
+    let (status, json) = call(&router, "POST", "/api/remote/push", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(
+        git(&bare, &["rev-parse", "main"]).unwrap().trim(),
+        git(&repo, &["rev-parse", "HEAD"]).unwrap().trim()
+    );
+
+    // A dirty tree is a 409 with git's reason.
+    std::fs::write(repo.join("a.txt"), "dirty\n").unwrap();
+    let (status, json) = call(&router, "POST", "/api/remote/pull", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("working tree")),
+        "{json}"
+    );
+    git(&repo, &["checkout", "--", "a.txt"]).unwrap();
+
+    // An unknown remote is a 409 state refusal.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/remote/fetch",
+        Some(r#"{"remote":"nope"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("not configured")),
+        "{json}"
+    );
+
+    // A remote that does not answer is a 502 with git's message.
+    git(
+        &repo,
+        &["remote", "set-url", "origin", "/nonexistent/repo.git"],
+    )
+    .unwrap();
+    let (status, json) = call(&router, "POST", "/api/remote/fetch", None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()),
+        "{json}"
+    );
+    let _ = std::fs::remove_dir_all(repo);
+    let _ = std::fs::remove_dir_all(other);
+    let _ = std::fs::remove_dir_all(bare);
+}
+
+#[tokio::test]
+async fn remote_routes_stay_behind_the_bearer_token() {
+    let access = Access::new(
+        Some("s3cret".to_string()),
+        Vec::new(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    );
+    let router = router_with_access(
+        shared(SessionManager::new(AllowList::new(&[])).with_config(Config::conventional())),
+        None,
+        &access,
+    );
+    for uri in ["/api/remote/fetch", "/api/remote/pull", "/api/remote/push"] {
+        let (status, _, json) = send(&router, "POST", uri, &[], None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {json}");
+    }
 }
