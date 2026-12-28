@@ -20,6 +20,9 @@ import { resetDialog } from "./features/git/resetDialog";
 import { conflictBanner } from "./features/git/conflictBanner";
 import { operationBanner } from "./features/git/operationBanner";
 import { mergePreviewDialog } from "./features/git/mergePreviewDialog";
+import { conflictDialog } from "./features/git/conflictDialog";
+import { conflictAbortDialog } from "./features/git/conflictAbortDialog";
+import { conflictFileKey } from "./features/git/paths";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
@@ -72,6 +75,25 @@ function focusDialogClose(
   findByFocusKey(app, closeKey)?.focus({ preventScroll: true });
 }
 
+/**
+ * Gives a freshly mounted conflict modal the keyboard: the focused control
+ * when it lives inside the modal (the user tabbed to a button, or the next
+ * file's pane after a resolve), otherwise the first choice button, falling
+ * back to "Schließen" (binary/too-large files).
+ */
+function focusConflictDialog(path: string): void {
+  const dialog = app.querySelector<HTMLElement>(".modal");
+  const inside = dialog?.contains(document.activeElement) ?? false;
+  if (!dialog || inside) {
+    return;
+  }
+  const target =
+    findByFocusKey(dialog, conflictFileKey(path)) ??
+    findByFocusKey(dialog, "conflict:ours") ??
+    findByFocusKey(dialog, "conflict:close");
+  target?.focus({ preventScroll: true });
+}
+
 export function render(): void {
   // Rebuilding the view replaces every input; remember which one had the
   // keyboard and where its caret was, and put both back afterwards.
@@ -93,7 +115,9 @@ export function render(): void {
     state.cherryConfirm !== null ||
     state.undoConfirm ||
     state.resetDialog !== null ||
-    state.previewDialog !== null;
+    state.previewDialog !== null ||
+    state.conflictDialog !== null ||
+    state.conflictAbort !== null;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -260,6 +284,19 @@ export function render(): void {
   } else if (state.previewDialog !== null) {
     app.append(mergePreviewDialog());
     focusDialogClose("merge-preview:close", focusKey, selection);
+  } else if (state.conflictDialog !== null) {
+    app.append(conflictDialog());
+    // The modal takes the keyboard on its first action button ("Meine
+    // übernehmen"); after a resolve to the next file, the new pane has focus.
+    focusConflictDialog(state.conflictDialog.path);
+  } else if (state.conflictAbort !== null) {
+    app.append(conflictAbortDialog());
+    // "Abbrechen" is the safe default; the backdrop/Escape also do nothing.
+    const cancel = app.querySelector<HTMLElement>('[data-focus="conflict-abort:cancel"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (cancel && !inside) {
+      cancel.focus({ preventScroll: true });
+    }
   } else if (state.pendingFocus) {
     const target = findByFocusKey(app, state.pendingFocus);
     state.pendingFocus = null;

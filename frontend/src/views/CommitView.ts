@@ -10,11 +10,24 @@ import {
   discardablePaths,
   fileStatusLetter,
   filterFiles,
+  isConflicted,
   splitPath,
   type FileScope,
 } from "../features/files/fileList";
+import { conflictResolveKey } from "../features/git/paths";
 import { previewText, footerHint, typeLabel } from "../format";
-import { act, askAmend, askDiscard, cancelAmend, diffOptions, openCommitPreview, requestRender, state } from "../state/store";
+import {
+  act,
+  askAmend,
+  askDiscard,
+  cancelAmend,
+  conflictModalBusy,
+  diffOptions,
+  openCommitPreview,
+  openConflict,
+  requestRender,
+  state,
+} from "../state/store";
 
 function commitBar(snapshot: Snapshot): HTMLElement {
   const form = snapshot.form;
@@ -224,6 +237,8 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
   const toggleStage = () => {
     void act({ action: file.staged === "staged" ? "unstage" : "stage", paths });
   };
+  const conflicted = isConflicted(file);
+  const locked = state.busy > 0 || conflictModalBusy();
   return h(
     "div",
     { class: "file-row" },
@@ -261,7 +276,21 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
         )
       : null,
     file.staged === "partial" ? h("span", { class: "badge partial" }, "teilweise") : null,
-    file.staged !== "staged"
+    conflicted
+      ? h(
+          "button",
+          {
+            class: "mini primary conflict-resolve-action",
+            "data-focus": conflictResolveKey(file.path),
+            "aria-label": `${file.path} auflösen`,
+            disabled: locked,
+            title: "Konflikt öffnen und auflösen",
+            onclick: () => openConflict(file.path, conflictResolveKey(file.path)),
+          },
+          "Auflösen",
+        )
+      : null,
+    !conflicted && file.staged !== "staged"
       ? h(
           "button",
           {

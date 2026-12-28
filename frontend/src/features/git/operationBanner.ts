@@ -1,20 +1,28 @@
 // The operation banner above the views: a running merge or rebase with its
-// conflicts plus Weiter / Abbrechen. Replaces the conflict banner while active.
+// conflicts as clickable paths (they open the resolution modal), plus Weiter /
+// Abbrechen. Replaces the conflict banner while active.
 
 import type { OperationDto } from "../../api";
 import { h } from "../../dom";
-import { abortOperation, continueOperation, state } from "../../state/store";
+import {
+  abortOperation,
+  conflictModalBusy,
+  continueOperation,
+  openConflict,
+  state,
+} from "../../state/store";
 import {
   conflictCountLabel,
   operationBadge,
   operationCanContinue,
   operationLabel,
 } from "./operation";
+import { conflictOpenKey, conflictPaths } from "./paths";
 
 export function operationBanner(operation: OperationDto): HTMLElement {
-  const busy = state.busy > 0;
+  const busy = state.busy > 0 || conflictModalBusy();
   const canContinue = operationCanContinue(operation, busy);
-  const conflicts = operation.conflicts ?? [];
+  const conflicts = conflictPaths(state.snapshot);
   const continueTitle = operation.can_continue
     ? busy
       ? "läuft …"
@@ -34,7 +42,23 @@ export function operationBanner(operation: OperationDto): HTMLElement {
           "span",
           { class: "operation-conflicts" },
           h("span", { class: "badge warn" }, conflictCountLabel(conflicts.length)),
-          h("span", { class: "operation-conflict-list mono" }, conflicts.join(", ")),
+          h(
+            "span",
+            { class: "operation-conflict-list", role: "group", "aria-label": "Konfliktdateien" },
+            ...conflicts.map((path) =>
+              h(
+                "button",
+                {
+                  class: "mini conflict-path-button mono",
+                  "data-focus": conflictOpenKey(path),
+                  title: `${path} — Konflikt öffnen und auflösen`,
+                  disabled: busy,
+                  onclick: () => openConflict(path, conflictOpenKey(path)),
+                },
+                path,
+              ),
+            ),
+          ),
         )
       : h("span", { class: "hint" }, "keine Konflikte"),
     h(
@@ -54,7 +78,7 @@ export function operationBanner(operation: OperationDto): HTMLElement {
         class: "mini",
         "data-focus": "operation:abort",
         disabled: busy,
-        title: "Merge/Rebase abbrechen und den vorherigen Stand wiederherstellen",
+        title: "Merge/Rebase abbrechen — fragt vorher nach",
         onclick: abortOperation,
       },
       "Abbrechen",
