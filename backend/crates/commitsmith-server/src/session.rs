@@ -65,6 +65,14 @@ impl Failure {
         }
     }
 
+    /// 502: a remote did not answer or refused the credentials.
+    pub fn bad_gateway(message: impl Into<String>) -> Self {
+        Self {
+            status: 502,
+            message: message.into(),
+        }
+    }
+
     /// 500: the server could not do its part (git missing, internal default).
     pub fn internal(message: impl Into<String>) -> Self {
         Self {
@@ -194,6 +202,19 @@ impl Session {
             return false;
         }
         self.fingerprint = fingerprint;
+        self.sync_git_state();
+        true
+    }
+
+    /// Reads branch, history, plan and workspace unconditionally. Used after a
+    /// remote action, whose success must show up even when the fingerprint
+    /// (for example a newly set upstream) would otherwise look unchanged.
+    pub fn refresh_after_remote(&mut self) {
+        self.fingerprint = git::fingerprint(&self.root);
+        self.sync_git_state();
+    }
+
+    fn sync_git_state(&mut self) {
         if let Some(info) = git::open(&self.root) {
             self.observed_branch = info.branch.clone();
             // Keeps the draft; only the branch (and its derived default-branch
@@ -204,7 +225,6 @@ impl Session {
         self.rebuild_plan(self.view.basis, false);
         self.refresh_workspace();
         self.revision += 1;
-        true
     }
 
     pub fn root(&self) -> &Path {
@@ -267,6 +287,7 @@ impl Session {
         });
         Snapshot {
             revision: self.revision,
+            version: env!("CARGO_PKG_VERSION").to_string(),
             repo: Some(RepoDto {
                 name: self.name.clone(),
                 path: self.root.display().to_string(),
@@ -281,6 +302,7 @@ impl Session {
                     .map(|kind| TypeDto {
                         name: kind.name.clone(),
                         description: kind.description.clone(),
+                        emoji: kind.emoji.clone(),
                     })
                     .collect(),
                 scopes: self.composer.config().scopes.clone(),
@@ -288,6 +310,8 @@ impl Session {
                 recommended_subject: self.composer.config().recommended_subject,
                 reference: self.composer.config().reference.clone(),
                 co_author: self.composer.config().co_author,
+                emoji: self.composer.config().emoji,
+                ticket_prefix: self.composer.config().ticket_prefix.clone(),
             },
             form: FormDto::from(&self.composer.form().commit),
             issues: self.composer.issues().iter().map(IssueDto::from).collect(),
@@ -845,6 +869,9 @@ pub struct SessionManager {
     /// Root of the user config directory (tests isolate it); `None` is the
     /// platform config directory.
     user_root: Option<PathBuf>,
+    /// Explicit global Git config file (tests isolate it instead of the
+    /// machine's `~/.gitconfig`).
+    git_global: Option<PathBuf>,
     /// Directory used for the project file when no session is open.
     cwd: PathBuf,
 }
@@ -884,6 +911,7 @@ impl SessionManager {
             config: None,
             repos_lock: None,
             user_root: None,
+            git_global: None,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
     }
@@ -906,6 +934,18 @@ impl SessionManager {
     pub fn with_working_dir(mut self, cwd: impl Into<PathBuf>) -> Self {
         self.cwd = cwd.into();
         self
+    }
+
+    /// Uses `path` as the global Git config file instead of the machine's
+    /// `~/.gitconfig` (tests isolate the identity they read and write).
+    pub fn with_git_global_config(mut self, path: impl Into<PathBuf>) -> Self {
+        self.git_global = Some(path.into());
+        self
+    }
+
+    /// The explicit global Git config file, when one was configured.
+    pub fn git_global_config(&self) -> Option<&Path> {
+        self.git_global.as_deref()
     }
 
     /// Marks the repository list as fixed for this run.
@@ -1051,6 +1091,7 @@ impl SessionManager {
             repos: self.allow.describe(self.open_root()),
             repos_locked: self.repos_lock.is_some(),
             repos_lock_reason: self.repos_lock.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
 
