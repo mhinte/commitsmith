@@ -3479,7 +3479,9 @@ mod tests {
         stage_side(&dir, "a.txt", "theirs").unwrap();
         assert!(!unmerged_paths(&dir));
         assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "side\n"
         );
         assert_eq!(git(&dir, &["show", ":a.txt"]).unwrap(), "side\n");
@@ -3489,7 +3491,9 @@ mod tests {
         stage_side(&dir, "a.txt", "ours").unwrap();
         assert!(!unmerged_paths(&dir));
         assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "main\n"
         );
         assert_eq!(git(&dir, &["show", ":a.txt"]).unwrap(), "main\n");
