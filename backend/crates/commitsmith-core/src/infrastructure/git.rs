@@ -2582,7 +2582,9 @@ mod tests {
         assert!(!unmerged_paths(&dir));
         assert_eq!(stashes(&dir).len(), 1, "the entry still stays");
         assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "committed\n"
         );
         let _ = std::fs::remove_dir_all(dir);
