@@ -38,6 +38,77 @@ h2.subhead,
   color: var(--danger);
 }
 
+/* A config warning: stays until the × is clicked. */
+.banner.warning {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.banner.warning .grow {
+  overflow-wrap: anywhere;
+}
+
+/* Toasts: bottom right, outside #app; note 5 s, problem 8 s (see toasts.ts). */
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-left-width: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 32px -12px var(--shadow);
+  font-size: 13px;
+}
+
+.toast.note {
+  border-left-color: var(--accent);
+}
+
+.toast.problem {
+  border-left-color: var(--danger);
+}
+
+.toast-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.toast-close {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.toast-close:hover {
+  color: var(--text);
+}
+
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -387,6 +458,16 @@ pre {
   overflow: auto;
   min-height: 120px;
   max-height: 42vh;
+}
+
+.modal pre {
+  margin: 0;
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 13px;
 }
 
 .loading-bar {

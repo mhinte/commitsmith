@@ -460,6 +460,12 @@ pub struct Snapshot {
     pub commit: Option<CommitDetailDto>,
     /// The last message, if any.
     pub message: Option<String>,
+    /// Counts messages within a session; 0 when there has been none. The web
+    /// UI toasts a message only when this number is new.
+    pub message_id: u64,
+    /// Config problems found at open. Kept apart from `message`: a later
+    /// action's note must not hide them, and the UI shows them as a banner.
+    pub warnings: Vec<String>,
 }
 
 /// The branch list as the snapshot shows it. With an upstream the counts are
@@ -754,14 +760,31 @@ mod tests {
                 diff: None,
             }),
             message: Some("written".to_string()),
+            message_id: 1,
+            warnings: Vec::new(),
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
-            "revision", "repo", "config", "form", "issues", "fixed", "history", "plan", "branches",
-            "files", "diff", "commit", "message",
+            "revision",
+            "repo",
+            "config",
+            "form",
+            "issues",
+            "fixed",
+            "history",
+            "plan",
+            "branches",
+            "files",
+            "diff",
+            "commit",
+            "message",
+            "message_id",
+            "warnings",
         ] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
+        assert_eq!(value["message_id"], 1);
+        assert_eq!(value["warnings"], serde_json::json!([]));
         assert_eq!(value["config"]["max_subject"], 72);
         assert_eq!(value["config"]["recommended_subject"], 50);
         assert_eq!(value["history"]["entries"][0]["short_id"], "abc1234");

@@ -13,7 +13,15 @@ import "./styles/views/picker.css";
 
 import { render } from "./app";
 import { closePicker, pickerOpen } from "./features/browser/picker";
-import { applySystemTheme, boot, closeMenu, closeTokenDialog, setRerender, state } from "./state/store";
+import {
+  applySystemTheme,
+  boot,
+  closeCommitPreview,
+  closeMenu,
+  closeTokenDialog,
+  setRerender,
+  state,
+} from "./state/store";
 import { applyTheme, applyThemeColor, watchSystemTheme } from "./state/theme";
 
 setRerender(render);
@@ -30,6 +38,9 @@ document.addEventListener("keydown", (event) => {
   } else if (state.tokenDialog) {
     event.preventDefault();
     closeTokenDialog();
+  } else if (state.commitPreview) {
+    event.preventDefault();
+    closeCommitPreview();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();

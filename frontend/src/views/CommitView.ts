@@ -8,7 +8,7 @@ import { panel } from "../components/panel";
 import { diffView } from "../features/diff/view";
 import { fileStatusLetter, filterFiles, splitPath, type FileScope } from "../features/files/fileList";
 import { previewText } from "../format";
-import { act, diffOptions, requestRender, state } from "../state/store";
+import { act, diffOptions, openCommitPreview, requestRender, state } from "../state/store";
 
 function commitBar(snapshot: Snapshot): HTMLElement {
   const form = snapshot.form;
@@ -122,7 +122,15 @@ function commitBar(snapshot: Snapshot): HTMLElement {
     snapshot.issues.length > 0
       ? h("button", { "data-focus": "commit:repair", onclick: () => void act({ action: "repair" }) }, "Reparieren")
       : null,
-    h("button", { "data-focus": "commit:write", onclick: () => void act({ action: "write" }) }, "Nur schreiben"),
+    h(
+      "button",
+      {
+        "data-focus": "commit:preview",
+        title: "Vorschau der Nachricht — es wird nichts geschrieben",
+        onclick: openCommitPreview,
+      },
+      "Vorschau",
+    ),
     h(
       "button",
       { class: "primary", "data-focus": "commit:commit", onclick: () => void act({ action: "commit" }) },

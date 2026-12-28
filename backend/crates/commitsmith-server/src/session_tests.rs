@@ -196,6 +196,40 @@ fn reuse_loads_a_past_commit_and_reseeds_the_ticket_footer() {
 }
 
 #[test]
+fn config_warnings_are_kept_apart_from_the_last_note() {
+    let dir = repository("warnings", "main");
+    std::fs::write(dir.join(".commitsmith.toml"), "this = [is not toml\n").unwrap();
+    let mut session = Session::open(&dir).unwrap();
+    let snapshot = session.snapshot();
+    assert!(
+        snapshot
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(".commitsmith.toml")),
+        "the broken project file is reported: {:?}",
+        snapshot.warnings
+    );
+    assert_eq!(snapshot.message, None, "a warning is not a message");
+    assert_eq!(snapshot.message_id, 0);
+
+    subject(&mut session, "add a thing");
+    let after = session.apply(Action::Write).unwrap();
+    assert!(
+        after
+            .message
+            .as_deref()
+            .is_some_and(|message| message.starts_with("feat: add a thing")),
+        "the note carries the written message: {:?}",
+        after.message
+    );
+    assert_eq!(after.message_id, 1);
+    assert_eq!(
+        after.warnings, snapshot.warnings,
+        "a later note must not hide the config warnings"
+    );
+}
+
+#[test]
 fn write_returns_the_message_and_refuses_an_error_without_changing_anything() {
     let dir = repository("write", "main");
     let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
@@ -206,6 +240,7 @@ fn write_returns_the_message_and_refuses_an_error_without_changing_anything() {
         "the subject set one step, write the next"
     );
     assert_eq!(snapshot.message.as_deref(), Some("feat: add a thing"));
+    assert_eq!(snapshot.message_id, 1);
     assert!(git(&dir, &["log", "--oneline"]).is_ok());
     assert_eq!(
         git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
