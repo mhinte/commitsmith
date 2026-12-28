@@ -5,9 +5,10 @@ import { arrowsMoveRows, h } from "../dom";
 import type { FileDto, Snapshot } from "../api";
 import { fieldRow, textField } from "../components/field";
 import { panel } from "../components/panel";
+import { diffView } from "../features/diff/view";
 import { fileStatusLetter, filterFiles, splitPath, type FileScope } from "../features/files/fileList";
 import { previewText } from "../format";
-import { act, requestRender, state } from "../state/store";
+import { act, diffOptions, requestRender, state } from "../state/store";
 
 function commitBar(snapshot: Snapshot): HTMLElement {
   const form = snapshot.form;
@@ -163,7 +164,7 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
         "data-focus": `file:${file.path}`,
         title: `Diff laden: ${file.path} (Leertaste: ${file.staged === "staged" ? "unstagen" : "stagen"})`,
         onclick: () => {
-          void act({ action: "diff", path: file.path, staged: file.index !== null });
+          void act({ action: "diff", path: file.path, staged: file.index !== null, ...diffOptions() });
         },
         onkeydown: (event: KeyboardEvent) => {
           if (event.key === " ") {
@@ -176,6 +177,14 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
       dir ? h("span", { class: "file-dir" }, dir) : null,
       h("span", { class: "file-name" }, name),
     ),
+    file.add > 0 || file.del > 0
+      ? h(
+          "span",
+          { class: "file-stat", title: `${file.add} hinzugefügt, ${file.del} entfernt` },
+          h("span", { class: "add" }, `+${file.add}`),
+          h("span", { class: "del" }, `−${file.del}`),
+        )
+      : null,
     file.staged === "partial" ? h("span", { class: "badge partial" }, "teilweise") : null,
     file.staged !== "staged"
       ? h(
@@ -279,6 +288,7 @@ function filesPanel(snapshot: Snapshot): HTMLElement {
     class: "list file-list",
     role: "listbox",
     "aria-label": "Dateien",
+    "data-scroll": "files",
     onkeydown: arrowsMoveRows,
   });
   for (const file of filtered) {
@@ -304,18 +314,18 @@ function filesPanel(snapshot: Snapshot): HTMLElement {
 }
 
 function diffPanel(snapshot: Snapshot): HTMLElement {
-  const title = snapshot.diff
-    ? `Diff · ${snapshot.diff.path} (${snapshot.diff.staged ? "index" : "worktree"})`
+  const diff = snapshot.diff;
+  const title = diff
+    ? `Diff · ${diff.path} (${diff.staged ? "index" : "worktree"})`
     : "Diff";
+  const origin = diff ? snapshot.files.find((file) => file.path === diff.path)?.origin : null;
   return h(
     "div",
     { class: "panel diff-panel" },
     h("h2", {}, title),
     state.busy > 0 ? h("div", { class: "loading-bar" }, "lade …") : null,
-    snapshot.diff
-      ? snapshot.diff.text.trim()
-        ? h("pre", { class: "diff-text" }, snapshot.diff.text)
-        : h("div", { class: "empty" }, "kein Unterschied (z. B. neue, noch ungetrackte Datei)")
+    diff
+      ? diffView({ diff, origin })
       : h("div", { class: "empty" }, "Datei anklicken, um den Diff zu laden"),
   );
 }

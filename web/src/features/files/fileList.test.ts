@@ -10,6 +10,8 @@ const file = (
   index: null,
   worktree: "modified",
   staged: "unstaged",
+  add: 0,
+  del: 0,
   ...patch,
 });
 

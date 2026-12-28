@@ -4,6 +4,14 @@
 
 import { ApiError, api, messageOf, tokenValue, type Action, type RepoEntryDto, type Snapshot } from "../api";
 import type { PickerState } from "../features/browser/pickerState";
+import {
+  DEFAULT_DIFF_PREFS,
+  moreContext,
+  readDiffPrefs,
+  WHOLE_FILE_CONTEXT,
+  writeDiffPrefs,
+  type DiffPrefs,
+} from "../features/diff/prefs";
 import type { FileScope } from "../features/files/fileList";
 import { loadRaw, saveRaw, type StoredKey } from "./persist";
 import {
@@ -18,7 +26,7 @@ import {
 } from "./theme";
 
 export type View = "commit" | "branches" | "history";
-export type MenuId = "theme" | "overflow";
+export type MenuId = "theme" | "overflow" | "diff";
 
 const LAST_REPO_KEY: StoredKey = "commitsmith.repo";
 
@@ -43,6 +51,12 @@ export interface State {
   selectedBranch: string | null;
   historyQuery: string;
   releaseOpen: boolean;
+  /** Diff view switches, per repository (see features/diff/prefs.ts). */
+  diffSideBySide: boolean;
+  diffIgnoreWhitespace: boolean;
+  diffContext: number | null;
+  /** The file header of the open diff is folded away. */
+  diffCollapsed: boolean;
   /** The server answered 401: the optional token is needed before anything works. */
   needsToken: boolean;
   tokenDialog: boolean;
@@ -74,6 +88,10 @@ export const state: State = {
   selectedBranch: null,
   historyQuery: "",
   releaseOpen: true,
+  diffSideBySide: DEFAULT_DIFF_PREFS.sideBySide,
+  diffIgnoreWhitespace: DEFAULT_DIFF_PREFS.ignoreWhitespace,
+  diffContext: DEFAULT_DIFF_PREFS.context,
+  diffCollapsed: false,
   needsToken: false,
   tokenDialog: false,
   tokenDraft: "",
@@ -131,6 +149,7 @@ async function openRepoNow(path: string): Promise<void> {
     state.chosenRepo = path;
     state.error = null;
     state.needsToken = false;
+    loadDiffPrefs(path);
   } catch (error) {
     recordError(error);
     // The previous session stays open; the selector points back at it.
@@ -164,6 +183,9 @@ async function bootNow(): Promise<void> {
     state.snapshot = await api.snapshot();
     state.chosenRepo = state.snapshot.repo?.path ?? null;
     state.needsToken = false;
+    if (state.snapshot.repo) {
+      loadDiffPrefs(state.snapshot.repo.path);
+    }
   } catch (error) {
     state.snapshot = null;
     // "no repository open" is the normal start; anything else is worth a banner.
@@ -247,4 +269,105 @@ export function closeTokenDialog(): void {
   state.tokenDraft = "";
   state.pendingFocus = "menu:overflow:trigger";
   requestRender();
+}
+
+// --- Diff view switches (per repository) ------------------------------------
+
+function currentRepoPath(): string | null {
+  return state.snapshot?.repo?.path ?? null;
+}
+
+export function loadDiffPrefs(repo: string): void {
+  const prefs = readDiffPrefs(repo);
+  state.diffSideBySide = prefs.sideBySide;
+  state.diffIgnoreWhitespace = prefs.ignoreWhitespace;
+  state.diffContext = prefs.context;
+  state.diffCollapsed = false;
+}
+
+function saveDiffPrefs(): void {
+  const repo = currentRepoPath();
+  if (!repo) {
+    return;
+  }
+  const prefs: DiffPrefs = {
+    sideBySide: state.diffSideBySide,
+    ignoreWhitespace: state.diffIgnoreWhitespace,
+    context: state.diffContext,
+  };
+  writeDiffPrefs(repo, prefs);
+}
+
+export interface DiffRequestOptions {
+  context: number | null;
+  ignore_whitespace: boolean;
+}
+
+/** The options every diff request carries: the switches of this repository. */
+export function diffOptions(): DiffRequestOptions {
+  return {
+    context: state.diffContext,
+    ignore_whitespace: state.diffIgnoreWhitespace,
+  };
+}
+
+/**
+ * Asks the server for the open diff again with the current switches. The last
+ * request is read back from the snapshot: a commit diff stays a commit diff,
+ * the worktree diff keeps path and side.
+ */
+export function reloadOpenDiff(): void {
+  const snapshot = state.snapshot;
+  if (!snapshot) {
+    return;
+  }
+  if (snapshot.commit?.diff) {
+    void act({
+      action: "history_diff",
+      id: snapshot.commit.id,
+      path: snapshot.commit.diff.path,
+      ...diffOptions(),
+    });
+    return;
+  }
+  if (snapshot.diff) {
+    void act({
+      action: "diff",
+      path: snapshot.diff.path,
+      staged: snapshot.diff.staged,
+      ...diffOptions(),
+    });
+  }
+}
+
+function setDiffSwitch(change: () => void): void {
+  change();
+  state.diffCollapsed = false;
+  saveDiffPrefs();
+  requestRender();
+  reloadOpenDiff();
+}
+
+export function toggleDiffSideBySide(): void {
+  setDiffSwitch(() => {
+    state.diffSideBySide = !state.diffSideBySide;
+  });
+}
+
+export function toggleDiffIgnoreWhitespace(): void {
+  setDiffSwitch(() => {
+    state.diffIgnoreWhitespace = !state.diffIgnoreWhitespace;
+  });
+}
+
+export function addDiffContext(): void {
+  setDiffSwitch(() => {
+    state.diffContext = moreContext(state.diffContext);
+  });
+}
+
+export function wholeDiffFile(): void {
+  setDiffSwitch(() => {
+    state.diffContext = WHOLE_FILE_CONTEXT;
+  });
 }

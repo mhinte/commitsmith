@@ -7,7 +7,9 @@ use crate::application::repo::RepoInfo;
 use crate::domain::commit;
 use crate::domain::errors::GitError;
 use crate::domain::history::{PastCommit, clean_body};
-use crate::domain::workspace::{BranchOverview, ChangedFile, parse_branch_overview, parse_status};
+use crate::domain::workspace::{
+    BranchOverview, ChangedFile, FileState, parse_branch_overview, parse_status,
+};
 use crate::infrastructure::process;
 
 /// Why `git commit` produced no commit.
@@ -65,31 +67,240 @@ pub fn branches(root: &Path) -> BranchOverview {
     parse_branch_overview(&text)
 }
 
-/// What `git status` reports, as the files list shows it.
+/// What `git status` reports, as the files list shows it, with the line
+/// statistics from `git diff HEAD --numstat` (untracked files: their lines are
+/// counted, binary ones stay 0/0).
 pub fn changes(root: &Path) -> Vec<ChangedFile> {
     let text = process::git(
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )
     .unwrap_or_default();
-    parse_status(&text)
+    let mut files = parse_status(&text);
+    let stats = numstat(root);
+    for file in &mut files {
+        if file.worktree == Some(FileState::Untracked) && file.index.is_none() {
+            let (add, del) = untracked_stats(root, &file.path);
+            file.add = add;
+            file.del = del;
+        } else if let Some(stat) = stats.iter().find(|stat| {
+            stat.path == file.path || stat.origin.as_deref() == Some(file.path.as_str())
+        }) {
+            file.add = stat.add;
+            file.del = stat.del;
+        }
+    }
+    files
 }
+
+/// Lines of an untracked file; a file with a NUL byte is binary and counts 0/0.
+fn untracked_stats(root: &Path, path: &str) -> (u32, u32) {
+    match std::fs::read(root.join(path)) {
+        Ok(bytes) if !bytes.contains(&0) => {
+            (String::from_utf8_lossy(&bytes).lines().count() as u32, 0)
+        }
+        _ => (0, 0),
+    }
+}
+
+/// How a diff is read: more context lines and whether whitespace changes count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiffOptions {
+    /// `-U<n>`; `None` is git's default of three lines.
+    pub context: Option<u32>,
+    /// `-w`: ignore all whitespace.
+    pub ignore_whitespace: bool,
+}
+
+/// A diff as read, with the flag that says the text was cut.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiffText {
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// The diff is cut above these limits and marked `truncated`.
+pub const DIFF_MAX_BYTES: usize = 512 * 1024;
+pub const DIFF_MAX_LINES: usize = 20_000;
 
 /// The diff of one file, staged or unstaged; empty when git has nothing to say.
 pub fn diff_for(root: &Path, path: &str, staged: bool) -> String {
-    let args: Vec<&str> = if staged {
-        vec![
-            "diff",
-            "--cached",
-            "--no-color",
-            "--no-ext-diff",
-            "--",
-            path,
-        ]
-    } else {
-        vec!["diff", "--no-color", "--no-ext-diff", "--", path]
+    raw_diff(root, path, staged, DiffOptions::default())
+}
+
+/// The same diff with options, cut at [`DIFF_MAX_BYTES`] / [`DIFF_MAX_LINES`].
+pub fn diff_limited(root: &Path, path: &str, staged: bool, options: DiffOptions) -> DiffText {
+    truncate_diff(&raw_diff(root, path, staged, options))
+}
+
+/// The untracked file as a new-file diff: every line added, binary files say so.
+pub fn untracked_diff(root: &Path, path: &str) -> DiffText {
+    let Ok(bytes) = std::fs::read(root.join(path)) else {
+        return DiffText::default();
     };
+    if bytes.contains(&0) {
+        return DiffText {
+            text: format!(
+                "diff --git a/{path} b/{path}\nBinary files a/{path} and b/{path} differ\n"
+            ),
+            truncated: false,
+        };
+    }
+    let content = String::from_utf8_lossy(&bytes);
+    if content.is_empty() {
+        return DiffText::default();
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    let mut text = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in &lines {
+        text.push('+');
+        text.push_str(line);
+        text.push('\n');
+    }
+    if !content.ends_with('\n') {
+        text.push_str("\\ No newline at end of file\n");
+    }
+    truncate_diff(&text)
+}
+
+fn raw_diff(root: &Path, path: &str, staged: bool, options: DiffOptions) -> String {
+    let context;
+    let mut args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff"];
+    if staged {
+        args.push("--cached");
+    }
+    if options.ignore_whitespace {
+        args.push("-w");
+    }
+    if let Some(lines) = options.context {
+        context = format!("-U{lines}");
+        args.push(context.as_str());
+    }
+    args.extend(["--", path]);
     process::git(root, &args).unwrap_or_default()
+}
+
+/// Cuts `text` at the line and byte limits; pure, so the rule is testable.
+pub fn truncate_diff(text: &str) -> DiffText {
+    let mut truncated = false;
+    let mut body = text.to_string();
+    let count = body.lines().count();
+    if count > DIFF_MAX_LINES {
+        let kept: Vec<&str> = body.lines().take(DIFF_MAX_LINES).collect();
+        body = format!("{}\n", kept.join("\n"));
+        truncated = true;
+    }
+    if body.len() > DIFF_MAX_BYTES {
+        let mut cut = DIFF_MAX_BYTES;
+        while cut > 0 && !body.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        body.truncate(cut);
+        truncated = true;
+    }
+    DiffText {
+        text: body,
+        truncated,
+    }
+}
+
+/// One `--numstat` row: path, the path a rename came from, and the counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Numstat {
+    pub path: String,
+    pub origin: Option<String>,
+    pub add: u32,
+    pub del: u32,
+}
+
+/// `git diff HEAD --numstat -z`: line counts of the work tree against HEAD.
+pub fn numstat(root: &Path) -> Vec<Numstat> {
+    if !has_head(root) {
+        return Vec::new();
+    }
+    let text = process::git(root, &["diff", "HEAD", "--numstat", "-z"]).unwrap_or_default();
+    parse_numstat(&text)
+}
+
+/// Splits NUL-separated numstat records; a rename is `add\tdel\t\0alt\0neu\0`.
+pub fn parse_numstat(text: &str) -> Vec<Numstat> {
+    let mut out = Vec::new();
+    let mut records = text.split('\0').peekable();
+    while let Some(record) = records.next() {
+        if record.is_empty() {
+            continue;
+        }
+        let mut parts = record.splitn(3, '\t');
+        let (Some(add), Some(del), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let add = add.parse().unwrap_or(0);
+        let del = del.parse().unwrap_or(0);
+        if path.is_empty() {
+            let origin = records.next().unwrap_or_default().to_string();
+            let path = records.next().unwrap_or_default().to_string();
+            out.push(Numstat {
+                path,
+                origin: Some(origin),
+                add,
+                del,
+            });
+        } else {
+            out.push(Numstat {
+                path: path.to_string(),
+                origin: None,
+                add,
+                del,
+            });
+        }
+    }
+    out
+}
+
+/// The files of one commit with counts; merges count against their first
+/// parent (`--first-parent`), a root commit adds the whole tree.
+pub fn commit_files(root: &Path, id: &str, merge: bool) -> Vec<Numstat> {
+    let mut args: Vec<&str> = vec!["show", "--numstat", "-z", "--format="];
+    if merge {
+        args.push("--first-parent");
+    }
+    args.push(id);
+    let text = process::git(root, &args).unwrap_or_default();
+    parse_numstat(&text)
+}
+
+/// The diff of one file in commit `id`. A merge commit has no single diff —
+/// like `git` itself (`--cc`) it answers the combined marker, which the view
+/// reads as "merge commit — no diff".
+pub fn commit_diff(
+    root: &Path,
+    id: &str,
+    path: &str,
+    merge: bool,
+    options: DiffOptions,
+) -> DiffText {
+    if merge {
+        return DiffText {
+            text: format!("diff --cc {path}\n"),
+            truncated: false,
+        };
+    }
+    let context;
+    let mut args: Vec<&str> = vec!["show", "--no-color", "--no-ext-diff", "--format="];
+    if options.ignore_whitespace {
+        args.push("-w");
+    }
+    if let Some(lines) = options.context {
+        context = format!("-U{lines}");
+        args.push(context.as_str());
+    }
+    args.push(id);
+    args.extend(["--", path]);
+    let text = process::git(root, &args).unwrap_or_default();
+    truncate_diff(&text)
 }
 
 /// Checks out `name`; a remote row is handed over by its short name, so git
@@ -855,6 +1066,154 @@ mod tests {
         remove_alias_in("smith", Some(&config)).unwrap();
         let gone = std::fs::read_to_string(&config).unwrap_or_default();
         assert!(!gone.contains("smith = !"), "{gone}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_numstat_reads_counts_paths_and_renames() {
+        let text = "2\t1\ta.txt\0-\t-\timg.png\0 0\t0\t\0old.txt\0new.txt\0";
+        let rows = super::parse_numstat(text);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            (rows[0].path.as_str(), rows[0].add, rows[0].del),
+            ("a.txt", 2, 1)
+        );
+        assert_eq!((rows[1].add, rows[1].del), (0, 0), "binary counts 0/0");
+        assert_eq!(rows[2].path, "new.txt");
+        assert_eq!(rows[2].origin.as_deref(), Some("old.txt"));
+    }
+
+    #[test]
+    fn changes_carry_line_stats_and_count_untracked_lines() {
+        let dir = repository("stats");
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "feat: base"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        std::fs::write(dir.join("u.txt"), "x\ny\n").unwrap();
+        let files = changes(&dir);
+        let a = files.iter().find(|file| file.path == "a.txt").unwrap();
+        assert_eq!((a.add, a.del), (2, 0));
+        let u = files.iter().find(|file| file.path == "u.txt").unwrap();
+        assert_eq!((u.add, u.del), (2, 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn diff_limited_takes_context_and_whitespace_switches() {
+        use super::{DiffOptions, diff_limited};
+        let dir = repository("options");
+        let base: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.join("a.txt"), &base).unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "feat: base"]).unwrap();
+        std::fs::write(
+            dir.join("a.txt"),
+            (1..=12)
+                .map(|n| {
+                    if n == 6 {
+                        "line six\n".to_string()
+                    } else {
+                        format!("line {n}\n")
+                    }
+                })
+                .collect::<String>(),
+        )
+        .unwrap();
+        let small = diff_limited(
+            &dir,
+            "a.txt",
+            false,
+            DiffOptions {
+                context: Some(1),
+                ignore_whitespace: false,
+            },
+        );
+        let big = diff_limited(
+            &dir,
+            "a.txt",
+            false,
+            DiffOptions {
+                context: Some(5),
+                ignore_whitespace: false,
+            },
+        );
+        assert!(
+            small.text.lines().count() < big.text.lines().count(),
+            "{}",
+            small.text
+        );
+        assert!(small.text.contains("-line 6"), "{}", small.text);
+
+        // A whitespace-only change disappears under -w.
+        std::fs::write(dir.join("a.txt"), base.replace("line 3\n", "line 3 \n")).unwrap();
+        let plain = diff_limited(&dir, "a.txt", false, DiffOptions::default());
+        let ignored = diff_limited(
+            &dir,
+            "a.txt",
+            false,
+            DiffOptions {
+                context: None,
+                ignore_whitespace: true,
+            },
+        );
+        assert!(plain.text.contains("line 3"), "{}", plain.text);
+        assert!(ignored.text.trim().is_empty(), "{}", ignored.text);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn truncate_diff_marks_the_cut_at_lines_and_bytes() {
+        use super::{DIFF_MAX_BYTES, DIFF_MAX_LINES, truncate_diff};
+        let many: String = (0..DIFF_MAX_LINES + 5).map(|n| format!("+{n}\n")).collect();
+        let cut = truncate_diff(&many);
+        assert!(cut.truncated);
+        assert_eq!(cut.text.lines().count(), DIFF_MAX_LINES);
+        let long = format!("+{}\n", "ä".repeat(DIFF_MAX_BYTES));
+        let cut = truncate_diff(&long);
+        assert!(cut.truncated);
+        assert!(cut.text.len() <= DIFF_MAX_BYTES);
+        assert!(std::str::from_utf8(cut.text.as_bytes()).is_ok());
+        let small = truncate_diff("+a\n+b\n");
+        assert!(!small.truncated);
+        assert_eq!(small.text, "+a\n+b\n");
+    }
+
+    #[test]
+    fn untracked_diff_is_a_new_file_diff_and_binary_says_so() {
+        use super::untracked_diff;
+        let dir = scratch("untracked");
+        std::fs::write(dir.join("new.txt"), "hello\nworld\n").unwrap();
+        let text = untracked_diff(&dir, "new.txt");
+        assert!(!text.truncated);
+        assert!(text.text.contains("--- /dev/null"), "{}", text.text);
+        assert!(text.text.contains("@@ -0,0 +1,2 @@"), "{}", text.text);
+        assert!(text.text.contains("+hello"), "{}", text.text);
+        std::fs::write(dir.join("bin.dat"), [0u8, 1, 2]).unwrap();
+        let binary = untracked_diff(&dir, "bin.dat");
+        assert!(binary.text.contains("Binary files"), "{}", binary.text);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commit_files_and_commit_diff_read_one_commit() {
+        use super::{DiffOptions, commit_diff, commit_files};
+        let dir = repository("commit-detail");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "feat: again"]).unwrap();
+        let log = recent_commits(&dir, 1);
+        let id = &log[0].id;
+        let files = commit_files(&dir, id, false);
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].path, "a.txt");
+        assert_eq!((files[0].add, files[0].del), (1, 1));
+        let diff = commit_diff(&dir, id, "a.txt", false, DiffOptions::default());
+        assert!(diff.text.contains("+changed"), "{}", diff.text);
+        assert!(diff.text.contains("-a.txt"), "{}", diff.text);
+        let merge = commit_diff(&dir, id, "a.txt", true, DiffOptions::default());
+        assert_eq!(merge.text, "diff --cc a.txt\n");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

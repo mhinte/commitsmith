@@ -161,7 +161,23 @@ pub enum Action {
     /// Take the given paths back out of the index.
     Unstage { paths: Vec<String> },
     /// Load the diff of a changed file into the snapshot.
-    Diff { path: String, staged: bool },
+    Diff {
+        path: String,
+        staged: bool,
+        #[serde(default)]
+        context: Option<u32>,
+        #[serde(default)]
+        ignore_whitespace: bool,
+    },
+    /// Load the diff of one file of the selected commit.
+    HistoryDiff {
+        id: String,
+        path: String,
+        #[serde(default)]
+        context: Option<u32>,
+        #[serde(default)]
+        ignore_whitespace: bool,
+    },
     /// Read branch, files, history and plan again (something changed outside).
     Refresh,
 }
@@ -376,6 +392,12 @@ pub struct FileDto {
     pub index: Option<FileStateDto>,
     pub worktree: Option<FileStateDto>,
     pub staged: StagedStateDto,
+    /// Lines added against HEAD (untracked: lines counted; binary: 0).
+    #[serde(default)]
+    pub add: u32,
+    /// Lines deleted against HEAD.
+    #[serde(default)]
+    pub del: u32,
 }
 
 /// A loaded diff.
@@ -385,6 +407,37 @@ pub struct DiffDto {
     pub staged: bool,
     /// The raw `git diff` output.
     pub text: String,
+    /// True when the text was cut at 512 KiB or 20 000 lines.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// One file of a past commit with its line counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitFileDto {
+    pub path: String,
+    pub origin: Option<String>,
+    pub add: u32,
+    pub del: u32,
+}
+
+/// The selected commit: header, file list and the diff last asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitDetailDto {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub kind: Option<String>,
+    pub scope: Option<String>,
+    pub date: String,
+    pub author: String,
+    pub body: String,
+    pub breaking: bool,
+    /// More than one parent: no single diff, a notice instead.
+    pub merge: bool,
+    pub files: Vec<CommitFileDto>,
+    /// The diff `history_diff` loaded for one file of this commit.
+    pub diff: Option<DiffDto>,
 }
 
 /// The whole state after an action.
@@ -403,6 +456,8 @@ pub struct Snapshot {
     pub files: Vec<FileDto>,
     /// The diff the last `diff` action loaded; closed by any write.
     pub diff: Option<DiffDto>,
+    /// The commit selected in the history with its files and diff.
+    pub commit: Option<CommitDetailDto>,
     /// The last message, if any.
     pub message: Option<String>,
 }
@@ -450,6 +505,8 @@ pub fn file_dtos(files: &[ChangedFile]) -> Vec<FileDto> {
                 (true, false) => StagedStateDto::Staged,
                 _ => StagedStateDto::Unstaged,
             },
+            add: file.add,
+            del: file.del,
         })
         .collect()
 }
@@ -536,6 +593,26 @@ mod tests {
                 Action::Diff {
                     path: "a.txt".to_string(),
                     staged: true,
+                    context: None,
+                    ignore_whitespace: false,
+                },
+            ),
+            (
+                r#"{"action":"diff","path":"a.txt","staged":false,"context":23,"ignore_whitespace":true}"#,
+                Action::Diff {
+                    path: "a.txt".to_string(),
+                    staged: false,
+                    context: Some(23),
+                    ignore_whitespace: true,
+                },
+            ),
+            (
+                r#"{"action":"history_diff","id":"abc1234","path":"a.txt"}"#,
+                Action::HistoryDiff {
+                    id: "abc1234".to_string(),
+                    path: "a.txt".to_string(),
+                    context: None,
+                    ignore_whitespace: false,
                 },
             ),
             (r#"{"action":"refresh"}"#, Action::Refresh),
@@ -648,18 +725,40 @@ mod tests {
                 index: Some(FileStateDto::Modified),
                 worktree: Some(FileStateDto::Modified),
                 staged: StagedStateDto::Partial,
+                add: 4,
+                del: 2,
             }],
             diff: Some(DiffDto {
                 path: "a.txt".to_string(),
                 staged: false,
                 text: "diff --git a/a.txt b/a.txt\n".to_string(),
+                truncated: true,
+            }),
+            commit: Some(CommitDetailDto {
+                id: "abc1234".to_string(),
+                short_id: "abc1234".to_string(),
+                summary: "add a thing".to_string(),
+                kind: Some("feat".to_string()),
+                scope: None,
+                date: "2026-12-27".to_string(),
+                author: "Marc Hinte".to_string(),
+                body: String::new(),
+                breaking: false,
+                merge: false,
+                files: vec![CommitFileDto {
+                    path: "a.txt".to_string(),
+                    origin: None,
+                    add: 1,
+                    del: 0,
+                }],
+                diff: None,
             }),
             message: Some("written".to_string()),
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
             "revision", "repo", "config", "form", "issues", "fixed", "history", "plan", "branches",
-            "files", "diff", "message",
+            "files", "diff", "commit", "message",
         ] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
@@ -674,7 +773,12 @@ mod tests {
         assert_eq!(value["branches"][0]["ahead"], 0);
         assert_eq!(value["files"][0]["staged"], "partial");
         assert_eq!(value["files"][0]["index"], "modified");
+        assert_eq!(value["files"][0]["add"], 4);
+        assert_eq!(value["files"][0]["del"], 2);
         assert_eq!(value["diff"]["path"], "a.txt");
+        assert_eq!(value["diff"]["truncated"], true);
+        assert_eq!(value["commit"]["files"][0]["add"], 1);
+        assert!(value["commit"]["diff"].is_null());
         let back: Snapshot = serde_json::from_value(value).unwrap();
         assert_eq!(back, snapshot);
     }

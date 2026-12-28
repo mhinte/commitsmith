@@ -21,8 +21,8 @@ use commitsmith_core::infrastructure::config::Config;
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
-    self, Action, BasisDto, BasisState, ConfigDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto,
-    IssueDto, PlanDto, RepoDto, Snapshot, TypeDto,
+    self, Action, BasisDto, BasisState, CommitDetailDto, CommitFileDto, ConfigDto, DiffDto,
+    FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto, Snapshot, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -82,6 +82,7 @@ pub struct Session {
     branches: BranchOverview,
     files: Vec<ChangedFile>,
     diff: Option<DiffDto>,
+    commit: Option<CommitDetailDto>,
 }
 
 impl Session {
@@ -120,6 +121,7 @@ impl Session {
             branches: BranchOverview::default(),
             files: Vec::new(),
             diff: None,
+            commit: None,
         };
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
@@ -214,6 +216,7 @@ impl Session {
             branches: api::branch_dtos(&self.branches),
             files: api::file_dtos(&self.files),
             diff: self.diff.clone(),
+            commit: self.commit.clone(),
             message: self.message.clone(),
         }
     }
@@ -290,6 +293,7 @@ impl Session {
                         self.rebuild_plan(self.view.basis, false);
                         self.refresh_workspace();
                         self.diff = None;
+                        self.commit = None;
                         Ok(())
                     }
                     Err(CommitFailure::Refused(said)) => {
@@ -314,6 +318,7 @@ impl Session {
                     BasisDto::Next => self.view.basis.next(),
                 };
                 self.view.basis = mapped;
+                self.commit = None;
                 self.rebuild_plan(mapped, false);
                 Ok(())
             }
@@ -326,6 +331,54 @@ impl Session {
                         Failure::bad_request(format!("no commit `{id}` in the history"))
                     })?;
                 self.view.selected = index;
+                let detail = self.commit_detail(index);
+                self.commit = Some(detail);
+                Ok(())
+            }
+            Action::HistoryDiff {
+                id,
+                path,
+                context,
+                ignore_whitespace,
+            } => {
+                let index = self
+                    .history
+                    .iter()
+                    .position(|commit| commit.id == id || commit.short_id == id)
+                    .ok_or_else(|| {
+                        Failure::bad_request(format!("no commit `{id}` in the history"))
+                    })?;
+                if self
+                    .commit
+                    .as_ref()
+                    .is_none_or(|commit| commit.id != self.history[index].id)
+                {
+                    self.commit = Some(self.commit_detail(index));
+                }
+                let commit = self.commit.as_mut().expect("just loaded");
+                if !commit.files.iter().any(|file| file.path == path) {
+                    return Err(Failure::bad_request(format!(
+                        "`{path}` is not part of commit `{id}`"
+                    )));
+                }
+                let merge = commit.merge;
+                let full_id = self.history[index].id.clone();
+                let diff = git::commit_diff(
+                    &self.root,
+                    &full_id,
+                    &path,
+                    merge,
+                    git::DiffOptions {
+                        context,
+                        ignore_whitespace,
+                    },
+                );
+                commit.diff = Some(DiffDto {
+                    path,
+                    staged: false,
+                    text: diff.text,
+                    truncated: diff.truncated,
+                });
                 Ok(())
             }
             Action::Export => {
@@ -371,6 +424,7 @@ impl Session {
                 }
                 git::checkout(&self.root, &target).map_err(git_failure)?;
                 self.after_branch_change();
+                self.commit = None;
                 self.message = Some(format!("checked out `{target}`"));
                 Ok(())
             }
@@ -381,6 +435,7 @@ impl Session {
                 }
                 git::create_branch(&self.root, name).map_err(git_failure)?;
                 self.after_branch_change();
+                self.commit = None;
                 self.message = Some(format!("created and checked out `{name}`"));
                 Ok(())
             }
@@ -390,7 +445,12 @@ impl Session {
                 self.after_branch_change();
                 Ok(())
             }
-            Action::Diff { path, staged } => {
+            Action::Diff {
+                path,
+                staged,
+                context,
+                ignore_whitespace,
+            } => {
                 let file = self
                     .files
                     .iter()
@@ -406,8 +466,27 @@ impl Session {
                         "`{path}` has no unstaged change"
                     )));
                 }
-                let text = git::diff_for(&self.root, &path, staged);
-                self.diff = Some(DiffDto { path, staged, text });
+                let untracked = file.worktree
+                    == Some(commitsmith_core::domain::workspace::FileState::Untracked);
+                let diff = if untracked {
+                    git::untracked_diff(&self.root, &path)
+                } else {
+                    git::diff_limited(
+                        &self.root,
+                        &path,
+                        staged,
+                        git::DiffOptions {
+                            context,
+                            ignore_whitespace,
+                        },
+                    )
+                };
+                self.diff = Some(DiffDto {
+                    path,
+                    staged,
+                    text: diff.text,
+                    truncated: diff.truncated,
+                });
                 Ok(())
             }
         }
@@ -469,11 +548,48 @@ impl Session {
         }
     }
 
-    /// Reads the history list the plan and the reuse picker work from.
+    /// Reads the history list the plan and the reuse picker work from; a
+    /// selected commit detail stays only while its id is still listed.
     fn reload_history(&mut self) {
         self.history = git::recent_commits(&self.root, self.config().history_depth.max(1));
         if self.view.selected >= self.history.len() {
             self.view.selected = self.history.len().saturating_sub(1);
+        }
+        let kept = self.commit.as_ref().is_some_and(|commit| {
+            self.history
+                .iter()
+                .any(|past| past.id == commit.id || past.short_id == commit.id)
+        });
+        if !kept {
+            self.commit = None;
+        }
+    }
+
+    /// Header and file list of `history[index]`; the diff starts empty.
+    fn commit_detail(&self, index: usize) -> CommitDetailDto {
+        let past = &self.history[index];
+        let files = git::commit_files(&self.root, &past.id, past.merge)
+            .into_iter()
+            .map(|file| CommitFileDto {
+                path: file.path,
+                origin: file.origin,
+                add: file.add,
+                del: file.del,
+            })
+            .collect();
+        CommitDetailDto {
+            id: past.id.clone(),
+            short_id: past.short_id.clone(),
+            summary: past.summary.clone(),
+            kind: past.kind.clone(),
+            scope: past.scope.clone(),
+            date: past.date.clone(),
+            author: past.author.clone(),
+            body: past.body.clone(),
+            breaking: past.breaking,
+            merge: past.merge,
+            files,
+            diff: None,
         }
     }
 
