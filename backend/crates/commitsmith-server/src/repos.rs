@@ -7,6 +7,22 @@ use commitsmith_core::infrastructure::git;
 
 use crate::api::RepoEntryDto;
 
+/// The repository list is fixed for the run: the flag named it.
+pub const LOCK_FLAG: &str = "started with --repos";
+/// The repository list is fixed for the run: the project file named it.
+pub const LOCK_PROJECT: &str = "project config lists repositories";
+
+/// Why the repository list cannot be edited, if it cannot.
+pub fn startup_repos_lock(flag_given: bool, project_lists_repos: bool) -> Option<&'static str> {
+    if flag_given {
+        Some(LOCK_FLAG)
+    } else if project_lists_repos {
+        Some(LOCK_PROJECT)
+    } else {
+        None
+    }
+}
+
 /// The repository at `path` — but only when `path` is its root. A listed
 /// subdirectory of a repository must never open the enclosing repository:
 /// git would walk up and the allowlist would have been checked against the
@@ -49,6 +65,44 @@ impl AllowList {
             .iter()
             .filter_map(|entry| canonical(entry))
             .any(|entry| entry == target)
+    }
+
+    /// Adds a repository root unless an equivalent entry is already listed.
+    /// Returns true when the list changed.
+    pub fn insert(&mut self, path: &Path) -> bool {
+        if self.allows(path) {
+            return false;
+        }
+        let entry = canonical(path).unwrap_or_else(|| path.to_path_buf());
+        self.entries.push(entry);
+        true
+    }
+
+    /// True when `path` names an entry, also a missing one that cannot be
+    /// canonicalized (so a broken entry stays removable).
+    pub fn contains(&self, path: &Path) -> bool {
+        if self.allows(path) {
+            return true;
+        }
+        let target = canonical(path);
+        self.entries
+            .iter()
+            .any(|entry| match (&target, canonical(entry)) {
+                (Some(target), Some(entry)) => target == &entry,
+                _ => entry == path,
+            })
+    }
+
+    /// Removes the entry that resolves to `path`; true when one was removed.
+    pub fn remove(&mut self, path: &Path) -> bool {
+        let target = canonical(path);
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| match (&target, canonical(entry)) {
+                (Some(target), Some(entry)) => target != &entry,
+                _ => entry != path,
+            });
+        self.entries.len() != before
     }
 
     /// What `GET /api/repos` shows: every entry checked with `git::open`; a
@@ -206,6 +260,16 @@ mod tests {
         assert_eq!(expand("~"), home);
         assert_eq!(expand("~/repos/a"), home.join("repos/a"));
         assert_eq!(expand("/abs/path"), PathBuf::from("/abs/path"));
+    }
+
+    #[test]
+    fn broken_entries_are_contained_and_removable_by_their_own_path() {
+        let missing = scratch("missing-entry").join("gone");
+        let mut list = AllowList::new(&[missing.display().to_string()]);
+        assert!(list.contains(&missing));
+        assert!(list.remove(&missing));
+        assert!(list.is_empty());
+        assert!(!list.remove(&missing));
     }
 
     #[test]

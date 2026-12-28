@@ -2,8 +2,19 @@
 // change it, and ask for a redraw through `requestRender()` — the renderer
 // registers itself via `setRerender`, so this module never imports the view layer.
 
-import { ApiError, api, messageOf, tokenValue, type Action, type Basis, type RepoEntryDto, type Snapshot } from "../api";
+import {
+  ApiError,
+  api,
+  messageOf,
+  tokenValue,
+  type Action,
+  type Basis,
+  type RepoEntryDto,
+  type SettingsDto,
+  type Snapshot,
+} from "../api";
 import type { PickerState } from "../features/browser/pickerState";
+import { buildPatch, newDraft, type SettingsDraft } from "../features/settings/draft";
 import {
   DEFAULT_DIFF_PREFS,
   moreContext,
@@ -27,7 +38,7 @@ import {
   type ThemeMode,
 } from "./theme";
 
-export type View = "commit" | "branches" | "history";
+export type View = "commit" | "branches" | "history" | "settings";
 export type MenuId = "theme" | "overflow" | "diff";
 export type Connection = "offline" | "live" | "polling";
 
@@ -85,6 +96,16 @@ export interface State {
   connection: Connection;
   /** A change arrived while busy/hidden/typing; apply it as soon as possible. */
   pendingReload: boolean;
+  /** The settings page: last loaded settings, draft edits and banners. */
+  settings: SettingsDto | null;
+  settingsDraft: SettingsDraft | null;
+  settingsLoading: boolean;
+  settingsError: string | null;
+  settingsNotice: string | null;
+  /** Bumped per settings fetch, so an older answer cannot win. */
+  settingsSeq: number;
+  /** Path of the repository waiting for the remove confirmation. */
+  removeConfirm: string | null;
 }
 
 const initialThemeMode = readThemeMode();
@@ -126,6 +147,13 @@ export const state: State = {
   busy: 0,
   connection: "offline",
   pendingReload: false,
+  settings: null,
+  settingsDraft: null,
+  settingsLoading: false,
+  settingsError: null,
+  settingsNotice: null,
+  settingsSeq: 0,
+  removeConfirm: null,
 };
 
 let rerender: () => void = () => {};
@@ -319,6 +347,29 @@ export function act(action: Action): Promise<void> {
   });
 }
 
+/**
+ * Keeps the selector/list in sync after an open that may have auto-added the
+ * repository to the user config (GET /api/open is the only add path).
+ */
+async function refreshRepoList(): Promise<void> {
+  try {
+    const repos = await api.repos();
+    state.repos = repos.repos;
+    state.reposMessage = repos.message;
+    if (state.view === "settings") {
+      try {
+        // A new repo may bring its own project file: values, editable flags
+        // and overrides belong to the newly opened repository.
+        adoptSettings(await api.settings(), false);
+      } catch {
+        // The open itself succeeded; keep the old page until it is reloaded.
+      }
+    }
+  } catch {
+    // The open itself succeeded; the list is refreshed on the next load.
+  }
+}
+
 async function openRepoNow(path: string): Promise<void> {
   try {
     state.snapshot = await api.open(path);
@@ -328,6 +379,7 @@ async function openRepoNow(path: string): Promise<void> {
     state.error = null;
     state.needsToken = false;
     loadDiffPrefs(path);
+    await refreshRepoList();
   } catch (error) {
     recordError(error);
     // The previous session stays open; the selector points back at it.
@@ -385,7 +437,175 @@ async function bootNow(): Promise<void> {
   requestRender();
 }
 
-// --- UI state: theme, menus, dialogs ---------------------------------------
+// --- Settings page (repo list + config) -------------------------------------
+
+/** Takes a fresh SettingsDto; the draft is replaced unless unsaved edits stay. */
+function adoptSettings(settings: SettingsDto, keepDraft: boolean): void {
+  state.settings = settings;
+  state.repos = settings.repos;
+  if (keepDraft && state.settingsDraft) {
+    state.settingsDraft = {
+      ...state.settingsDraft,
+      base: { ...settings.values, scopes: [...settings.values.scopes] },
+    };
+  } else {
+    state.settingsDraft = newDraft(settings.values);
+  }
+}
+
+/** Opens the settings view (works without a session) and fetches fresh values. */
+export function openSettings(): void {
+  state.view = "settings";
+  state.menu = null;
+  state.pendingFocus = null;
+  requestRender();
+  void loadSettings();
+}
+
+export function loadSettings(): Promise<void> {
+  return enqueue(async () => {
+    state.settingsSeq += 1;
+    const seq = state.settingsSeq;
+    state.settingsLoading = true;
+    state.settingsError = null;
+    state.settingsNotice = null;
+    requestRender();
+    try {
+      const settings = await api.settings();
+      if (seq !== state.settingsSeq) {
+        return;
+      }
+      adoptSettings(settings, false);
+      state.needsToken = false;
+    } catch (error) {
+      if (seq !== state.settingsSeq) {
+        return;
+      }
+      state.settingsError = messageOf(error);
+      if (error instanceof ApiError && error.status === 401) {
+        state.needsToken = true;
+      }
+    } finally {
+      if (seq === state.settingsSeq) {
+        state.settingsLoading = false;
+      }
+      requestRender();
+    }
+  });
+}
+
+/** Sends only the changed fields; applies the returned snapshot like actions do. */
+export function saveSettings(): Promise<void> {
+  return enqueue(async () => {
+    const draft = state.settingsDraft;
+    if (!draft) {
+      return;
+    }
+    const { patch, problems } = buildPatch(draft);
+    if (problems.length > 0) {
+      state.settingsError = problems.map((problem) => problem.message).join("\n");
+      state.settingsNotice = null;
+      requestRender();
+      return;
+    }
+    if (Object.keys(patch).length === 0) {
+      state.settingsError = null;
+      state.settingsNotice = "Keine Änderungen.";
+      requestRender();
+      return;
+    }
+    state.busy += 1;
+    state.settingsError = null;
+    state.settingsNotice = null;
+    requestRender();
+    try {
+      const response = await api.saveSettings(patch);
+      adoptSettings(response.settings, false);
+      state.needsToken = false;
+      state.settingsNotice = "Einstellungen gespeichert.";
+      if (response.snapshot) {
+        state.snapshot = response.snapshot;
+        state.chosenRepo = response.snapshot.repo?.path ?? state.chosenRepo;
+        // Same observe path as actions: message_id/toast logic stays intact and
+        // the composer draft is kept (freshSession = false).
+        observeSnapshot(response.snapshot, false);
+      }
+    } catch (error) {
+      state.settingsError = messageOf(error);
+      if (error instanceof ApiError && error.status === 401) {
+        state.needsToken = true;
+      }
+    } finally {
+      state.busy -= 1;
+    }
+    requestRender();
+  });
+}
+
+export function askRemoveRepo(path: string): void {
+  state.menu = null;
+  state.pendingFocus = null;
+  state.removeConfirm = path;
+  requestRender();
+}
+
+export function cancelRemoveRepo(): void {
+  const path = state.removeConfirm;
+  state.removeConfirm = null;
+  state.pendingFocus = path ? `settings:remove:${path}` : null;
+  requestRender();
+}
+
+/** Removes the repo from list + user config; the working tree is untouched. */
+export function confirmRemoveRepo(): void {
+  const path = state.removeConfirm;
+  if (!path) {
+    return;
+  }
+  state.removeConfirm = null;
+  const removedOpen =
+    state.settings?.repos.some((entry) => entry.path === path && entry.open) ?? false;
+  void enqueue(async () => {
+    state.busy += 1;
+    state.settingsError = null;
+    state.settingsNotice = null;
+    requestRender();
+    try {
+      const response = await api.removeRepo(path);
+      adoptSettings(response.settings, true);
+      state.needsToken = false;
+      if (response.snapshot) {
+        state.snapshot = response.snapshot;
+        state.chosenRepo = response.snapshot.repo?.path ?? state.chosenRepo;
+        observeSnapshot(response.snapshot, false);
+      } else if (removedOpen) {
+        // The open session was closed with its repository: show the empty state.
+        state.snapshot = null;
+        state.chosenRepo = null;
+        state.view = "commit";
+        clearAllDrafts();
+        if (loadRaw(LAST_REPO_KEY) === path) {
+          saveRaw(LAST_REPO_KEY, null);
+        }
+      }
+      if (state.chosenRepo === path) {
+        state.chosenRepo = response.settings.repos.find((entry) => entry.error === null)?.path ?? null;
+      }
+      state.settingsNotice = "Repository entfernt.";
+      if (!response.snapshot) {
+        toast("Repository entfernt", "note");
+      }
+    } catch (error) {
+      state.settingsError = messageOf(error);
+      if (error instanceof ApiError && error.status === 401) {
+        state.needsToken = true;
+      }
+    } finally {
+      state.busy -= 1;
+    }
+    requestRender();
+  });
+}
 
 export function setTheme(mode: ThemeMode): void {
   state.themeMode = mode;

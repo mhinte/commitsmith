@@ -22,7 +22,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use crate::api::{Action, BrowseDto, ErrorBody, ReposDto, Snapshot};
+use crate::api::{
+    Action, BrowseDto, ErrorBody, ReposDto, SettingsDto, SettingsRequest, SettingsResponse,
+    Snapshot,
+};
 use crate::guard::Access;
 use crate::session::{Failure, SessionManager};
 use crate::web;
@@ -85,6 +88,8 @@ pub fn router_with_access(
     let api: Router = Router::new()
         .route("/health", get(health))
         .route("/repos", get(repos))
+        .route("/repos/remove", post(remove_repo))
+        .route("/settings", get(settings).post(save_settings))
         .route("/browse", get(browse))
         .route("/snapshot", get(snapshot))
         .route("/open", post(open))
@@ -381,6 +386,68 @@ struct OpenRequest {
 #[derive(Debug, Deserialize)]
 struct BrowseQuery {
     path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoveRepoRequest {
+    path: String,
+}
+
+/// `GET /api/settings`: works with or without an open session.
+async fn settings(State(manager): State<Shared>) -> Result<Json<SettingsDto>, Refusal> {
+    let settings = tokio::task::spawn_blocking(move || {
+        let guard = manager
+            .lock()
+            .map_err(|_| Failure::internal("session lock poisoned"))?;
+        Ok::<_, Failure>(guard.settings())
+    })
+    .await
+    .map_err(join_failure)??;
+    Ok(Json(settings))
+}
+
+/// `POST /api/settings`: applies only the keys present in the patch, then
+/// returns the fresh settings and the open snapshot when there is one.
+async fn save_settings(
+    State(manager): State<Shared>,
+    body: Result<Json<SettingsRequest>, JsonRejection>,
+) -> Result<Json<SettingsResponse>, Refusal> {
+    let Json(request) = body.map_err(bad_body)?;
+    let response = tokio::task::spawn_blocking(move || {
+        let mut guard = manager
+            .lock()
+            .map_err(|_| Failure::internal("session lock poisoned"))?;
+        guard.apply_settings(request.patch)?;
+        Ok::<_, Failure>(SettingsResponse {
+            settings: guard.settings(),
+            snapshot: guard.session().map(|session| session.snapshot()),
+        })
+    })
+    .await
+    .map_err(join_failure)??;
+    Ok(Json(response))
+}
+
+/// `POST /api/repos/remove`: removes one repository from the list and the
+/// user config; removing the open one closes the session.
+async fn remove_repo(
+    State(manager): State<Shared>,
+    body: Result<Json<RemoveRepoRequest>, JsonRejection>,
+) -> Result<Json<SettingsResponse>, Refusal> {
+    let Json(request) = body.map_err(bad_body)?;
+    let response = tokio::task::spawn_blocking(move || {
+        let mut guard = manager
+            .lock()
+            .map_err(|_| Failure::internal("session lock poisoned"))?;
+        guard.remove_repo(&request.path)?;
+        Ok::<_, Failure>(SettingsResponse {
+            settings: guard.settings(),
+            snapshot: guard.session().map(|session| session.snapshot()),
+        })
+    })
+    .await
+    .map_err(join_failure)??;
+    Ok(Json(response))
 }
 
 async fn open(
