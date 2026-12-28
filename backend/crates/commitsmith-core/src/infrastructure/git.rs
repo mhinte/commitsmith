@@ -1127,6 +1127,19 @@ pub fn checkout(root: &Path, name: &str) -> Result<(), GitError> {
 /// leading dash, no whitespace or control characters, no `..`, and a valid ref.
 pub fn create_branch(root: &Path, name: &str) -> Result<(), GitError> {
     check_branch_name(root, name)?;
+    if process::succeeds(
+        root,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ],
+    ) {
+        return Err(GitError::invalid_state(format!(
+            "branch `{name}` already exists"
+        )));
+    }
     process::git(root, &["checkout", "-b", name]).map(|_| ())
 }
 

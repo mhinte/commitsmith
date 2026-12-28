@@ -34,8 +34,12 @@ cargo test
 `commitsmith-server` bietet den Composer, Lint/Commit und die History/Release-
 Ansicht als lokale HTTP-API an — für die PWA und per `curl` nutzbar. Er bindet
 standardmäßig `127.0.0.1:8787`; für LAN-Betrieb gibt es `--host` mit
-Token-Pflicht (siehe „Betrieb im LAN“). TLS terminiert ein Reverse Proxy davor;
-push/pull/fetch kann der Server nicht.
+Token-Pflicht (siehe „Betrieb im LAN“). TLS terminiert ein Reverse Proxy davor.
+Fernzugriffe gibt es bewusst nur als drei ausdrückliche Aktionen im
+Branches-Bereich der PWA: Fetch, Pull (`--ff-only`, kein Merge-Commit) und
+Push (nie Force); alles andere (`git push`/`pull`/`fetch` frei aus dem Server,
+Force, automatische Merges) bleibt ausgeschlossen — der Architekturtest wacht
+darüber.
 
 ```
 cd backend
@@ -211,8 +215,13 @@ Der Server liefert eine kleine PWA aus (`frontend/`, Vite + TypeScript, ohne
 Framework): Repo-Auswahl per Auswahlliste und Dialog („Repo wählen…“ mit
 Ordnerliste, Pfadfeld, „Übergeordnet“, Repo-Badges und den Suchwurzeln als
 Sprungmarken; Esc/Klick daneben schließt), Composer mit
-Lint/Repair/Preview/Commit, Branches/Staging/Diff-Viewer und History/Release
-mit Export.
+Lint/Repair/Preview/Commit, Amend, automatischem Tag nach Commit,
+Branches/Staging/Diff-Viewer mit Branch-Wizard und Fetch/Pull/Push,
+History/Release mit Export, Reflog-Reset, Cherry-pick und Bisect, Stash-Karte,
+Merge/Rebase mit Vorschau und Konflikt-Auflösung (Meine/Ihre/Beide),
+Live-Aktualisierung und einer Einstellungsseite (Regeln, Repositories,
+Git-Identität). Die aktive Server-Version steht als Badge in der Kopfzeile
+und auf der Einstellungsseite.
 
 ```
 cd frontend && npm ci && npm run build      # baut nach frontend/dist

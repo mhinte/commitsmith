@@ -330,6 +330,8 @@ impl Session {
             exists: self.root.join(release::note_name()).is_file(),
             can_export: !plan.commits.is_empty(),
         });
+        let unmerged = self.unmerged();
+        let conflict = self.conflict_with(&unmerged);
         Snapshot {
             revision: self.revision,
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -405,7 +407,7 @@ impl Session {
                     summary: entry.summary.clone(),
                 })
                 .collect(),
-            conflict: self.conflict(),
+            conflict: conflict.clone(),
             amending: self.composer.amending(),
             draft_empty: self.composer.draft_empty(),
             operation: self.operation.as_ref().map(|state| OperationDto {
@@ -413,7 +415,20 @@ impl Session {
                 source: state.source.clone(),
                 conflicts: state.conflicts.clone(),
                 can_continue: state.can_continue,
-                files: self.conflict_files(&state.conflicts),
+                files: if conflict.as_ref().is_some_and(|conflict| {
+                    conflict
+                        .files
+                        .iter()
+                        .map(|f| &f.path)
+                        .eq(state.conflicts.iter())
+                }) {
+                    conflict
+                        .as_ref()
+                        .map(|conflict| conflict.files.clone())
+                        .unwrap_or_default()
+                } else {
+                    self.conflict_files(&state.conflicts)
+                },
             }),
             conflict_file: self.conflict_file_view(),
             preview: self.preview.as_ref().map(|preview| MergePreviewDto {
@@ -440,6 +455,12 @@ impl Session {
     /// The conflict that currently blocks the writing actions: a stash pop
     /// flag the session carries, otherwise git's cherry-pick state.
     fn conflict(&self) -> Option<ConflictDto> {
+        self.conflict_with(&self.unmerged())
+    }
+
+    /// Same as [`Self::conflict`] with a precomputed unmerged-path list, so a
+    /// snapshot runs `ls-files -u` once instead of once per conflict check.
+    fn conflict_with(&self, unmerged: &[String]) -> Option<ConflictDto> {
         let (kind, summary) = if self.stash_conflict {
             (
                 "stash_pop",
@@ -457,7 +478,7 @@ impl Session {
             Some("merge" | "rebase")
         ) {
             return None;
-        } else if git::unmerged_paths(&self.root) {
+        } else if !unmerged.is_empty() {
             (
                 "other",
                 "unresolved conflicts · resolve them outside this view or finish the running operation first",
@@ -468,7 +489,7 @@ impl Session {
         Some(ConflictDto {
             kind: kind.to_string(),
             summary: summary.to_string(),
-            files: self.conflict_files(&self.unmerged()),
+            files: self.conflict_files(unmerged),
         })
     }
 
