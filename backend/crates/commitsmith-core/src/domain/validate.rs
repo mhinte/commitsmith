@@ -112,7 +112,7 @@ pub fn validate_with(commit: &Commit, rules: &Rules) -> Vec<Issue> {
     let mut issues = Vec::new();
     check_type(commit, rules, &mut issues);
     check_scope(commit, &mut issues);
-    check_subject(commit, &mut issues);
+    check_subject(commit, rules, &mut issues);
     check_breaking(commit, &mut issues);
     // The body hint depends on there being no errors yet, so it runs after the
     // checks that can produce one.
@@ -162,7 +162,7 @@ fn check_scope(commit: &Commit, issues: &mut Vec<Issue>) {
 }
 
 /// The subject: the line people read. Length, period, case, tense, spacing.
-fn check_subject(commit: &Commit, issues: &mut Vec<Issue>) {
+fn check_subject(commit: &Commit, rules: &Rules, issues: &mut Vec<Issue>) {
     let subject = commit.subject.trim();
     let subject_len = subject.chars().count();
     if subject.is_empty() {
@@ -172,15 +172,21 @@ fn check_subject(commit: &Commit, issues: &mut Vec<Issue>) {
         ));
         return;
     }
-    if subject_len > MAX_SUBJECT {
+    if subject_len > rules.max_subject {
         issues.push(Issue::error(
             "subject",
-            format!("{subject_len} characters, {MAX_SUBJECT} is the limit"),
+            format!(
+                "{subject_len} characters, {} is the limit",
+                rules.max_subject
+            ),
         ));
-    } else if subject_len > RECOMMENDED_SUBJECT {
+    } else if subject_len > rules.recommended_subject {
         issues.push(Issue::warning(
             "subject",
-            format!("{subject_len} characters, {RECOMMENDED_SUBJECT} reads better"),
+            format!(
+                "{subject_len} characters, {} reads better",
+                rules.recommended_subject
+            ),
         ));
     }
     if subject.ends_with('.') {
@@ -372,6 +378,23 @@ mod tests {
     fn errors_above_the_hard_limit() {
         let subject = "a".repeat(MAX_SUBJECT + 1);
         assert!(has_errors(&validate(&commit("feat", &subject))));
+    }
+
+    #[test]
+    fn subject_limits_follow_the_rules() {
+        let subject = "a".repeat(61);
+        let rules = Rules::new(["feat".to_string()], 60, 50);
+        let issues = validate_with(&commit("feat", &subject), &rules);
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.message.contains("60 is the limit"))
+        );
+        assert!(
+            !issues
+                .iter()
+                .any(|issue| issue.message.contains("50 reads better"))
+        );
     }
 
     #[test]

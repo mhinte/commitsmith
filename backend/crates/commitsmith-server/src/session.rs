@@ -1057,6 +1057,9 @@ impl SessionManager {
     /// Applies a settings patch to the user config, then updates the runtime
     /// config and the open session without reopening it.
     pub fn apply_settings(&mut self, patch: SettingsPatchDto) -> Result<(), Failure> {
+        if patch == SettingsPatchDto::default() {
+            return Ok(());
+        }
         let (effective, _warnings) = self.effective();
         for key in patch_keys(&patch) {
             if effective.project_sets(key) {
@@ -1145,6 +1148,14 @@ impl SessionManager {
         if let Some(max) = patch.max_subject {
             if max == 0 {
                 return Err(Failure::bad_request("max_subject: must be at least 1"));
+            }
+            let recommended = edit
+                .recommended_subject
+                .unwrap_or(effective.recommended_subject);
+            if recommended > max {
+                return Err(Failure::bad_request(
+                    "max_subject: must not be smaller than recommended_subject",
+                ));
             }
             edit.max_subject = Some(max);
         }

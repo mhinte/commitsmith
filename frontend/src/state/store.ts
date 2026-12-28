@@ -356,8 +356,14 @@ async function refreshRepoList(): Promise<void> {
     const repos = await api.repos();
     state.repos = repos.repos;
     state.reposMessage = repos.message;
-    if (state.settings) {
-      state.settings = { ...state.settings, repos: repos.repos };
+    if (state.view === "settings") {
+      try {
+        // A new repo may bring its own project file: values, editable flags
+        // and overrides belong to the newly opened repository.
+        adoptSettings(await api.settings(), false);
+      } catch {
+        // The open itself succeeded; keep the old page until it is reloaded.
+      }
     }
   } catch {
     // The open itself succeeded; the list is refreshed on the next load.

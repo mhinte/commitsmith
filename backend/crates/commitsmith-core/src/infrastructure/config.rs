@@ -767,12 +767,25 @@ pub fn update_user_config(
     store.write_user(&document.to_string())
 }
 
+/// Replaces a value but keeps the decor of the old value, so an inline
+/// trailing comment and its spacing survive the edit.
+fn set_item(document: &mut toml_edit::DocumentMut, key: &str, mut value: toml_edit::Value) {
+    if let Some(existing) = document.get(key).and_then(toml_edit::Item::as_value) {
+        *value.decor_mut() = existing.decor().clone();
+    }
+    document[key] = toml_edit::Item::Value(value);
+}
+
 fn set_string(document: &mut toml_edit::DocumentMut, key: &str, text: &str) {
-    document[key] = toml_edit::value(text);
+    set_item(document, key, toml_edit::Value::from(text));
 }
 
 fn set_usize(document: &mut toml_edit::DocumentMut, key: &str, value: usize) {
-    document[key] = toml_edit::value(i64::try_from(value).unwrap_or(i64::MAX));
+    set_item(
+        document,
+        key,
+        toml_edit::Value::from(i64::try_from(value).unwrap_or(i64::MAX)),
+    );
 }
 
 fn apply_settings_patch(document: &mut toml_edit::DocumentMut, patch: &UserSettingsPatch) {
@@ -793,7 +806,7 @@ fn apply_settings_patch(document: &mut toml_edit::DocumentMut, patch: &UserSetti
         for scope in scopes {
             array.push(scope.as_str());
         }
-        document["scopes"] = toml_edit::Item::Value(toml_edit::Value::Array(array));
+        set_item(document, "scopes", toml_edit::Value::Array(array));
     }
     if let Some(value) = &patch.ticket_prefix {
         set_string(document, "ticket_prefix", value);
@@ -805,10 +818,10 @@ fn apply_settings_patch(document: &mut toml_edit::DocumentMut, patch: &UserSetti
         set_string(document, "branch_template", value);
     }
     if let Some(value) = patch.emoji {
-        document["emoji"] = toml_edit::value(value);
+        set_item(document, "emoji", toml_edit::Value::from(value));
     }
     if let Some(value) = patch.co_author {
-        document["co_author"] = toml_edit::value(value);
+        set_item(document, "co_author", toml_edit::Value::from(value));
     }
     if let Some(value) = &patch.co_author_name {
         set_string(document, "co_author_name", value);
@@ -855,34 +868,32 @@ fn repo_key(raw: &str) -> PathBuf {
     std::fs::canonicalize(&expanded).unwrap_or(expanded)
 }
 
-fn repo_array(
-    document: &toml_edit::DocumentMut,
-    label: &str,
-) -> Result<Option<toml_edit::Array>, ConfigError> {
-    match document.get("repos") {
-        None => Ok(None),
-        Some(item) => item
-            .as_array()
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| ConfigError::parse(label.to_string(), "`repos` is not an array")),
-    }
-}
-
 fn add_repo_entry(
     document: &mut toml_edit::DocumentMut,
     path: &Path,
     label: &str,
 ) -> Result<(), ConfigError> {
-    let mut array = repo_array(document, label)?.unwrap_or_default();
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let present = array
-        .iter()
-        .filter_map(|value| value.as_str())
-        .any(|entry| repo_key(entry) == target);
-    if !present {
-        array.push(path.display().to_string());
-        document["repos"] = toml_edit::Item::Value(toml_edit::Value::Array(array));
+    match document.get_mut("repos") {
+        Some(item) => {
+            let array = item
+                .as_array_mut()
+                .ok_or_else(|| ConfigError::parse(label.to_string(), "`repos` is not an array"))?;
+            let present = array
+                .iter()
+                .filter_map(|value| value.as_str())
+                .any(|entry| repo_key(entry) == target);
+            if !present {
+                // Editing the existing array in place keeps its comments and
+                // layout; rebuilding it would drop both.
+                array.push(path.display().to_string());
+            }
+        }
+        None => {
+            let mut array = toml_edit::Array::new();
+            array.push(path.display().to_string());
+            document["repos"] = toml_edit::Item::Value(toml_edit::Value::Array(array));
+        }
     }
     Ok(())
 }
@@ -892,20 +903,26 @@ fn remove_repo_entry(
     path: &Path,
     label: &str,
 ) -> Result<(), ConfigError> {
-    let Some(array) = repo_array(document, label)? else {
+    let Some(item) = document.get_mut("repos") else {
         return Ok(());
     };
+    let array = item
+        .as_array_mut()
+        .ok_or_else(|| ConfigError::parse(label.to_string(), "`repos` is not an array"))?;
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut kept = toml_edit::Array::new();
-    for value in array.iter() {
-        let matches = value
-            .as_str()
+    let mut index = array.len();
+    while index > 0 {
+        index -= 1;
+        let matches = array
+            .get(index)
+            .and_then(|value| value.as_str())
             .is_some_and(|entry| repo_key(entry) == target);
-        if !matches {
-            kept.push(value.clone());
+        if matches {
+            array.remove(index);
         }
     }
-    document["repos"] = toml_edit::Item::Value(toml_edit::Value::Array(kept));
+    // An empty array stays in the file on purpose: a migrated legacy config
+    // would otherwise keep supplying its own list after this file is written.
     Ok(())
 }
 
@@ -914,7 +931,32 @@ impl ConfigStore for TomlConfigStore {
         let path = self.user_path()?;
         match std::fs::read_to_string(&path) {
             Ok(text) => Ok(Some(ConfigDocument { path, text })),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Migrate from an older config name on the first write: the
+                // new file would otherwise shadow only part of the old one
+                // (e.g. its `repos` list) and lose entries silently.
+                if let Some(root) = path.parent().and_then(Path::parent) {
+                    for legacy in ["coggit/config.toml", "commit-tui/config.toml"] {
+                        let candidate = root.join(legacy);
+                        match std::fs::read_to_string(&candidate) {
+                            Ok(text) => {
+                                return Ok(Some(ConfigDocument {
+                                    path: candidate,
+                                    text,
+                                }));
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => {
+                                return Err(ConfigError::io(
+                                    format!("reading {}", candidate.display()),
+                                    error,
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(None)
+            }
             Err(error) => Err(ConfigError::io(
                 format!("reading {}", path.display()),
                 error,
@@ -1324,6 +1366,59 @@ mod tests {
             !text.contains("ticket_prefix"),
             "keys not in the patch stay absent: {text}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_legacy_user_config_is_migrated_and_inline_comments_stay() {
+        let dir = temp("legacy-migrate");
+        let legacy = dir.join("coggit");
+        std::fs::create_dir_all(&legacy).unwrap();
+        let first = dir.join("first");
+        let second = dir.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let first_entry = toml::Value::String(first.display().to_string()).to_string();
+        std::fs::write(
+            legacy.join("config.toml"),
+            format!(
+                "# old file\nreference = \"Refs\" # keep inline\nrepos = [{first_entry}] # keep tail\n"
+            ),
+        )
+        .unwrap();
+        let store = TomlConfigStore::at(&dir);
+        update_user_config(&store, &UserConfigEdit::AddRepo(second.clone())).unwrap();
+        let text = store.user_document().unwrap().unwrap().text;
+        // The new file is a migrated copy of the legacy document, not a bare
+        // fragment that would shadow the old repos list.
+        let parsed: toml::Table = text.parse().unwrap();
+        let entries: Vec<String> = parsed["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![first.display().to_string(), second.display().to_string()]
+        );
+        assert!(text.contains("# keep tail"), "{text}");
+
+        let patch = UserSettingsPatch {
+            reference: Some("Closes".to_string()),
+            ..Default::default()
+        };
+        update_user_config(&store, &UserConfigEdit::Settings(Box::new(patch))).unwrap();
+        let text = store.user_document().unwrap().unwrap().text;
+        assert!(text.contains("# keep inline"), "{text}");
+        assert!(text.contains("reference = \"Closes\""), "{text}");
+
+        update_user_config(&store, &UserConfigEdit::RemoveRepo(first.clone())).unwrap();
+        let removed = store.user_document().unwrap().unwrap().text;
+        let parsed: toml::Table = removed.parse().unwrap();
+        let entries = parsed["repos"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].as_str().unwrap(), second.display().to_string());
         let _ = std::fs::remove_dir_all(dir);
     }
 
