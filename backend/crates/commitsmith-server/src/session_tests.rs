@@ -751,10 +751,18 @@ fn history_select_basis_and_export_work() {
     assert_eq!(plan.basis, Some(BasisState::Tag));
     assert_eq!(plan.label, None, "a tag window has no extra label");
 
+    let before = session.snapshot();
+    let before_plan = before.plan.clone().unwrap();
+    assert_eq!(before_plan.file_name, "Release-Notes.md");
+    assert!(!before_plan.exists, "the file is not there yet");
     let snapshot = session.apply(Action::Export).unwrap();
     let message = snapshot.message.clone().unwrap();
-    assert!(message.starts_with("wrote RELEASE-NOTES-"), "{message}");
+    assert_eq!(message, "wrote Release-Notes.md");
     assert_eq!(snapshot.revision, 5, "four writes and the export");
+    assert!(
+        snapshot.plan.as_ref().unwrap().exists,
+        "after the export the plan says the target exists"
+    );
     let name = message.trim_start_matches("wrote ");
     let text = std::fs::read_to_string(dir.join(name)).unwrap();
     assert!(text.starts_with("## 0.2.0 - "), "{text}");

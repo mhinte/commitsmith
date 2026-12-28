@@ -187,6 +187,8 @@ impl Session {
                 .lines()
                 .map(str::to_string)
                 .collect(),
+            file_name: release::note_name().to_string(),
+            exists: self.root.join(release::note_name()).is_file(),
         });
         Snapshot {
             revision: self.revision,
@@ -403,12 +405,7 @@ impl Session {
                         "nothing to export · nothing new in this window",
                     ));
                 }
-                let base = self.base_branch();
-                let window = self
-                    .view
-                    .basis
-                    .window(base.as_deref(), plan.last_tag.as_deref());
-                let name = release::note_name(&window);
+                let name = release::note_name();
                 let text = release::render_section(&plan, Some(&clock::today()));
                 match std::fs::write(self.root.join(&name), text) {
                     Ok(()) => {

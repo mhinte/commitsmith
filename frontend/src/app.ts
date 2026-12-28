@@ -6,6 +6,7 @@ import { panel } from "./components/panel";
 import { pickerView } from "./features/browser/picker";
 import { tokenDialogView } from "./features/token/tokenDialog";
 import { commitPreviewDialog } from "./features/commit/previewDialog";
+import { releasePreviewDialog } from "./features/release/previewDialog";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
 import { branchesView } from "./views/BranchesView";
@@ -44,7 +45,8 @@ export function render(): void {
   const active = document.activeElement;
   const focusKey = focusedKey(active);
   const selection = caretOf(active);
-  const dialogOpen = state.picker !== null || state.tokenDialog || state.commitPreview;
+  const dialogOpen =
+    state.picker !== null || state.tokenDialog || state.commitPreview || state.releasePreview;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -145,6 +147,13 @@ export function render(): void {
   } else if (state.commitPreview) {
     app.append(commitPreviewDialog());
     const close = app.querySelector<HTMLElement>('[data-focus="commit-preview:close"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (close && !inside) {
+      close.focus({ preventScroll: true });
+    }
+  } else if (state.releasePreview) {
+    app.append(releasePreviewDialog());
+    const close = app.querySelector<HTMLElement>('[data-focus="release-preview:close"]');
     const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
     if (close && !inside) {
       close.focus({ preventScroll: true });

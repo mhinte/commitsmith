@@ -49,6 +49,8 @@ export interface State {
   commitDetails: boolean;
   /** The client-side preview dialog of the commit message is open. */
   commitPreview: boolean;
+  /** The preview dialog of the release notes (with the write button). */
+  releasePreview: boolean;
   /** A config warning that stays as a dismissible banner until closed. */
   warning: string | null;
   fileFilter: string;
@@ -89,6 +91,7 @@ export const state: State = {
   pendingFocus: null,
   commitDetails: false,
   commitPreview: false,
+  releasePreview: false,
   warning: null,
   fileFilter: "",
   fileScope: "all",
@@ -159,6 +162,19 @@ export function openCommitPreview(): void {
 export function closeCommitPreview(): void {
   state.commitPreview = false;
   state.pendingFocus = "commit:preview";
+  requestRender();
+}
+
+export function openReleasePreview(): void {
+  state.menu = null;
+  state.pendingFocus = null;
+  state.releasePreview = true;
+  requestRender();
+}
+
+export function closeReleasePreview(): void {
+  state.releasePreview = false;
+  state.pendingFocus = "release:preview";
   requestRender();
 }
 
