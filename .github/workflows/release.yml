@@ -51,9 +51,9 @@ jobs:
             exit 1
           fi
           version="${tag#v}"
-          crate="$(awk -F'"' '/^\[workspace.package\]/{f=1} f && /^version = /{print $2; exit}' Cargo.toml)"
+          crate="$(awk -F'"' '/^\[workspace.package\]/{f=1} f && /^version = /{print $2; exit}' backend/Cargo.toml)"
           if [ "$crate" != "$version" ]; then
-            echo "tag $tag does not match the workspace version $crate in Cargo.toml" >&2
+            echo "tag $tag does not match the workspace version $crate in backend/Cargo.toml" >&2
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -100,6 +100,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
+        working-directory: backend
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       # The PWA that the server serves from `web/` next to the binary.
@@ -107,36 +108,25 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Build the PWA
-        working-directory: web
+        working-directory: frontend
         run: |
           npm ci
           npm run build
 
       # Every archive is run on the runner that built it: the two Linux builds
       # (glibc and static musl) and the Windows one. The binary must name the
-      # tag's version, refuse a plain message and take a conventional one.
+      # tag's version.
       - name: Smoke the built binary
         shell: bash
+        working-directory: backend
         env:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          bin="target/${TARGET}/release/commitsmith"
-          [ -f "$bin" ] || bin="$bin.exe"
-          said="$("$bin" --version)"
-          if [ "$said" != "commitsmith ${VERSION}" ]; then
-            echo "the binary answers '$said', expected 'commitsmith ${VERSION}'" >&2
-            exit 1
-          fi
-          if "$bin" check --message "no colon here" >/dev/null 2>&1; then
-            echo "the linter accepted a non-conventional message" >&2
-            exit 1
-          fi
-          "$bin" check --message "feat(api): add a thing" >/dev/null
           server="target/${TARGET}/release/commitsmith-server"
           [ -f "$server" ] || server="$server.exe"
           said="$("$server" --version)"
@@ -159,11 +149,10 @@ jobs:
           # without dist/upload, unlike the shell step on Linux.
           New-Item -ItemType Directory -Path "dist/$archive" -Force | Out-Null
           New-Item -ItemType Directory -Path "dist/upload" -Force | Out-Null
-          Copy-Item "target/$($env:TARGET)/release/commitsmith.exe" "dist/$archive/commitsmith.exe"
-          Copy-Item "target/$($env:TARGET)/release/commitsmith-server.exe" "dist/$archive/commitsmith-server.exe"
+          Copy-Item "backend/target/$($env:TARGET)/release/commitsmith-server.exe" "dist/$archive/commitsmith-server.exe"
           Copy-Item README.md, LICENSE "dist/$archive/"
-          Copy-Item "web/dist" "dist/$archive/web" -Recurse
-          if (-not (Test-Path "dist/$archive/web/index.html")) { Write-Error "web/dist has no index.html"; exit 1 }
+          Copy-Item "frontend/dist" "dist/$archive/web" -Recurse
+          if (-not (Test-Path "dist/$archive/web/index.html")) { Write-Error "frontend/dist has no index.html"; exit 1 }
           Compress-Archive -Path "dist/$archive/*" -DestinationPath "dist/upload/$archive.zip" -Force
           (Get-FileHash "dist/upload/$archive.zip" -Algorithm SHA256).Hash.ToLower() +
             "  $archive.zip" | Set-Content "dist/upload/$archive.zip.sha256" -Encoding ascii
@@ -181,12 +170,11 @@ jobs:
           archive="commitsmith-${VERSION}-${TARGET}"
           pkg="dist/${archive}"
           mkdir -p "$pkg" dist/upload
-          cp "target/${TARGET}/release/commitsmith" "$pkg/commitsmith"
-          cp "target/${TARGET}/release/commitsmith-server" "$pkg/commitsmith-server"
-          cp -r web/dist "$pkg/web"
+          cp "backend/target/${TARGET}/release/commitsmith-server" "$pkg/commitsmith-server"
+          cp -r frontend/dist "$pkg/web"
           test -f "$pkg/web/index.html"
           cp README.md LICENSE "$pkg/"
-          chmod +x "$pkg/commitsmith" "$pkg/commitsmith-server"
+          chmod +x "$pkg/commitsmith-server"
           stamp="$(date -u -r README.md +%Y%m%d%H%M.%S)"
           touch -t "$stamp" "$pkg" "$pkg"/*
           # Deterministic archive: same content, same bytes. The archive holds
@@ -256,9 +244,14 @@ jobs:
             and the built binary itself was run on its runner.
 
             Each `commitsmith-<version>-<target>.tar.gz` (Linux) or `.zip`
-            (Windows) contains the binary, README and LICENSE. Verify with
-            `sha256sum -c SHA256SUMS`.
+            (Windows) contains `commitsmith-server`, the web UI under `web/`,
+            README and LICENSE. Verify with `sha256sum -c SHA256SUMS`.
+
+            The TUI and its CLI (`commitsmith check`, `hooks`, `alias`) were
+            removed in this line: the web UI served by `commitsmith-server`
+            replaces them.
 
             musl builds are static and run anywhere; gnu builds need a current
-            glibc. Windows users unpack the zip and put `commitsmith.exe`
-            anywhere on their own PATH — no installer, no administrator rights.
+            glibc. Windows users unpack the zip and put
+            `commitsmith-server.exe` anywhere on their own PATH — no installer,
+            no administrator rights.

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 /// The directory holding the built PWA: the explicit flag wins, then `web`
 /// next to the binary (that is how a release package ships it), then
-/// `web/dist` under the working directory (that is a checkout). A directory
-/// counts only when it has an `index.html`.
+/// `frontend/dist` under the working directory (that is a checkout). A
+/// directory counts only when it has an `index.html`.
 pub fn web_dir(flag: Option<&Path>, exe_dir: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = match flag {
         Some(flag) => vec![flag.to_path_buf()],
@@ -14,7 +14,7 @@ pub fn web_dir(flag: Option<&Path>, exe_dir: Option<&Path>, cwd: &Path) -> Optio
             if let Some(dir) = exe_dir {
                 list.push(dir.join("web"));
             }
-            list.push(cwd.join("web/dist"));
+            list.push(cwd.join("frontend/dist"));
             list
         }
     };
@@ -191,7 +191,7 @@ mod tests {
         let exe = base.join("bin");
         let cwd = base.join("checkout");
         let explicit = base.join("explicit");
-        for dir in [&exe.join("web"), &cwd.join("web/dist"), &explicit] {
+        for dir in [&exe.join("web"), &cwd.join("frontend/dist"), &explicit] {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(explicit.join("index.html"), "explicit").unwrap();
@@ -210,8 +210,11 @@ mod tests {
             "an explicit flag is not a hint: no index, no directory"
         );
         std::fs::remove_file(exe.join("web/index.html")).unwrap();
-        std::fs::write(cwd.join("web/dist/index.html"), "cwd").unwrap();
-        assert_eq!(web_dir(None, Some(&exe), &cwd), Some(cwd.join("web/dist")));
+        std::fs::write(cwd.join("frontend/dist/index.html"), "cwd").unwrap();
+        assert_eq!(
+            web_dir(None, Some(&exe), &cwd),
+            Some(cwd.join("frontend/dist"))
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 

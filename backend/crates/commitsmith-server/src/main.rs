@@ -36,7 +36,7 @@ struct Cli {
     /// Comma-separated allowlist for this run, overriding `repos` in the config
     #[arg(long)]
     repos: Option<String>,
-    /// Directory with the built PWA (default: `web` next to the binary, else `web/dist`)
+    /// Directory with the built PWA (default: `web` next to the binary, else `frontend/dist`)
     #[arg(long)]
     web_dir: Option<PathBuf>,
     /// File holding the bearer token (one line); required when binding beyond loopback

@@ -1,6 +1,6 @@
-target/
-web/node_modules/
-web/dist/
+backend/target/
+frontend/node_modules/
+frontend/dist/
 .git/
 .github/
 docs/
