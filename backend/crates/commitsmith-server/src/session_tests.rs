@@ -1528,7 +1528,9 @@ fn revert_keeps_the_index_for_a_staged_and_modified_file() {
         .unwrap();
     assert!(snapshot.diff.is_none());
     assert_eq!(
-        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "staged\n",
         "the work tree goes back to the index"
     );
