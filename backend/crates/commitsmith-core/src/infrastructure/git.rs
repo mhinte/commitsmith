@@ -3160,7 +3160,9 @@ mod tests {
         assert!(operation_state(&dir).is_none());
         assert_eq!(process::git(&dir, &["rev-parse", "HEAD"]).unwrap(), before);
         assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "main\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
