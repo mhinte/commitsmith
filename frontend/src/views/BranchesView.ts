@@ -6,11 +6,13 @@ import { arrowsMoveRows, h } from "../dom";
 import type { BranchDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
 import { stashPushEnabled } from "../features/git/helpers";
+import { integrationEnabled, operationLabel, previewFocusKey } from "../features/git/operation";
 import { entryLabel, syncBadge } from "../format";
 import {
   act,
   askRemotePush,
   askStashDrop,
+  openBranchPreview,
   openBranchWizard,
   pushStash,
   remoteFetch,
@@ -68,6 +70,46 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
   const sync = syncBadge(selected);
   const verify = state.remoteBusy || state.remotePush !== null;
   const branchAction = selected.head && !verify;
+  const current =
+    snapshot.repo?.branch ?? snapshot.branches.find((branch) => branch.head)?.name ?? "HEAD";
+  const operation = snapshot.operation ?? null;
+  const integrate = integrationEnabled(operation, snapshot.conflict, state.busy > 0);
+  const integrateHint = operation
+    ? `${operationLabel(operation)} — erst fortsetzen oder abbrechen`
+    : snapshot.conflict
+      ? "Konflikt aktiv — erst auflösen"
+      : null;
+  // The head branch is never a merge/rebase source; remote rows may be B.
+  const integration = selected.head
+    ? []
+    : [
+        h("h2", { class: "subhead" }, "Integration"),
+        h(
+          "div",
+          { class: "row branch-actions" },
+          h(
+            "button",
+            {
+              "data-focus": previewFocusKey("merge", selected.name),
+              disabled: !integrate,
+              title: `${selected.name} in den aktuellen Branch (${current}) mergen — mit Vorschau`,
+              onclick: () => openBranchPreview("merge", selected.name),
+            },
+            `Merge in ${current}`,
+          ),
+          h(
+            "button",
+            {
+              "data-focus": previewFocusKey("rebase", selected.name),
+              disabled: !integrate,
+              title: `aktuellen Branch (${current}) auf ${selected.name} rebasen — mit Vorschau`,
+              onclick: () => openBranchPreview("rebase", selected.name),
+            },
+            `Rebase auf ${selected.name}`,
+          ),
+        ),
+        integrateHint ? h("div", { class: "hint" }, integrateHint) : null,
+      ];
   const remoteTitle = (action: string) =>
     selected.head
       ? `aktuellen Branch ${action}`
@@ -150,6 +192,7 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
         selected.head ? "ausgecheckt" : "Wechseln",
       ),
     ),
+    ...integration,
   );
 }
 

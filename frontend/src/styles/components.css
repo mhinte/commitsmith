@@ -490,17 +490,34 @@ pre {
   margin-bottom: var(--space-1);
 }
 
-/* R7 banners: amend marker and conflict banner above the views. */
+/* R7/R8 banners: amend marker, conflict banner and merge/rebase operation. */
 
 .amend-banner,
-.conflict-banner {
+.conflict-banner,
+.operation-banner {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 
-.conflict-banner .grow {
+.conflict-banner .grow,
+.operation-banner .grow {
+  overflow-wrap: anywhere;
+}
+
+/* Running merge/rebase: conflict count and red path list beside Weiter. */
+.operation-conflicts {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.operation-conflict-list {
+  color: var(--danger);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 

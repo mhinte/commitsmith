@@ -278,6 +278,34 @@ export interface ConflictDto {
   summary: string;
 }
 
+export type OperationKind = "merge" | "rebase";
+
+/** A merge or rebase in progress, derived from git markers on every refresh. */
+export interface OperationDto {
+  kind: OperationKind;
+  source: string | null;
+  conflicts: string[];
+  can_continue: boolean;
+}
+
+export interface PreviewCommitDto {
+  id: string;
+  short_id: string;
+  summary: string;
+}
+
+/** Dry-run result of a merge or rebase, computed in a temporary worktree. */
+export interface MergePreviewDto {
+  kind: string;
+  source: string;
+  head: string;
+  source_id: string;
+  commits: PreviewCommitDto[];
+  fast_forward: boolean;
+  conflicts: string[];
+  can_execute: boolean;
+}
+
 export type ResetMode = "soft" | "mixed" | "hard";
 
 export interface Snapshot {
@@ -304,6 +332,10 @@ export interface Snapshot {
   stashes: StashDto[];
   reflog: ReflogEntryDto[];
   conflict: ConflictDto | null;
+  /** Running merge or rebase; the operation banner replaces the conflict one. */
+  operation?: OperationDto | null;
+  /** Last dry-run preview sent by branch_preview, cleared by other actions. */
+  preview?: MergePreviewDto | null;
   amending: boolean;
   /** True while the draft has no user-written content (seeded footer aside). */
   draft_empty?: boolean;
@@ -355,6 +387,11 @@ export type Action =
   | { action: "cherry_pick_abort" }
   | { action: "stash_pop_continue" }
   | { action: "stash_pop_abort" }
+  | { action: "branch_preview"; kind: OperationKind; source: string }
+  | { action: "branch_merge"; source: string; head: string; source_id: string }
+  | { action: "branch_rebase"; source: string; head: string; source_id: string }
+  | { action: "operation_continue" }
+  | { action: "operation_abort" }
   | { action: "amend_load"; replace: boolean }
   | { action: "amend_cancel" }
   | { action: "undo_last" }
