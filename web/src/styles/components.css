@@ -285,6 +285,12 @@ pre {
   bottom: calc(100% + 6px);
 }
 
+/* Near the right edge the popup grows to the left of the trigger. */
+.menu-popup.right {
+  left: auto;
+  right: 0;
+}
+
 .menu-popup {
   position: absolute;
   z-index: 31;

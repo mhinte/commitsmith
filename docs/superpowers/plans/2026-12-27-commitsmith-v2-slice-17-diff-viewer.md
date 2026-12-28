@@ -77,3 +77,44 @@ mit Einklappen, ＋20 Zeilen, ganzer Datei und Seite-an-Seite.
   (`{ "<repo>": { sideBySide, ignoreWhitespace, context } }`); Lesefehler und
   ungültige Einträge fallen auf die Defaults zurück, Kontext > 100 000 wird beim
   Schreiben verworfen.
+
+## Review-Fixes (Verdikt: Found 12 issues, rest fine)
+
+- **Seite-an-Seite-Linearnummern (mittel):** `sideCell` bekam die Seite nicht und
+  zeigte in der Alt-Spalte `line.newNo ?? line.oldNo` — bei Kontextzeilen nach
+  Einfügungen also die falsche Nummer. Neuer reiner Helfer `sideNumber(line,
+  side)` in `pair.ts` (streng eigene Seite), Test mit versetzter Kontextzeile.
+- **Schalter luden den versteckten Commit-Diff (mittel):** `reloadOpenDiff`
+  bevorzugte `snapshot.commit.diff`; richtet sich jetzt nach `state.view`. Der
+  Layout-Schalter (Inline/Seite-an-Seite) löst keinen Server-Aufruf mehr aus.
+- **⚙-Menü rechts abgeschnitten (mittel):** `fitOpenMenus` klappt zusätzlich
+  horizontal (`right`-Klasse, `left: auto; right: 0`), wenn das Popup über den
+  rechten Rand liefe.
+- **Seite-an-Seite schnitt lange Zeilen ab (mittel):** Zellen sind jetzt
+  `max-content`-breit, die Spalten `minmax(max-content, 1fr)`, `.diff-body`
+  scrollt waagerecht statt `overflow: hidden`.
+- **Kontrast der Gutter-Nummern (mittel):** neues Token `--diff-gutter-text`
+  (dunkel `#e8e8ee` → 6,6:1/7,9:1 auf den Guttern; hell `#1b2a22` → 11,5:1/8,8:1,
+  gemessen mit `contrast_diff.py`).
+- **Unversionierte Dateien (nit):** `untracked_stats` zählt Zeilen in 64-KiB-
+  Blöcken und bricht bei NUL ab (konstanter Speicher); `untracked_diff` liest
+  höchstens 512 KiB + 1 und markiert den Rest als `truncated`.
+- **Kontext/Größe (nit):** `context` wird serverseitig auf `MAX_CONTEXT`
+  (100 000) geklemmt; `process::git_capped` liest git-stdout höchstens
+  `DIFF_MAX_BYTES`, killt das Kind danach — `diff_limited` und `commit_diff`
+  nutzen es (Test in `process.rs`).
+- **Einklapp-Zustand (nit):** `diffCollapsed` wird beim Öffnen eines anderen
+  Diffs zurückgesetzt (Datei-, Commit- und History-Dateiklick).
+- **Basiswechsel (nit):** `setHistoryBasis` lädt nach `history_basis` den
+  ausgewählten Commit per `history_select` neu, damit Zeile und Detail zusammen-
+  passen (Server-Aufräumregel unverändert).
+- **aria-label (nit):** `.diff-body` trägt `role="region"`.
+- **Kürzungs-Tests (nit):** Session-Test mit 20 005-Zeilen-Datei (`truncated`
+  true, auf 20 000 Zeilen geschnitten), HTTP-Test mit derselben Datei; die
+  Hinweiszeile selbst ist als reines `diffNotice` getestet (`diff.test.ts`).
+- **Umbenennung + Statistik (nit):** `changes()` faltet bei `origin` auch die
+  Numstat-Zeile des Altpfads in `add/del`; Test in `session_tests.rs`.
+
+Offen als Rest-Risiko (bewusst): ein Browser-Smoke der UI-Fixes war in diesem
+unattended Lauf nicht möglich (Browser-Tool gesperrt); Server-Pfade sind per
+HTTP-Test und curl geprüft, die reinen Teile per vitest.

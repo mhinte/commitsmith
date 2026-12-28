@@ -2,7 +2,7 @@
 // change it, and ask for a redraw through `requestRender()` — the renderer
 // registers itself via `setRerender`, so this module never imports the view layer.
 
-import { ApiError, api, messageOf, tokenValue, type Action, type RepoEntryDto, type Snapshot } from "../api";
+import { ApiError, api, messageOf, tokenValue, type Action, type Basis, type RepoEntryDto, type Snapshot } from "../api";
 import type { PickerState } from "../features/browser/pickerState";
 import {
   DEFAULT_DIFF_PREFS,
@@ -312,22 +312,25 @@ export function diffOptions(): DiffRequestOptions {
 }
 
 /**
- * Asks the server for the open diff again with the current switches. The last
- * request is read back from the snapshot: a commit diff stays a commit diff,
- * the worktree diff keeps path and side.
+ * Asks the server for the diff the visible view is showing again, with the
+ * current switches. The target follows `state.view`: the commit detail lives
+ * beside the worktree diff in the snapshot, and a hidden one must not be
+ * reloaded instead of the visible one.
  */
 export function reloadOpenDiff(): void {
   const snapshot = state.snapshot;
   if (!snapshot) {
     return;
   }
-  if (snapshot.commit?.diff) {
-    void act({
-      action: "history_diff",
-      id: snapshot.commit.id,
-      path: snapshot.commit.diff.path,
-      ...diffOptions(),
-    });
+  if (state.view === "history") {
+    if (snapshot.commit?.diff) {
+      void act({
+        action: "history_diff",
+        id: snapshot.commit.id,
+        path: snapshot.commit.diff.path,
+        ...diffOptions(),
+      });
+    }
     return;
   }
   if (snapshot.diff) {
@@ -340,34 +343,51 @@ export function reloadOpenDiff(): void {
   }
 }
 
-function setDiffSwitch(change: () => void): void {
+function setDiffSwitch(change: () => void, reload: boolean): void {
   change();
   state.diffCollapsed = false;
   saveDiffPrefs();
   requestRender();
-  reloadOpenDiff();
+  if (reload) {
+    reloadOpenDiff();
+  }
 }
 
 export function toggleDiffSideBySide(): void {
+  // Pure layout: no server round trip.
   setDiffSwitch(() => {
     state.diffSideBySide = !state.diffSideBySide;
-  });
+  }, false);
 }
 
 export function toggleDiffIgnoreWhitespace(): void {
   setDiffSwitch(() => {
     state.diffIgnoreWhitespace = !state.diffIgnoreWhitespace;
-  });
+  }, true);
 }
 
 export function addDiffContext(): void {
   setDiffSwitch(() => {
     state.diffContext = moreContext(state.diffContext);
-  });
+  }, true);
 }
 
 export function wholeDiffFile(): void {
   setDiffSwitch(() => {
     state.diffContext = WHOLE_FILE_CONTEXT;
+  }, true);
+}
+
+/**
+ * A basis change clears the selected commit's detail on the server; load it
+ * again right away so the row that stays selected still matches its panel.
+ */
+export function setHistoryBasis(basis: Basis): void {
+  void act({ action: "history_basis", basis }).then(() => {
+    const id = state.snapshot?.history.selected;
+    if (id) {
+      return act({ action: "history_select", id });
+    }
+    return undefined;
   });
 }

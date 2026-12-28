@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use commitsmith_core::infrastructure::config::Config;
+use commitsmith_core::infrastructure::git::numstat;
 use commitsmith_core::infrastructure::process::git;
 
 use super::{AllowList, Failure, Session, SessionManager};
@@ -941,5 +942,66 @@ fn a_merge_commit_lists_first_parent_files_and_answers_a_merge_notice() {
     let diff = snapshot.commit.unwrap().diff.unwrap();
     assert_eq!(diff.text, "diff --cc f.txt\n");
     assert!(!diff.truncated);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_huge_untracked_file_is_truncated_and_flagged() {
+    let dir = repository("diff-truncated", "main");
+    std::fs::write(dir.join("big.txt"), "x\n".repeat(20_005)).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::Diff {
+            path: "big.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = snapshot.diff.expect("diff loaded");
+    assert!(diff.truncated, "the flag survives the session wiring");
+    assert!(
+        diff.text.lines().count() <= 20_000,
+        "cut to the line limit: {}",
+        diff.text.lines().count()
+    );
+    assert!(
+        diff.text.starts_with("diff --git a/big.txt"),
+        "{}",
+        &diff.text[..40.min(diff.text.len())]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_rename_folds_the_stats_of_both_numstat_rows() {
+    let dir = repository("rename-stats", "main");
+    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: base"]).unwrap();
+    git(&dir, &["mv", "a.txt", "b.txt"]).unwrap();
+    std::fs::write(dir.join("b.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    git(&dir, &["add", "b.txt"]).unwrap();
+    let snapshot = Session::open_with(&dir, Config::conventional())
+        .unwrap()
+        .snapshot();
+    let b = snapshot
+        .files
+        .iter()
+        .find(|file| file.path == "b.txt")
+        .expect("renamed file listed");
+    let rows = numstat(&dir);
+    let expected_add: u32 = rows
+        .iter()
+        .filter(|row| row.path == "b.txt" || row.path == "a.txt")
+        .map(|row| row.add)
+        .sum();
+    let expected_del: u32 = rows
+        .iter()
+        .filter(|row| row.path == "b.txt" || row.path == "a.txt")
+        .map(|row| row.del)
+        .sum();
+    assert_eq!((b.add, b.del), (expected_add, expected_del), "{rows:?}");
+    assert!(b.add >= 2, "{:?}", b);
     let _ = std::fs::remove_dir_all(dir);
 }

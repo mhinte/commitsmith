@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffStats, isEmptyDiff, parseDiff } from "./diff";
+import { diffNotice, diffStats, isEmptyDiff, parseDiff } from "./diff";
 
 const SAMPLE = [
   "diff --git a/a.txt b/a.txt",
@@ -94,5 +94,14 @@ describe("parseDiff", () => {
   it("treats text without hunks as empty", () => {
     expect(isEmptyDiff(parseDiff(""))).toBe(true);
     expect(isEmptyDiff(parseDiff("diff --git a/a.txt b/a.txt\nindex 111..222\n"))).toBe(true);
+  });
+
+  it("picks the one notice line and adds the cut note to a shown diff", () => {
+    expect(diffNotice(parseDiff("diff --cc a.txt\n"), false)).toBe("Merge-Commit — kein Diff");
+    expect(diffNotice(parseDiff("Binary files a/x and b/x differ\n"), false)).toBe("Datei ist binär");
+    expect(diffNotice(parseDiff(""), false)).toBe("keine Änderungen");
+    expect(diffNotice(parseDiff(""), true)).toBe("keine Änderungen");
+    expect(diffNotice(parseDiff(SAMPLE), true)).toBe("Diff zu groß — erste 20 000 Zeilen");
+    expect(diffNotice(parseDiff(SAMPLE), false)).toBeNull();
   });
 });

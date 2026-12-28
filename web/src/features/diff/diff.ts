@@ -116,3 +116,21 @@ export function diffStats(parsed: ParsedDiff): { add: number; del: number } {
 export function isEmptyDiff(parsed: ParsedDiff): boolean {
   return !parsed.binary && parsed.notice === null && parsed.hunks.length === 0;
 }
+
+/**
+ * The one line a diff body shows instead of hunks: the merge notice, binary
+ * files and an empty diff are exclusive states; a truncated diff shows its
+ * hunks plus the cut notice.
+ */
+export function diffNotice(parsed: ParsedDiff, truncated: boolean): string | null {
+  if (parsed.notice === "merge") {
+    return "Merge-Commit — kein Diff";
+  }
+  if (parsed.binary) {
+    return "Datei ist binär";
+  }
+  if (isEmptyDiff(parsed)) {
+    return "keine Änderungen";
+  }
+  return truncated ? "Diff zu groß — erste 20 000 Zeilen" : null;
+}

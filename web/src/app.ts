@@ -25,8 +25,12 @@ const app = root;
  */
 function fitOpenMenus(): void {
   for (const popup of app.querySelectorAll<HTMLElement>(".menu.open .menu-popup")) {
-    popup.classList.remove("up");
-    const rect = popup.getBoundingClientRect();
+    popup.classList.remove("up", "right");
+    let rect = popup.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) {
+      popup.classList.add("right");
+      rect = popup.getBoundingClientRect();
+    }
     if (rect.bottom > window.innerHeight - 8 && rect.top >= rect.height) {
       popup.classList.add("up");
     }

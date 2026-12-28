@@ -106,12 +106,15 @@
 }
 
 .diff-row.side {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* Content wider than half the pane widens its column, and .diff-body scrolls
+     sideways instead of cutting the line off. */
+  grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr);
+  width: 100%;
 }
 
 .diff-cell {
   display: grid;
-  grid-template-columns: 5ch 2ch minmax(0, 1fr);
+  grid-template-columns: 5ch 2ch max-content;
   min-width: 0;
   white-space: pre;
   tab-size: 4;
@@ -131,18 +134,24 @@
 
 .diff-cell.add .ln {
   background: var(--diff-add-gutter);
+  color: var(--diff-gutter-text);
 }
 
 .diff-cell.del .ln {
   background: var(--diff-del-gutter);
+  color: var(--diff-gutter-text);
+}
+
+.diff-row.add .ln.new {
+  color: var(--diff-gutter-text);
+}
+
+.diff-row.del .ln.old {
+  color: var(--diff-gutter-text);
 }
 
 .diff-cell.empty {
   background: var(--diff-meta-bg);
-}
-
-.diff-cell .diff-text {
-  overflow: hidden;
 }
 
 .ln {

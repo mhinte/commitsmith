@@ -55,6 +55,61 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, GitError> {
     Err(classify(args, &stderr, dir))
 }
 
+/// Run `git` and hand back at most `max_bytes` of stdout, with a flag that says
+/// more was there. For diffs: the child is killed once the limit is exceeded,
+/// so a huge file never lands in memory in full.
+pub fn git_capped(dir: &Path, args: &[&str], max_bytes: usize) -> Result<(String, bool), GitError> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut command = Command::new("git");
+    command.current_dir(dir);
+    command.args(args);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| GitError::io(format!("git {}", args.first().unwrap_or(&"")), error))?;
+    let mut buffer = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(max_bytes.saturating_add(1) as u64)
+            .read_to_end(&mut buffer)
+            .map_err(|error| GitError::io(format!("git {}", args.first().unwrap_or(&"")), error))?;
+    }
+    let capped = buffer.len() > max_bytes;
+    if capped {
+        buffer.truncate(max_bytes);
+        let _ = child.kill();
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| GitError::io(format!("git {}", args.first().unwrap_or(&"")), error))?;
+    if !capped && !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(classify(args, &stderr, dir));
+    }
+    let mut text = match String::from_utf8(buffer) {
+        Ok(text) => text,
+        Err(error) => {
+            let mut bytes = error.into_bytes();
+            if capped {
+                // The cut can land inside a multi-byte character.
+                while !bytes.is_empty() && std::str::from_utf8(&bytes).is_err() {
+                    bytes.pop();
+                }
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+    };
+    if capped && !text.ends_with('\n') {
+        if let Some(cut) = text.rfind('\n') {
+            text.truncate(cut + 1);
+        }
+    }
+    Ok((text, capped))
+}
+
 /// Turns what git said into the [`GitError`] the surfaces render.
 ///
 /// The V1 rule (`infrastructure/git_cli.rs`), moved here for the skeleton; the
@@ -157,6 +212,21 @@ mod tests {
         .unwrap();
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("hooks"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn git_capped_stops_reading_and_flags_the_cut() {
+        let dir = repo();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "feat: add a file"]).unwrap();
+        let (text, capped) = super::git_capped(&dir, &["rev-parse", "HEAD"], 10).unwrap();
+        assert!(capped);
+        assert!(text.len() <= 10, "{text:?}");
+        let (full, capped) = super::git_capped(&dir, &["rev-parse", "HEAD"], 100).unwrap();
+        assert!(!capped);
+        assert_eq!(full.trim().len(), 40);
         let _ = std::fs::remove_dir_all(dir);
     }
 

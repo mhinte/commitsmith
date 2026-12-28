@@ -8,7 +8,7 @@ import { panel } from "../components/panel";
 import { diffView } from "../features/diff/view";
 import { filterEntries } from "../features/history/search";
 import { entryLabel } from "../format";
-import { act, diffOptions, requestRender, state } from "../state/store";
+import { act, diffOptions, requestRender, setHistoryBasis, state } from "../state/store";
 
 function entryDetail(snapshot: Snapshot, entry: HistoryEntryDto | null): HTMLElement {
   if (!entry) {
@@ -63,6 +63,7 @@ function entryDetail(snapshot: Snapshot, entry: HistoryEntryDto | null): HTMLEle
             "data-focus": `history-file:${file.path}`,
             title: `Diff laden: ${file.origin ? `${file.origin} → ` : ""}${file.path}`,
             onclick: () => {
+              state.diffCollapsed = false;
               void act({
                 action: "history_diff",
                 id: detail.id,
@@ -123,7 +124,7 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
                 class: `mini${basis === active ? " primary" : ""}`,
                 "data-focus": `history-basis:${basis}`,
                 onclick: () => {
-                  void act({ action: "history_basis", basis });
+                  setHistoryBasis(basis);
                 },
               },
               label,
@@ -209,6 +210,7 @@ export function historyView(snapshot: Snapshot): HTMLElement {
           "data-list-row": true,
           "data-focus": `history:${entry.id}`,
           onclick: () => {
+            state.diffCollapsed = false;
             void act({ action: "history_select", id: entry.id });
           },
         },

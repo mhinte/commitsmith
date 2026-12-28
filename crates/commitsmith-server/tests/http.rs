@@ -984,5 +984,29 @@ async fn diff_options_stats_and_history_diff_work_over_http() {
     assert_eq!(status, StatusCode::OK, "{json}");
     let text = json["commit"]["diff"]["text"].as_str().unwrap();
     assert!(text.contains("+line 5"), "{text}");
+
+    // A file over the line limit comes back cut and flagged.
+    std::fs::write(dir.join("big.txt"), "x\n".repeat(20_005)).unwrap();
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"refresh"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"diff","path":"big.txt","staged":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["diff"]["truncated"], true);
+    assert!(
+        json["diff"]["text"].as_str().unwrap().lines().count() <= 20_000,
+        "cut to the limit"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

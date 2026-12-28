@@ -14,8 +14,8 @@ import {
   toggleMenu,
   wholeDiffFile,
 } from "../../state/store";
-import { diffStats, isEmptyDiff, parseDiff, type DiffLine, type Hunk, type ParsedDiff } from "./diff";
-import { pairHunk } from "./pair";
+import { diffNotice, diffStats, isEmptyDiff, parseDiff, type DiffLine, type Hunk, type ParsedDiff } from "./diff";
+import { pairHunk, sideNumber } from "./pair";
 
 export interface DiffViewProps {
   diff: DiffDto;
@@ -177,14 +177,17 @@ function inlineRow(line: DiffLine): HTMLElement {
   );
 }
 
-function sideCell(line: DiffLine | null): HTMLElement {
+function sideCell(line: DiffLine | null, side: "left" | "right"): HTMLElement {
   if (!line) {
     return h("div", { class: "diff-cell empty" }, h("span", { class: "diff-text" }, " "));
   }
+  // A context line carries both numbers; each half of the split view shows its
+  // own side, so the old column never borrows the new line number.
+  const numberForSide = sideNumber(line, side);
   return h(
     "div",
     { class: `diff-cell ${line.kind}` },
-    h("span", { class: "ln new", "aria-hidden": "true" }, number(line.newNo ?? line.oldNo)),
+    h("span", { class: "ln new", "aria-hidden": "true" }, number(numberForSide)),
     h("span", { class: "sign", "aria-hidden": "true" }, sign(line)),
     h("span", { class: "diff-text" }, line.text),
   );
@@ -195,28 +198,31 @@ function sideBySide(hunk: Hunk): HTMLElement[] {
     if (row.left && row.left.kind === "meta") {
       return h("div", { class: "diff-row meta" }, h("span", { class: "diff-text" }, row.left.text));
     }
-    return h("div", { class: "diff-row side" }, sideCell(row.left), sideCell(row.right));
+    return h(
+      "div",
+      { class: "diff-row side" },
+      sideCell(row.left, "left"),
+      sideCell(row.right, "right"),
+    );
   });
 }
 
 /** The hunks and every empty state of one loaded diff. */
 export function diffBody(diff: DiffDto): HTMLElement {
   const parsed = parseDiff(diff.text);
-  const body = h("div", { class: "diff-body", "aria-label": "Diff", "data-scroll": "diff" });
-  if (parsed.notice === "merge") {
-    body.append(h("div", { class: "empty" }, "Merge-Commit — kein Diff"));
+  const body = h("div", {
+    class: "diff-body",
+    role: "region",
+    "aria-label": "Diff",
+    "data-scroll": "diff",
+  });
+  const notice = diffNotice(parsed, diff.truncated);
+  if (parsed.notice === "merge" || parsed.binary || isEmptyDiff(parsed)) {
+    body.append(h("div", { class: "empty" }, notice ?? "keine Änderungen"));
     return body;
   }
-  if (parsed.binary) {
-    body.append(h("div", { class: "empty" }, "Datei ist binär"));
-    return body;
-  }
-  if (isEmptyDiff(parsed)) {
-    body.append(h("div", { class: "empty" }, "keine Änderungen"));
-    return body;
-  }
-  if (diff.truncated) {
-    body.append(h("div", { class: "diff-notice", role: "status" }, "Diff zu groß — erste 20 000 Zeilen"));
+  if (notice) {
+    body.append(h("div", { class: "diff-notice", role: "status" }, notice));
   }
   for (const hunk of parsed.hunks) {
     body.append(h("div", { class: "diff-hunk", title: "Hunk" }, hunk.header));

@@ -83,24 +83,59 @@ pub fn changes(root: &Path) -> Vec<ChangedFile> {
             let (add, del) = untracked_stats(root, &file.path);
             file.add = add;
             file.del = del;
-        } else if let Some(stat) = stats.iter().find(|stat| {
-            stat.path == file.path || stat.origin.as_deref() == Some(file.path.as_str())
-        }) {
-            file.add = stat.add;
-            file.del = stat.del;
+        } else {
+            // A staged rename can show up as two numstat rows (new path and
+            // old path); both belong to this one file.
+            let origin = file.origin.as_deref();
+            let (mut add, mut del) = (0, 0);
+            for stat in &stats {
+                let belongs = stat.path == file.path
+                    || stat.origin.as_deref() == Some(file.path.as_str())
+                    || origin.is_some_and(|origin| stat.path == origin);
+                if belongs {
+                    add += stat.add;
+                    del += stat.del;
+                }
+            }
+            file.add = add;
+            file.del = del;
         }
     }
     files
 }
 
-/// Lines of an untracked file; a file with a NUL byte is binary and counts 0/0.
+/// Lines of an untracked file, read in chunks; a NUL byte means binary (0/0)
+/// and stops the read. Constant memory, whatever the file size.
 fn untracked_stats(root: &Path, path: &str) -> (u32, u32) {
-    match std::fs::read(root.join(path)) {
-        Ok(bytes) if !bytes.contains(&0) => {
-            (String::from_utf8_lossy(&bytes).lines().count() as u32, 0)
+    use std::io::Read;
+
+    let Ok(file) = std::fs::File::open(root.join(path)) else {
+        return (0, 0);
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut buffer = [0u8; 64 * 1024];
+    let mut lines: u32 = 0;
+    let mut last = 0u8;
+    let mut any = false;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                let chunk = &buffer[..read];
+                if chunk.contains(&0) {
+                    return (0, 0);
+                }
+                lines = lines.saturating_add(chunk.iter().filter(|&&b| b == b'\n').count() as u32);
+                last = chunk[read - 1];
+                any = true;
+            }
+            Err(_) => return (0, 0),
         }
-        _ => (0, 0),
     }
+    if any && last != b'\n' {
+        lines = lines.saturating_add(1);
+    }
+    (lines, 0)
 }
 
 /// How a diff is read: more context lines and whether whitespace changes count.
@@ -122,22 +157,78 @@ pub struct DiffText {
 /// The diff is cut above these limits and marked `truncated`.
 pub const DIFF_MAX_BYTES: usize = 512 * 1024;
 pub const DIFF_MAX_LINES: usize = 20_000;
+/// More context than this is clamped, whatever the client asks for.
+pub const MAX_CONTEXT: u32 = 100_000;
 
 /// The diff of one file, staged or unstaged; empty when git has nothing to say.
 pub fn diff_for(root: &Path, path: &str, staged: bool) -> String {
-    raw_diff(root, path, staged, DiffOptions::default())
+    let args = diff_args(path, staged, DiffOptions::default());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    process::git(root, &refs).unwrap_or_default()
 }
 
 /// The same diff with options, cut at [`DIFF_MAX_BYTES`] / [`DIFF_MAX_LINES`].
+/// git's stdout is capped while reading; the child is killed past the limit.
 pub fn diff_limited(root: &Path, path: &str, staged: bool, options: DiffOptions) -> DiffText {
-    truncate_diff(&raw_diff(root, path, staged, options))
+    let args = diff_args(path, staged, options);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    finish_capped(process::git_capped(root, &refs, DIFF_MAX_BYTES))
+}
+
+fn finish_capped(result: Result<(String, bool), crate::domain::errors::GitError>) -> DiffText {
+    match result {
+        Ok((text, capped)) => {
+            let mut diff = truncate_diff(&text);
+            diff.truncated |= capped;
+            diff
+        }
+        Err(_) => DiffText::default(),
+    }
+}
+
+fn context_flag(context: Option<u32>) -> Option<String> {
+    context.map(|lines| format!("-U{}", lines.min(MAX_CONTEXT)))
+}
+
+fn diff_args(path: &str, staged: bool, options: DiffOptions) -> Vec<String> {
+    let mut args: Vec<String> = vec!["diff".into(), "--no-color".into(), "--no-ext-diff".into()];
+    if staged {
+        args.push("--cached".into());
+    }
+    if options.ignore_whitespace {
+        args.push("-w".into());
+    }
+    if let Some(flag) = context_flag(options.context) {
+        args.push(flag);
+    }
+    args.push("--".into());
+    args.push(path.to_string());
+    args
 }
 
 /// The untracked file as a new-file diff: every line added, binary files say so.
+/// Only the first [`DIFF_MAX_BYTES`] of the file are read; more marks it cut.
 pub fn untracked_diff(root: &Path, path: &str) -> DiffText {
-    let Ok(bytes) = std::fs::read(root.join(path)) else {
+    use std::io::Read;
+
+    let Ok(file) = std::fs::File::open(root.join(path)) else {
         return DiffText::default();
     };
+    let mut bytes = Vec::new();
+    if std::io::BufReader::new(file)
+        .take(DIFF_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return DiffText::default();
+    }
+    let capped = bytes.len() > DIFF_MAX_BYTES;
+    if capped {
+        bytes.truncate(DIFF_MAX_BYTES);
+        if let Some(cut) = bytes.iter().rposition(|&b| b == b'\n') {
+            bytes.truncate(cut + 1);
+        }
+    }
     if bytes.contains(&0) {
         return DiffText {
             text: format!(
@@ -148,7 +239,10 @@ pub fn untracked_diff(root: &Path, path: &str) -> DiffText {
     }
     let content = String::from_utf8_lossy(&bytes);
     if content.is_empty() {
-        return DiffText::default();
+        return DiffText {
+            text: String::new(),
+            truncated: capped,
+        };
     }
     let lines: Vec<&str> = content.lines().collect();
     let mut text = format!(
@@ -160,27 +254,12 @@ pub fn untracked_diff(root: &Path, path: &str) -> DiffText {
         text.push_str(line);
         text.push('\n');
     }
-    if !content.ends_with('\n') {
+    if !content.ends_with('\n') && !capped {
         text.push_str("\\ No newline at end of file\n");
     }
-    truncate_diff(&text)
-}
-
-fn raw_diff(root: &Path, path: &str, staged: bool, options: DiffOptions) -> String {
-    let context;
-    let mut args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff"];
-    if staged {
-        args.push("--cached");
-    }
-    if options.ignore_whitespace {
-        args.push("-w");
-    }
-    if let Some(lines) = options.context {
-        context = format!("-U{lines}");
-        args.push(context.as_str());
-    }
-    args.extend(["--", path]);
-    process::git(root, &args).unwrap_or_default()
+    let mut diff = truncate_diff(&text);
+    diff.truncated |= capped;
+    diff
 }
 
 /// Cuts `text` at the line and byte limits; pure, so the rule is testable.
@@ -288,19 +367,23 @@ pub fn commit_diff(
             truncated: false,
         };
     }
-    let context;
-    let mut args: Vec<&str> = vec!["show", "--no-color", "--no-ext-diff", "--format="];
+    let mut args: Vec<String> = vec![
+        "show".into(),
+        "--no-color".into(),
+        "--no-ext-diff".into(),
+        "--format=".into(),
+    ];
     if options.ignore_whitespace {
-        args.push("-w");
+        args.push("-w".into());
     }
-    if let Some(lines) = options.context {
-        context = format!("-U{lines}");
-        args.push(context.as_str());
+    if let Some(flag) = context_flag(options.context) {
+        args.push(flag);
     }
-    args.push(id);
-    args.extend(["--", path]);
-    let text = process::git(root, &args).unwrap_or_default();
-    truncate_diff(&text)
+    args.push(id.to_string());
+    args.push("--".into());
+    args.push(path.to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    finish_capped(process::git_capped(root, &refs, DIFF_MAX_BYTES))
 }
 
 /// Checks out `name`; a remote row is handed over by its short name, so git

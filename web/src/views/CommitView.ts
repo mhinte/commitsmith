@@ -164,6 +164,7 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
         "data-focus": `file:${file.path}`,
         title: `Diff laden: ${file.path} (Leertaste: ${file.staged === "staged" ? "unstagen" : "stagen"})`,
         onclick: () => {
+          state.diffCollapsed = false;
           void act({ action: "diff", path: file.path, staged: file.index !== null, ...diffOptions() });
         },
         onkeydown: (event: KeyboardEvent) => {

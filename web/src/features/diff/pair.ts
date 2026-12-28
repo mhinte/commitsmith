@@ -9,6 +9,15 @@ export interface PairRow {
   right: DiffLine | null;
 }
 
+/**
+ * The line number a cell of the split view shows: strictly its own side.
+ * A cell that only carries a deletion shows the old number on the left, an
+ * addition the new number on the right, and a context line both.
+ */
+export function sideNumber(line: DiffLine, side: "left" | "right"): number | null {
+  return side === "left" ? line.oldNo : line.newNo;
+}
+
 export function pairHunk(hunk: Hunk): PairRow[] {
   const rows: PairRow[] = [];
   const lines = hunk.lines;
