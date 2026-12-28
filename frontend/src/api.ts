@@ -273,9 +273,27 @@ export interface ReflogEntryDto {
 
 export type ConflictKind = "cherry_pick" | "stash_pop" | "other";
 
+/**
+ * One unmerged file with its three stages (R8b). A side is null when the file
+ * is absent there (add/add or delete/modify conflict); `binary` and `too_large`
+ * block the in-browser resolution.
+ */
+export interface ConflictFileDto {
+  path: string;
+  base: string | null;
+  ours: string | null;
+  theirs: string | null;
+  binary: boolean;
+  too_large: boolean;
+  /** Work-tree text (markers or last saved text) when the modal opened it. */
+  text?: string | null;
+}
+
 export interface ConflictDto {
   kind: ConflictKind;
   summary: string;
+  /** Unmerged files with their stages (server sends [] when nothing is unmerged). */
+  files?: ConflictFileDto[];
 }
 
 export type OperationKind = "merge" | "rebase";
@@ -286,7 +304,12 @@ export interface OperationDto {
   source: string | null;
   conflicts: string[];
   can_continue: boolean;
+  /** Unmerged files with their stages; same shape as ConflictDto.files. */
+  files?: ConflictFileDto[];
 }
+
+/** What the conflict resolution modal may be given for resolving. */
+export type ConflictChoice = "ours" | "theirs" | "both";
 
 export interface PreviewCommitDto {
   id: string;
@@ -334,6 +357,8 @@ export interface Snapshot {
   conflict: ConflictDto | null;
   /** Running merge or rebase; the operation banner replaces the conflict one. */
   operation?: OperationDto | null;
+  /** The conflict file opened by conflict_open for the modal; null when closed. */
+  conflict_file?: ConflictFileDto | null;
   /** Last dry-run preview sent by branch_preview, cleared by other actions. */
   preview?: MergePreviewDto | null;
   amending: boolean;
@@ -392,6 +417,9 @@ export type Action =
   | { action: "branch_rebase"; source: string; head: string; source_id: string }
   | { action: "operation_continue" }
   | { action: "operation_abort" }
+  | { action: "conflict_open"; path: string }
+  | { action: "conflict_resolve"; path: string; choice: ConflictChoice }
+  | { action: "conflict_save"; path: string; text: string }
   | { action: "amend_load"; replace: boolean }
   | { action: "amend_cancel" }
   | { action: "undo_last" }

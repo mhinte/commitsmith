@@ -2496,9 +2496,14 @@ fn stash_drop_is_allowed_during_a_conflict() {
     git(&dir, &["commit", "-q", "-m", "feat: diverge"]).unwrap();
     let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
     session.apply(Action::StashPop { index: 0 }).unwrap();
-    let dropped = session.apply(Action::StashDrop { index: 0 }).unwrap();
-    assert!(dropped.stashes.is_empty());
-    assert!(dropped.conflict.is_some(), "the conflict flag stays");
+    let refused = session.apply(Action::StashDrop { index: 0 });
+    assert!(
+        refused.is_err(),
+        "the source stash must survive its conflict"
+    );
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.stashes.len(), 1);
+    assert!(snapshot.conflict.is_some(), "the conflict flag stays");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3039,6 +3044,512 @@ fn operation_state_survives_a_restart_and_an_external_merge() {
         .unwrap();
     let continued = reopened.apply(Action::OperationContinue).unwrap();
     assert!(continued.operation.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Starts a conflicting merge of `side` into `main` through the session and
+/// hands back the session with the snapshot it answered.
+fn merge_with_conflict(name: &str) -> (PathBuf, Session, crate::api::Snapshot) {
+    let (dir, side) = merge_conflict_repo(name);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: head_of(&dir),
+            source_id: side,
+        })
+        .unwrap();
+    assert!(snapshot.operation.is_some());
+    (dir, session, snapshot)
+}
+
+#[test]
+fn merge_conflict_lists_the_three_sides_and_the_modal_reads_them() {
+    let (dir, mut session, snapshot) = merge_with_conflict("r8b-merge-files");
+    let operation = snapshot.operation.clone().expect("an operation banner");
+    assert_eq!(operation.conflicts, vec!["a.txt".to_string()]);
+    assert_eq!(operation.files.len(), 1);
+    let file = &operation.files[0];
+    assert_eq!(file.path, "a.txt");
+    assert_eq!(
+        file.base.as_deref(),
+        Some("x"),
+        "the initial commit's content"
+    );
+    assert_eq!(file.ours.as_deref(), Some("main\n"));
+    assert_eq!(file.theirs.as_deref(), Some("side\n"));
+    assert!(!file.binary);
+    assert!(!file.too_large);
+    assert!(snapshot.conflict.is_none(), "the operation is the banner");
+    assert!(snapshot.conflict_file.is_none(), "nothing opened yet");
+
+    // `diff` on an unmerged path answers the raw work-tree text (markers).
+    let diff = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = diff.diff.expect("a conflict diff");
+    assert!(diff.text.contains("<<<<<<<"), "{:?}", diff.text);
+    let normalized = diff.text.replace("\r\n", "\n");
+    assert!(normalized.contains("main\n") && normalized.contains("side\n"));
+    assert!(!diff.truncated);
+
+    // `conflict_open` fills the modal view with sides and text.
+    let opened = session
+        .apply(Action::ConflictOpen {
+            path: "a.txt".to_string(),
+        })
+        .unwrap();
+    let view = opened.conflict_file.clone().expect("the modal view");
+    assert_eq!(view.path, "a.txt");
+    assert_eq!(view.base.as_deref(), Some("x"));
+    assert_eq!(view.ours.as_deref(), Some("main\n"));
+    assert_eq!(view.theirs.as_deref(), Some("side\n"));
+    assert!(!view.binary && !view.too_large);
+    let text = view.text.expect("the work-tree text");
+    assert!(text.contains("<<<<<<<") && text.contains(">>>>>>>"));
+
+    // A path that is not unmerged is a 400.
+    let refused = failure(session.apply(Action::ConflictOpen {
+        path: "nope.txt".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+    let refused = failure(session.apply(Action::ConflictResolve {
+        path: "nope.txt".to_string(),
+        choice: "ours".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+    let refused = failure(session.apply(Action::ConflictResolve {
+        path: "../a.txt".to_string(),
+        choice: "ours".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn conflict_resolve_takes_ours_theirs_or_both_and_never_auto_continues() {
+    for (choice, expected) in [
+        ("ours", "main\n"),
+        ("theirs", "side\n"),
+        ("both", "main\n\nside\n"),
+    ] {
+        let (dir, mut session, _) = merge_with_conflict(&format!("r8b-resolve-{choice}"));
+        let resolved = session
+            .apply(Action::ConflictResolve {
+                path: "a.txt".to_string(),
+                choice: choice.to_string(),
+            })
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            expected,
+            "{choice}: the work tree holds the resolution"
+        );
+        assert_eq!(
+            git(&dir, &["show", ":a.txt"]).unwrap(),
+            expected,
+            "{choice}: the index holds the resolution"
+        );
+        let note = format!("a.txt: {choice} übernommen und gestaged");
+        assert_eq!(resolved.message.as_deref(), Some(note.as_str()));
+        assert!(
+            resolved.conflict_file.is_none(),
+            "the resolved path closes the modal"
+        );
+        let operation = resolved.operation.clone().expect("still open");
+        assert!(operation.can_continue);
+        assert!(operation.conflicts.is_empty());
+        assert!(operation.files.is_empty());
+        assert_eq!(
+            git(&dir, &["ls-files", "-s", "--", "a.txt"])
+                .unwrap()
+                .trim(),
+            format!(
+                "100644 {} 0\ta.txt",
+                git(&dir, &["rev-parse", ":a.txt"]).unwrap().trim()
+            ),
+            "{choice}: a stage-0 entry, not conflict stages"
+        );
+        assert_eq!(
+            git(&dir, &["diff", "--name-only", "--diff-filter=U"])
+                .unwrap()
+                .trim(),
+            "",
+            "{choice}: nothing unmerged left"
+        );
+        assert_eq!(head_of(&dir), rev(&dir, "HEAD"), "no continue happened");
+        assert_eq!(
+            git(&dir, &["rev-list", "--parents", "-n", "1", "HEAD"])
+                .unwrap()
+                .split_whitespace()
+                .count(),
+            2,
+            "{choice}: HEAD is still the single-parent main commit"
+        );
+        // Continuing is now allowed and finishes the merge.
+        let continued = session.apply(Action::OperationContinue).unwrap();
+        assert!(continued.operation.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn conflict_resolve_refuses_unknown_choices_and_non_conflicted_paths() {
+    let (dir, mut session, _) = merge_with_conflict("r8b-resolve-refuse");
+    let refused = failure(session.apply(Action::ConflictResolve {
+        path: "a.txt".to_string(),
+        choice: "union".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+    assert!(refused.message().contains("union"), "{}", refused.message());
+    assert!(
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .contains("<<<<<<<"),
+        "the file is untouched"
+    );
+    let refused = failure(session.apply(Action::ConflictResolve {
+        path: "nope.txt".to_string(),
+        choice: "ours".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+    // Once resolved, the same path is no longer a conflict.
+    session
+        .apply(Action::ConflictResolve {
+            path: "a.txt".to_string(),
+            choice: "ours".to_string(),
+        })
+        .unwrap();
+    let refused = failure(session.apply(Action::ConflictResolve {
+        path: "a.txt".to_string(),
+        choice: "theirs".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+    let refused = failure(session.apply(Action::ConflictOpen {
+        path: "a.txt".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn conflict_resolve_of_a_deleted_side_removes_the_path() {
+    // `side` deletes a.txt, `main` changes it: merging has no stage 3.
+    let dir = repository("r8b-delete-conflict", "main");
+    std::fs::write(dir.join("a.txt"), "base\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: base"]).unwrap();
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    git(&dir, &["rm", "-q", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: remove a"]).unwrap();
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: change a"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: head_of(&dir),
+            source_id: rev(&dir, "side"),
+        })
+        .unwrap();
+    let file = &snapshot.operation.clone().expect("open").files[0];
+    assert_eq!(file.path, "a.txt");
+    assert_eq!(
+        file.ours.as_deref(),
+        Some("main\n"),
+        "ours still has the file"
+    );
+    assert_eq!(file.theirs, None, "theirs deleted it");
+    assert_eq!(file.base.as_deref(), Some("base\n"));
+    assert!(!file.binary && !file.too_large);
+
+    let resolved = session
+        .apply(Action::ConflictResolve {
+            path: "a.txt".to_string(),
+            choice: "theirs".to_string(),
+        })
+        .unwrap();
+    assert!(!dir.join("a.txt").exists(), "the work-tree file is removed");
+    assert!(
+        git(&dir, &["ls-files", "--", "a.txt"])
+            .unwrap()
+            .trim()
+            .is_empty(),
+        "nothing in the index"
+    );
+    let operation = resolved.operation.expect("still open");
+    assert!(operation.conflicts.is_empty() && operation.can_continue);
+    let continued = session.apply(Action::OperationContinue).unwrap();
+    assert!(continued.operation.is_none());
+    let parents = git(&dir, &["rev-list", "--parents", "-n", "1", "HEAD"]).unwrap();
+    assert_eq!(
+        parents.split_whitespace().count(),
+        3,
+        "the merge commit has two parents"
+    );
+    assert!(
+        !dir.join("a.txt").exists(),
+        "the deletion went into the merge"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn conflict_save_writes_the_worktree_text_and_keeps_the_modal_open() {
+    let (dir, mut session, _) = merge_with_conflict("r8b-save");
+    let saved = session
+        .apply(Action::ConflictSave {
+            path: "a.txt".to_string(),
+            text: "edited by hand\n".to_string(),
+        })
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "edited by hand\n"
+    );
+    assert!(
+        git(&dir, &["diff", "--name-only", "--diff-filter=U"])
+            .unwrap()
+            .contains("a.txt"),
+        "saving stages nothing"
+    );
+    assert_eq!(
+        git(&dir, &["show", ":2:a.txt"]).unwrap(),
+        "main\n",
+        "the index still holds the conflict stages"
+    );
+    let view = saved.conflict_file.clone().expect("the modal stays open");
+    assert_eq!(view.path, "a.txt");
+    assert_eq!(view.text.as_deref(), Some("edited by hand\n"));
+    assert_eq!(view.ours.as_deref(), Some("main\n"));
+    assert_eq!(view.theirs.as_deref(), Some("side\n"));
+
+    // An unsafe path and a non-conflicted path are refused.
+    let refused = failure(session.apply(Action::ConflictSave {
+        path: "../a.txt".to_string(),
+        text: "x".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+    let refused = failure(session.apply(Action::ConflictSave {
+        path: "other.txt".to_string(),
+        text: "x".to_string(),
+    }));
+    assert_eq!(refused.status(), 400);
+
+    // The manual edit is staged by the existing `stage`, ending the conflict.
+    let staged = session
+        .apply(Action::Stage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    assert!(staged.conflict_file.is_none(), "resolved paths close it");
+    assert!(staged.operation.expect("open").can_continue);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn conflict_resolve_refuses_binary_and_oversize_files() {
+    // A binary conflict: both sides change a file with a NUL byte.
+    let dir = repository("r8b-binary", "main");
+    std::fs::write(dir.join("bin.dat"), b"a\0base").unwrap();
+    git(&dir, &["add", "bin.dat"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: base"]).unwrap();
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    std::fs::write(dir.join("bin.dat"), b"a\0side").unwrap();
+    git(&dir, &["add", "bin.dat"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: side"]).unwrap();
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("bin.dat"), b"a\0main").unwrap();
+    git(&dir, &["add", "bin.dat"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: head_of(&dir),
+            source_id: rev(&dir, "side"),
+        })
+        .unwrap();
+    let file = &snapshot.operation.clone().expect("open").files[0];
+    assert!(file.binary, "{file:?}");
+    assert!(!file.too_large);
+    assert_eq!(file.ours, None, "binary sides are not shipped");
+    assert_eq!(file.theirs, None);
+    let refused = failure(session.apply(Action::ConflictResolve {
+        path: "bin.dat".to_string(),
+        choice: "ours".to_string(),
+    }));
+    assert_eq!(refused.status(), 409);
+    assert_eq!(
+        refused.message(),
+        "binary file cannot be resolved in the browser"
+    );
+    let refused = failure(session.apply(Action::ConflictSave {
+        path: "bin.dat".to_string(),
+        text: "text".to_string(),
+    }));
+    assert_eq!(refused.status(), 409);
+    assert_eq!(
+        refused.message(),
+        "binary file cannot be resolved in the browser"
+    );
+    let opened = session
+        .apply(Action::ConflictOpen {
+            path: "bin.dat".to_string(),
+        })
+        .unwrap();
+    let view = opened.conflict_file.expect("the modal view");
+    assert!(view.binary && view.text.is_none(), "no text for binary");
+    let _ = std::fs::remove_dir_all(dir);
+
+    // An oversized conflict: both sides add more than 2 MiB.
+    let dir = repository("r8b-too-large", "main");
+    std::fs::write(dir.join("big.txt"), "base\n").unwrap();
+    git(&dir, &["add", "big.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: base"]).unwrap();
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    std::fs::write(dir.join("big.txt"), "s".repeat(2 * 1024 * 1024 + 8)).unwrap();
+    git(&dir, &["add", "big.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: side"]).unwrap();
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("big.txt"), "m".repeat(2 * 1024 * 1024 + 4)).unwrap();
+    git(&dir, &["add", "big.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: head_of(&dir),
+            source_id: rev(&dir, "side"),
+        })
+        .unwrap();
+    let file = &snapshot.operation.clone().expect("open").files[0];
+    assert!(file.too_large, "{file:?}");
+    assert!(!file.binary);
+    assert_eq!(file.ours, None, "oversized sides are not shipped");
+    let refused = failure(session.apply(Action::ConflictResolve {
+        path: "big.txt".to_string(),
+        choice: "both".to_string(),
+    }));
+    assert_eq!(refused.status(), 409);
+    assert!(refused.message().contains("2 MiB"), "{}", refused.message());
+    let refused = failure(session.apply(Action::ConflictSave {
+        path: "big.txt".to_string(),
+        text: "x".repeat(2 * 1024 * 1024 + 1),
+    }));
+    assert_eq!(refused.status(), 409);
+    let opened = session
+        .apply(Action::ConflictOpen {
+            path: "big.txt".to_string(),
+        })
+        .unwrap();
+    let view = opened.conflict_file.expect("the modal view");
+    assert!(view.too_large && view.text.is_none());
+    // `diff` on the unmerged file answers empty and flags the cut.
+    let diff = session
+        .apply(Action::Diff {
+            path: "big.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = diff.diff.expect("a diff");
+    assert!(diff.truncated && diff.text.is_empty(), "{diff:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cherry_pick_conflict_lists_files_and_resolves_to_continue() {
+    let (dir, side) = pick_conflict_repo("r8b-pick");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::CherryPick { id: side.clone() })
+        .unwrap();
+    let conflict = snapshot.conflict.clone().expect("a conflict banner");
+    assert_eq!(conflict.kind, "cherry_pick");
+    assert_eq!(conflict.files.len(), 1);
+    let file = &conflict.files[0];
+    assert_eq!(file.path, "a.txt");
+    assert_eq!(file.base.as_deref(), Some("x"));
+    assert_eq!(file.ours.as_deref(), Some("main\n"));
+    assert_eq!(file.theirs.as_deref(), Some("side\n"));
+    assert!(!file.binary && !file.too_large);
+
+    let resolved = session
+        .apply(Action::ConflictResolve {
+            path: "a.txt".to_string(),
+            choice: "theirs".to_string(),
+        })
+        .unwrap();
+    let conflict = resolved.conflict.clone().expect("still a cherry-pick");
+    assert_eq!(conflict.kind, "cherry_pick", "CHERRY_PICK_HEAD remains");
+    assert!(conflict.files.is_empty(), "no unmerged path left");
+    assert_eq!(resolved.files[0].path, "a.txt");
+    let continued = session.apply(Action::CherryPickContinue).unwrap();
+    assert!(continued.conflict.is_none());
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        "feat: side change"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "side\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stash_pop_conflict_lists_files_and_resolve_keeps_the_flag_until_continue() {
+    let dir = stash_conflict_repo("r8b-stash");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.apply(Action::StashPop { index: 0 }).unwrap();
+    let conflict = snapshot.conflict.clone().expect("a conflict banner");
+    assert_eq!(conflict.kind, "stash_pop");
+    assert_eq!(conflict.files.len(), 1);
+    let file = &conflict.files[0];
+    assert_eq!(file.path, "a.txt");
+    assert_eq!(
+        file.ours.as_deref(),
+        Some("committed\n"),
+        "a stash pop merges into the committed line as ours"
+    );
+    assert_eq!(
+        file.theirs.as_deref(),
+        Some("stashed\n"),
+        "the stashed line is the incoming side of the pop"
+    );
+    assert!(!file.binary && !file.too_large);
+
+    let resolved = session
+        .apply(Action::ConflictResolve {
+            path: "a.txt".to_string(),
+            choice: "ours".to_string(),
+        })
+        .unwrap();
+    let conflict = resolved.conflict.clone().expect("flag stays");
+    assert_eq!(conflict.kind, "stash_pop");
+    assert!(conflict.files.is_empty());
+    assert_eq!(
+        resolved.message.as_deref(),
+        Some("a.txt: ours übernommen und gestaged")
+    );
+    let continued = session.apply(Action::StashPopContinue).unwrap();
+    assert!(continued.conflict.is_none());
+    assert_eq!(continued.stashes.len(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
 

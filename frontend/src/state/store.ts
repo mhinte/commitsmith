@@ -9,6 +9,8 @@ import {
   tokenValue,
   type Action,
   type Basis,
+  type ConflictChoice,
+  type ConflictFileDto,
   type FormDto,
   type GitConfigDto,
   type MergePreviewDto,
@@ -45,6 +47,9 @@ import {
   type DiffPrefs,
 } from "../features/diff/prefs";
 import type { FileScope } from "../features/files/fileList";
+import { conflictActions } from "../features/git/helpers";
+import { canResolve, nextConflictPath } from "../features/git/conflict";
+import { conflictFileKey, conflictPaths } from "../features/git/paths";
 import { toast } from "../features/toasts/toasts";
 import { loadRaw, saveRaw, type StoredKey } from "./persist";
 import { clearAllDrafts, draftOf } from "./draft";
@@ -182,6 +187,14 @@ export interface State {
   /** The stash push form (client-side until the button is pressed). */
   stashMessage: string;
   stashUntracked: boolean;
+  /** The conflict modal: path requested (open) plus the snapshot's conflict_file. */
+  conflictDialog: { path: string; loading: boolean; error: string | null } | null;
+  /** Unsaved text in the conflict modal's editor; cleared on close/resolve. */
+  conflictDraft: string | null;
+  /** Where the conflict modal was opened from, so closing restores the trigger. */
+  conflictReturnFocus: string | null;
+  /** Which banner asked "Konflikte abbrechen?": the operation or the conflict one. */
+  conflictAbort: "operation" | "conflict" | null;
 }
 
 const initialThemeMode = readThemeMode();
@@ -251,6 +264,10 @@ export const state: State = {
   resetDialog: null,
   stashMessage: "",
   stashUntracked: false,
+  conflictDialog: null,
+  conflictDraft: null,
+  conflictReturnFocus: null,
+  conflictAbort: null,
 };
 
 let rerender: () => void = () => {};
@@ -271,6 +288,12 @@ function enqueue(task: () => Promise<void>): Promise<void> {
   chain = chain.then(task, task);
   return chain;
 }
+
+// True while the queued task of `act()` or one of the modal helpers runs. The
+// conflict modal uses it to tell "the request this modal started is running"
+// from "some other request is running": it must not close (and lose its inline
+// error) because an unrelated refresh happens to be in the same queue.
+let actionActive = false;
 
 let lastMessageId = 0;
 
@@ -434,6 +457,7 @@ function recordError(error: unknown): void {
 
 export function act(action: Action): Promise<void> {
   return enqueue(async () => {
+    actionActive = true;
     state.busy += 1;
     requestRender();
     try {
@@ -465,6 +489,7 @@ export function act(action: Action): Promise<void> {
     } catch (error) {
       recordError(error);
     } finally {
+      actionActive = false;
       state.busy -= 1;
     }
     requestRender();
@@ -514,6 +539,10 @@ async function openRepoNow(path: string): Promise<void> {
     state.cherryConfirm = null;
     state.undoConfirm = false;
     state.resetDialog = null;
+    state.conflictDialog = null;
+    state.conflictDraft = null;
+    state.conflictReturnFocus = null;
+    state.conflictAbort = null;
     previewSeq += 1;
     state.previewDialog = null;
     state.preview = null;
@@ -1165,7 +1194,9 @@ export function executeBranchPreview(): void {
 /** Weiter: continue the running merge/rebase once no conflicts are left. */
 export function continueOperation(): void {
   const operation = state.snapshot?.operation;
-  if (!operation || !operationCanContinue(operation, state.busy > 0)) {
+  // The modal may be showing a binary/too-large conflict: Weiter stays
+  // disabled until it is closed (the page behind is inert anyway).
+  if (!operation || !operationCanContinue(operation, state.busy > 0) || state.conflictDialog !== null) {
     return;
   }
   void act({ action: "operation_continue" }).then(() => {
@@ -1174,15 +1205,306 @@ export function continueOperation(): void {
   });
 }
 
-/** Abbrechen: abort the running merge/rebase and restore the previous state. */
+/**
+ * Abbrechen (operation banner): resolve or abort, everything else asks first
+ * (R8b). With no conflicts a running merge/rebase is aborted at once — nothing
+ * resolved can be lost, the banner text only applies when conflicts exist.
+ */
 export function abortOperation(): void {
-  if (!state.snapshot?.operation || state.busy > 0) {
+  const operation = state.snapshot?.operation;
+  if (!operation || state.busy > 0) {
     return;
   }
+  if ((operation.conflicts?.length ?? 0) > 0 || (operation.files?.length ?? 0) > 0) {
+    askConflictAbort("operation");
+    return;
+  }
+  abortOperationNow();
+}
+
+function abortOperationNow(): void {
   void act({ action: "operation_abort" }).then(() => {
     state.pendingFocus = state.snapshot?.operation ? "operation:abort" : `nav:${state.view}`;
     requestRender();
   });
+}
+
+/** Abbrechen of the conflict banner (or the operation banner with conflicts). */
+export function askConflictAbort(source: "operation" | "conflict"): void {
+  if (state.busy > 0 || state.conflictAbort !== null) {
+    return;
+  }
+  state.menu = null;
+  state.pendingFocus = null;
+  state.conflictAbort = source;
+  requestRender();
+}
+
+/** "Abbrechen" of the abort confirmation: nothing happens, focus goes back. */
+export function cancelConflictAbort(): void {
+  const source = state.conflictAbort;
+  state.conflictAbort = null;
+  state.pendingFocus =
+    source === "conflict" ? "conflict:abort" : source === "operation" ? "operation:abort" : null;
+  requestRender();
+}
+
+/** "Abbrechen bestätigen": abort the merge/rebase or the cherry-pick/stash. */
+export function confirmConflictAbort(): void {
+  const source = state.conflictAbort;
+  state.conflictAbort = null;
+  if (source === "operation") {
+    abortOperationNow();
+    return;
+  }
+  if (source !== "conflict") {
+    return;
+  }
+  const actions = state.snapshot?.conflict ? conflictActions(state.snapshot.conflict) : null;
+  if (!actions) {
+    requestRender();
+    return;
+  }
+  void act({ action: actions.abortAction }).then(() => {
+    state.pendingFocus = state.snapshot?.conflict ? "conflict:abort" : `nav:${state.view}`;
+    requestRender();
+  });
+}
+
+// --- Conflict resolution modal (R8b) ---------------------------------------
+
+/** Bumped per modal open/close/resolve/save; answers of an older dialog are dropped. */
+let conflictSeq = 0;
+
+/** The conflict_file of the snapshot when it belongs to the open modal. */
+export function conflictFileFor(path: string): ConflictFileDto | null {
+  const file = state.snapshot?.conflict_file ?? null;
+  return file && file.path === path ? file : null;
+}
+
+/** Open the modal for a path from a banner or file row (`returnFocus` to restore). */
+export function openConflict(path: string, returnFocus: string): void {
+  if (!path || state.busy > 0) {
+    return;
+  }
+  conflictSeq += 1;
+  const seq = conflictSeq;
+  state.menu = null;
+  state.pendingFocus = null;
+  state.conflictReturnFocus = returnFocus;
+  state.conflictDraft = null;
+  state.conflictDialog = { path, loading: true, error: null };
+  requestRender();
+  void enqueue(async () => {
+    if (seq !== conflictSeq || state.conflictDialog === null) {
+      return;
+    }
+    actionActive = true;
+    state.busy += 1;
+    requestRender();
+    try {
+      const answered = await api.action({ action: "conflict_open", path });
+      state.snapshot = answered;
+      state.chosenRepo = answered.repo?.path ?? state.chosenRepo;
+      observeSnapshot(answered, false);
+      state.error = null;
+      state.needsToken = false;
+      if (seq === conflictSeq && state.conflictDialog !== null) {
+        state.conflictDialog = { path, loading: false, error: null };
+        state.pendingFocus = conflictFileKey(path);
+      }
+    } catch (error) {
+      if (seq === conflictSeq && state.conflictDialog !== null) {
+        state.conflictDialog = { ...state.conflictDialog, loading: false, error: messageOf(error) };
+      }
+      recordError(error);
+    } finally {
+      actionActive = false;
+      state.busy -= 1;
+      requestRender();
+    }
+  });
+}
+
+/** Schließen / Escape: closes the modal and restores focus to the trigger. */
+export function closeConflictDialog(): void {
+  if (state.conflictDialog === null) {
+    return;
+  }
+  conflictSeq += 1;
+  const returnFocus = state.conflictReturnFocus;
+  state.conflictDialog = null;
+  state.conflictDraft = null;
+  state.conflictReturnFocus = null;
+  state.pendingFocus = returnFocus;
+  requestRender();
+}
+
+/** Inline message when the modal has no resolvable content (binary, too large, gone). */
+function conflictResolveBlocker(file: ConflictFileDto | null): string {
+  if (!file) {
+    return "Die Konfliktdatei ist nicht mehr geöffnet — bitte den Konflikt erneut öffnen.";
+  }
+  if (file.binary) {
+    return "Binärdatei — kann nicht im Browser aufgelöst werden.";
+  }
+  if (file.too_large) {
+    return "Datei ist zu groß (über 2 MiB) — bitte im Editor auflösen.";
+  }
+  if (file.ours === null && file.theirs === null) {
+    return "Keine Fassung vorhanden — nichts zu übernehmen.";
+  }
+  return "Auflösen derzeit nicht möglich.";
+}
+
+/** Whether a focus key still has a control in the current (post-answer) state. */
+function focusTargetExists(key: string): boolean {
+  if (key.startsWith("conflict:open:")) {
+    return conflictPaths(state.snapshot).includes(key.slice("conflict:open:".length));
+  }
+  if (key.startsWith("conflict:resolve:")) {
+    const path = key.slice("conflict:resolve:".length);
+    return (state.snapshot?.files ?? []).some(
+      (file) => file.path === path && (file.index === "conflicted" || file.worktree === "conflicted"),
+    );
+  }
+  return true;
+}
+
+/**
+ * Send conflict_resolve for the open file. On success the modal moves to the
+ * next unresolved path (or closes and focuses the trigger, or the banner's
+ * continue button when nothing is left); on failure it stays open with the
+ * message inline.
+ */
+export function resolveConflict(choice: ConflictChoice): void {
+  const dialog = state.conflictDialog;
+  if (!dialog || state.busy > 0) {
+    return;
+  }
+  const file = conflictFileFor(dialog.path);
+  if (!file || !canResolve(file, false)) {
+    state.conflictDialog = { ...dialog, error: conflictResolveBlocker(file) };
+    requestRender();
+    return;
+  }
+  const path = dialog.path;
+  state.conflictDialog = { ...dialog, error: null };
+  conflictSeq += 1;
+  const mySeq = conflictSeq;
+  requestRender();
+  void enqueue(async () => {
+    if (mySeq !== conflictSeq || state.conflictDialog === null) {
+      return;
+    }
+    actionActive = true;
+    state.busy += 1;
+    requestRender();
+    try {
+      const answered = await api.action({ action: "conflict_resolve", path, choice });
+      const next = nextConflictPath(conflictPaths(answered), path);
+      state.snapshot = answered;
+      state.chosenRepo = answered.repo?.path ?? state.chosenRepo;
+      observeSnapshot(answered, false);
+      state.error = null;
+      state.needsToken = false;
+      if (mySeq === conflictSeq && state.conflictDialog !== null) {
+        if (next) {
+          // Open the next file explicitly: the resolve answer carries no
+          // conflict_file for a different path.
+          const opened = await api.action({ action: "conflict_open", path: next });
+          state.snapshot = opened;
+          state.chosenRepo = opened.repo?.path ?? state.chosenRepo;
+          observeSnapshot(opened, false);
+          state.conflictDraft = null;
+          state.conflictDialog = { path: next, loading: false, error: null };
+          state.pendingFocus = "conflict:ours";
+        } else {
+          conflictSeq += 1;
+          const returnFocus = state.conflictReturnFocus;
+          state.conflictDialog = null;
+          state.conflictReturnFocus = null;
+          // The trigger may be gone with the conflict resolved: fall back to
+          // the banner's Weiter, the abort button, or the current nav section.
+          const fallback = answered.operation?.can_continue
+            ? "operation:continue"
+            : answered.operation
+              ? "operation:abort"
+              : answered.conflict
+                ? "conflict:continue"
+                : `nav:${state.view}`;
+          state.pendingFocus = returnFocus && focusTargetExists(returnFocus) ? returnFocus : fallback;
+        }
+      }
+    } catch (error) {
+      if (mySeq === conflictSeq && state.conflictDialog !== null) {
+        state.conflictDialog = { ...state.conflictDialog, error: messageOf(error) };
+      }
+      recordError(error);
+    } finally {
+      actionActive = false;
+      state.busy -= 1;
+      requestRender();
+    }
+  });
+}
+
+/**
+ * Manuell gespeicherter Text (conflict_save): writes the work tree only and
+ * refreshes the open modal; staged is with the Stage button afterwards.
+ */
+export function saveConflictText(path: string, text: string): void {
+  const dialog = state.conflictDialog;
+  if (!dialog || dialog.path !== path || state.busy > 0) {
+    return;
+  }
+  state.conflictDialog = { ...dialog, error: null };
+  conflictSeq += 1;
+  const mySeq = conflictSeq;
+  requestRender();
+  void enqueue(async () => {
+    if (mySeq !== conflictSeq || state.conflictDialog === null) {
+      return;
+    }
+    actionActive = true;
+    state.busy += 1;
+    requestRender();
+    try {
+      const answered = await api.action({ action: "conflict_save", path, text });
+      state.snapshot = answered;
+      state.chosenRepo = answered.repo?.path ?? state.chosenRepo;
+      observeSnapshot(answered, false);
+      state.error = null;
+      state.needsToken = false;
+      if (mySeq === conflictSeq && state.conflictDialog !== null) {
+        state.conflictDraft = null;
+        state.conflictDialog = { path, loading: false, error: null };
+      }
+    } catch (error) {
+      if (mySeq === conflictSeq && state.conflictDialog !== null) {
+        state.conflictDialog = { ...state.conflictDialog, error: messageOf(error) };
+      }
+      recordError(error);
+    } finally {
+      actionActive = false;
+      state.busy -= 1;
+      requestRender();
+    }
+  });
+}
+
+/**
+ * True while the store's own queued request runs (`act`, the conflict modal's
+ * open/resolve/save). While it runs the controls of the page and the modal are
+ * disabled; an external refresh that is merely queued does not count.
+ */
+export function conflictModalBusy(): boolean {
+  return actionActive;
+}
+
+/** Same flag under its generic name: the modal disables its buttons with it. */
+export function storeActionActive(): boolean {
+  return actionActive;
 }
 
 // --- Git tools: amend, stash, cherry-pick, undo/reset, conflict -------------

@@ -26,7 +26,9 @@ import {
   cancelUndo,
   closeBranchPreview,
   closeBranchWizard,
+  cancelConflictAbort,
   closeCommitPreview,
+  closeConflictDialog,
   closeMenu,
   closeReleasePreview,
   closeResetDialog,
@@ -91,6 +93,12 @@ document.addEventListener("keydown", (event) => {
   } else if (state.previewDialog !== null) {
     event.preventDefault();
     closeBranchPreview();
+  } else if (state.conflictDialog !== null) {
+    event.preventDefault();
+    closeConflictDialog();
+  } else if (state.conflictAbort !== null) {
+    event.preventDefault();
+    cancelConflictAbort();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();

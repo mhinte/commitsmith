@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::application::repo::RepoInfo;
 use crate::domain::commit;
+use crate::domain::conflict::ConflictStages;
 use crate::domain::errors::GitError;
 use crate::domain::history::{PastCommit, clean_body};
 use crate::domain::workspace::{
@@ -157,6 +158,173 @@ pub fn unmerged_file_list(root: &Path) -> Vec<String> {
     files.sort();
     files.dedup();
     files
+}
+
+/// The three index stages of an unmerged path: base (`Some` unless add/add),
+/// ours and theirs (`None` on the deleting end of a delete/modify conflict).
+///
+/// `git ls-files -u -z` prints `mode SP sha SP stage TAB path NUL` per stage;
+/// the parse is [`crate::domain::conflict::parse_stages`]. A path that is not
+/// relative, or names nothing unmerged, answers with empty stages rather than
+/// an error — the caller decides what a missing conflict means.
+pub fn conflict_stages(root: &Path, path: &str) -> ConflictStages {
+    if !safe_change_path(path) {
+        return ConflictStages::default();
+    }
+    let output = process::git(
+        root,
+        &["--literal-pathspecs", "ls-files", "-u", "-z", "--", path],
+    )
+    .unwrap_or_default();
+    crate::domain::conflict::parse_stages(&output, path)
+}
+
+/// A guard for every helper that writes to the index or the work tree: only a
+/// relative path of plain names is ever handed to git or joined to a root.
+fn stage_path(path: &str) -> Result<(), GitError> {
+    if !safe_change_path(path) {
+        return Err(GitError::invalid_state(format!("unsafe path `{path}`")));
+    }
+    Ok(())
+}
+
+/// `(binary, too_large)` for the work-tree file at `root.join(path)`: a NUL
+/// byte is binary, more than `limit` bytes is too large. A missing file counts
+/// as plain text (`(false, false)`).
+pub fn worktree_unresolvable(root: &Path, path: &str, limit: usize) -> (bool, bool) {
+    use std::io::Read;
+
+    let Ok(file) = std::fs::File::open(root.join(path)) else {
+        return (false, false);
+    };
+    let mut bytes = Vec::new();
+    if std::io::BufReader::new(file)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return (false, false);
+    }
+    if bytes.len() > limit {
+        return (false, true);
+    }
+    (bytes.contains(&0), false)
+}
+
+/// Writes `content` to the index without trusting the work-tree copy: the
+/// text goes to `git hash-object -w --stdin` (stdin, no shell, no argument),
+/// then `git update-index --cacheinfo <mode>,<sha>,<path>` with the mode of
+/// stage 2, else stage 3, else `100644`. `None` stages a deletion with
+/// `git update-index --force-remove`.
+///
+/// The work-tree file follows the index: written (parent directories created
+/// as needed) or removed. Any git failure is handed back as an error.
+pub fn stage_content(root: &Path, path: &str, content: Option<&str>) -> Result<(), GitError> {
+    stage_path(path)?;
+    match content {
+        Some(text) => {
+            let stages = conflict_stages(root, path);
+            let mode = if stages.ours.is_some() || stages.theirs.is_some() {
+                stages.mode
+            } else {
+                crate::domain::conflict::DEFAULT_MODE.to_string()
+            };
+            let sha =
+                process::git_with_input(root, &["hash-object", "-w", "--stdin"], text.as_bytes())?;
+            let sha = sha.trim();
+            if sha.is_empty() {
+                return Err(GitError::invalid_state(
+                    "git hash-object printed no object id",
+                ));
+            }
+            let cacheinfo = format!("{mode},{sha},{path}");
+            process::git(root, &["update-index", "--cacheinfo", &cacheinfo])?;
+            let target = root.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    GitError::io(format!("creating {}", parent.display()), error)
+                })?;
+            }
+            // Write beside the target and rename: rename replaces a symlink
+            // itself, std::fs::write would follow it outside the repository.
+            let tmp = target.with_file_name(format!(
+                ".commitsmith-resolve-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+            std::fs::write(&tmp, text)
+                .map_err(|error| GitError::io(format!("writing {path}"), error))?;
+            if let Err(error) = std::fs::rename(&tmp, &target) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(GitError::io(format!("writing {path}"), error));
+            }
+        }
+        None => {
+            process::git(
+                root,
+                &[
+                    "--literal-pathspecs",
+                    "update-index",
+                    "--force-remove",
+                    "--",
+                    path,
+                ],
+            )?;
+            let target = root.join(path);
+            match std::fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(GitError::io(format!("removing {path}"), error));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Stages one side of a conflict as the work-tree file: `git checkout
+/// --ours|--theirs -- <path>` for the side that has the file (merge and
+/// rebase conflicts are ordinary merges), `git update-index --force-remove`
+/// and removing the work-tree file for a side that deletes it. The result is
+/// then in the index as that side (`git add -A`, literal pathspecs).
+pub fn stage_side(root: &Path, path: &str, side: &str) -> Result<(), GitError> {
+    stage_path(path)?;
+    let flag = match side {
+        "ours" => "--ours",
+        "theirs" => "--theirs",
+        other => {
+            return Err(GitError::invalid_state(format!(
+                "unknown side `{other}` · expected ours or theirs"
+            )));
+        }
+    };
+    let stages = conflict_stages(root, path);
+    let present = if side == "ours" {
+        stages.ours.is_some()
+    } else {
+        stages.theirs.is_some()
+    };
+    if !present {
+        // The side really deletes the file (not a failed checkout).
+        stage_content(root, path, None)?;
+        return Ok(());
+    }
+    let output = process::run(
+        Some(root),
+        &["--literal-pathspecs", "checkout", flag, "--", path],
+        &[],
+    )?;
+    if !output.status.success() {
+        return Err(GitError::invalid_state(format!(
+            "git checkout {flag} failed for `{path}`: {}",
+            combined_output(&output)
+        )));
+    }
+    process::git(root, &["--literal-pathspecs", "add", "-A", "--", path])?;
+    Ok(())
 }
 
 /// A commit id is only handed to git when it is plain hex of 4..64 digits;
@@ -1753,13 +1921,14 @@ mod tests {
     use super::{
         DefaultBranch, branch_preview, branch_window_exists, branches, changes, checkout,
         cherry_pick, cherry_pick_abort, cherry_pick_continue, commit_amend, commits_not_on,
-        commits_since, create_branch, create_tag, default_branch, diff_for, fetch, fingerprint,
-        head_parent_count, head_pushed, is_ancestor, merge_branch, open, operation_abort,
-        operation_continue, operation_in_progress, operation_state, pull, push, rebase_branch,
-        recent_commits, reflog, remove_alias_in, reset_to, resolve_branch, resolve_commit,
-        set_alias_in, stage, stash_apply, stash_drop, stash_pop, stash_pop_abort, stash_push,
-        stashes, tags, undo_last, unmerged_file_list, unmerged_paths, unstage, valid_commit_id,
-        version_tags, working_tree_changes, working_tree_clean,
+        commits_since, conflict_stages, create_branch, create_tag, default_branch, diff_for, fetch,
+        fingerprint, head_parent_count, head_pushed, is_ancestor, merge_branch, open,
+        operation_abort, operation_continue, operation_in_progress, operation_state, pull, push,
+        rebase_branch, recent_commits, reflog, remove_alias_in, reset_to, resolve_branch,
+        resolve_commit, set_alias_in, stage, stage_content, stage_side, stash_apply, stash_drop,
+        stash_pop, stash_pop_abort, stash_push, stashes, tags, undo_last, unmerged_file_list,
+        unmerged_paths, unstage, valid_commit_id, version_tags, working_tree_changes,
+        working_tree_clean, worktree_unresolvable,
     };
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::{self, git};
@@ -3231,6 +3400,181 @@ mod tests {
             vec!["a.txt".to_string(), "new.txt".to_string()]
         );
         assert!(working_tree_changes(&dir).len() == 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `main` and `side` both changed `a.txt` differently: merging leaves
+    /// stages 1..3 for it and nothing else unmerged.
+    fn conflict_repository(name: &str) -> PathBuf {
+        let dir = committed_repository(name);
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "a.txt", "side\n", "feat: side");
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main");
+        let out = process::run(Some(&dir), &["merge", "--no-edit", "side"], &[]).unwrap();
+        assert!(!out.status.success(), "the merge must conflict");
+        dir
+    }
+
+    fn blob_text(dir: &Path, sha: &str) -> String {
+        process::git(dir, &["cat-file", "-p", sha]).unwrap()
+    }
+
+    #[test]
+    fn conflict_stages_reads_base_ours_and_theirs_from_the_index() {
+        let dir = conflict_repository("stages");
+        let stages = conflict_stages(&dir, "a.txt");
+        assert_eq!(blob_text(&dir, stages.base.as_deref().unwrap()), "base\n");
+        assert_eq!(blob_text(&dir, stages.ours.as_deref().unwrap()), "main\n");
+        assert_eq!(blob_text(&dir, stages.theirs.as_deref().unwrap()), "side\n");
+        assert_eq!(stages.mode, "100644");
+        let none = conflict_stages(&dir, "b.txt");
+        assert_eq!((none.base, none.ours, none.theirs), (None, None, None));
+        assert_eq!(none.mode, "100644");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stage_content_writes_blob_and_worktree_with_the_ours_mode() {
+        let dir = committed_repository("stage-content");
+        // An executable conflict: the mode of stage 2 travels with the entry.
+        git(&dir, &["update-index", "--chmod=+x", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "chore: exec"]).unwrap();
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "a.txt", "side\n", "feat: side");
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main");
+        let _ = process::run(Some(&dir), &["merge", "--no-edit", "side"], &[]).unwrap();
+        assert!(unmerged_paths(&dir));
+        assert_eq!(conflict_stages(&dir, "a.txt").mode, "100755");
+
+        stage_content(&dir, "a.txt", Some("resolved\n")).unwrap();
+        assert!(!unmerged_paths(&dir), "the path is no longer unmerged");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "resolved\n",
+            "the work tree follows the index"
+        );
+        assert_eq!(
+            git(&dir, &["ls-files", "-s", "--", "a.txt"])
+                .unwrap()
+                .trim(),
+            format!(
+                "100755 {} 0\ta.txt",
+                git(&dir, &["rev-parse", ":a.txt"]).unwrap().trim()
+            )
+        );
+        assert_eq!(
+            git(&dir, &["show", ":a.txt"]).unwrap(),
+            "resolved\n",
+            "staged content is the resolution, not the work-tree copy"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stage_content_without_content_removes_the_entry_and_the_file() {
+        let dir = conflict_repository("stage-delete");
+        stage_content(&dir, "a.txt", None).unwrap();
+        assert!(!dir.join("a.txt").exists(), "the work-tree file is gone");
+        assert!(!unmerged_paths(&dir));
+        assert!(
+            git(&dir, &["ls-files", "--", "a.txt"])
+                .unwrap()
+                .trim()
+                .is_empty(),
+            "nothing in the index"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stage_content_refuses_unsafe_paths() {
+        let dir = conflict_repository("stage-unsafe");
+        let error = stage_content(&dir, "../escape.txt", Some("x")).unwrap_err();
+        assert!(error.to_string().contains("unsafe path"), "{error}");
+        assert!(stage_content(&dir, "/abs.txt", None).is_err());
+        assert!(stage_side(&dir, "../a.txt", "ours").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stage_side_takes_ours_or_theirs_into_worktree_and_index() {
+        let dir = conflict_repository("stage-side");
+        stage_side(&dir, "a.txt", "theirs").unwrap();
+        assert!(!unmerged_paths(&dir));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "side\n"
+        );
+        assert_eq!(git(&dir, &["show", ":a.txt"]).unwrap(), "side\n");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let dir = conflict_repository("stage-side-ours");
+        stage_side(&dir, "a.txt", "ours").unwrap();
+        assert!(!unmerged_paths(&dir));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "main\n"
+        );
+        assert_eq!(git(&dir, &["show", ":a.txt"]).unwrap(), "main\n");
+        assert!(stage_side(&dir, "a.txt", "both").is_err(), "unknown side");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn delete_conflict_repository(name: &str) -> PathBuf {
+        // `side` deletes a.txt, `main` changes it: the merge has no stage 3.
+        let dir = committed_repository(name);
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        git(&dir, &["rm", "-q", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "chore: remove a"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main");
+        let out = process::run(Some(&dir), &["merge", "--no-edit", "side"], &[]).unwrap();
+        assert!(!out.status.success());
+        dir
+    }
+
+    #[test]
+    fn stage_side_of_a_deleted_side_removes_the_file_and_entry() {
+        let dir = delete_conflict_repository("stage-side-delete");
+        let stages = conflict_stages(&dir, "a.txt");
+        assert_eq!(stages.theirs, None, "theirs deleted the file");
+        assert!(stages.ours.is_some());
+        stage_side(&dir, "a.txt", "theirs").unwrap();
+        assert!(!unmerged_paths(&dir));
+        assert!(!dir.join("a.txt").exists());
+        assert!(
+            git(&dir, &["ls-files", "--", "a.txt"])
+                .unwrap()
+                .trim()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+
+        let dir = delete_conflict_repository("stage-side-delete-content");
+        stage_content(&dir, "a.txt", None).unwrap();
+        assert!(!dir.join("a.txt").exists());
+        assert!(!unmerged_paths(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn worktree_unresolvable_flags_binary_and_oversize_files() {
+        let dir = committed_repository("unresolvable");
+        std::fs::write(dir.join("bin.dat"), b"a\0b").unwrap();
+        std::fs::write(dir.join("big.txt"), vec![b'x'; 32]).unwrap();
+        assert_eq!(worktree_unresolvable(&dir, "bin.dat", 1024), (true, false));
+        assert_eq!(worktree_unresolvable(&dir, "big.txt", 16), (false, true));
+        assert_eq!(worktree_unresolvable(&dir, "a.txt", 16), (false, false));
+        assert_eq!(
+            worktree_unresolvable(&dir, "missing.txt", 16),
+            (false, false)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

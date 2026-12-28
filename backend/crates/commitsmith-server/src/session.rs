@@ -14,6 +14,9 @@ use commitsmith_core::application::history::{self, Basis, HistoryView, build_pla
 use commitsmith_core::application::repo::RepoInfo;
 use commitsmith_core::domain::author::AuthorSlug;
 use commitsmith_core::domain::branch::{self, BranchKind, BranchTemplate};
+use commitsmith_core::domain::conflict::{
+    BINARY_MESSAGE, Choice, ContentView, MAX_CONFLICT_BYTES, classify_content, resolution,
+};
 use commitsmith_core::domain::errors::{ConfigError, GitError};
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::release;
@@ -24,12 +27,14 @@ use commitsmith_core::infrastructure::config::{
     Config, TomlConfigStore, UserConfigEdit, UserSettingsPatch, update_user_config,
 };
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
+use commitsmith_core::infrastructure::process;
 
 use crate::api::{
     self, Action, BasisDto, BasisState, BranchPreviewDto, CommitDetailDto, CommitFileDto,
-    ConfigDto, ConflictDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto,
-    MergePreviewDto, OperationDto, PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto,
-    SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, StashDto, TypeDto,
+    ConfigDto, ConflictDto, ConflictFileDto, ConflictFileViewDto, DiffDto, FormDto, HistoryDto,
+    HistoryEntryDto, IssueDto, MergePreviewDto, OperationDto, PlanDto, PreviewCommitDto,
+    ReflogEntryDto, RepoDto, SettingsDto, SettingsEditableDto, SettingsPatchDto, SettingsValuesDto,
+    Snapshot, StashDto, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -132,6 +137,11 @@ pub struct Session {
     operation: Option<git::OperationState>,
     /// The last merge/rebase preview; cleared by any mutating action.
     preview: Option<git::Preview>,
+    /// The unmerged path `conflict_open` loaded for the conflict modal, and
+    /// the work-tree text it had or that `conflict_save` wrote. Cleared as
+    /// soon as the path is no longer unmerged.
+    conflict_open: Option<String>,
+    conflict_text: Option<String>,
 }
 
 impl Session {
@@ -211,6 +221,8 @@ impl Session {
             stash_conflict: false,
             operation: None,
             preview: None,
+            conflict_open: None,
+            conflict_text: None,
         };
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
@@ -401,7 +413,9 @@ impl Session {
                 source: state.source.clone(),
                 conflicts: state.conflicts.clone(),
                 can_continue: state.can_continue,
+                files: self.conflict_files(&state.conflicts),
             }),
+            conflict_file: self.conflict_file_view(),
             preview: self.preview.as_ref().map(|preview| MergePreviewDto {
                 kind: preview.kind.clone(),
                 source: preview.source.clone(),
@@ -426,36 +440,139 @@ impl Session {
     /// The conflict that currently blocks the writing actions: a stash pop
     /// flag the session carries, otherwise git's cherry-pick state.
     fn conflict(&self) -> Option<ConflictDto> {
-        if self.stash_conflict {
-            return Some(ConflictDto {
-                kind: "stash_pop".to_string(),
-                summary: "stash pop has conflicts · resolve, stage, then continue or abort"
-                    .to_string(),
-            });
-        }
-        if git::operation_in_progress(&self.root) == Some("cherry-pick") {
-            return Some(ConflictDto {
-                kind: "cherry_pick".to_string(),
-                summary: "cherry-pick has conflicts · resolve, stage, then continue or abort"
-                    .to_string(),
-            });
-        }
-        // A merge or rebase has its own banner (`operation`); the generic
-        // conflict banner stays out of its way.
-        if matches!(
+        let (kind, summary) = if self.stash_conflict {
+            (
+                "stash_pop",
+                "stash pop has conflicts · resolve, stage, then continue or abort",
+            )
+        } else if git::operation_in_progress(&self.root) == Some("cherry-pick") {
+            (
+                "cherry_pick",
+                "cherry-pick has conflicts · resolve, stage, then continue or abort",
+            )
+        } else if matches!(
+            // A merge or rebase has its own banner (`operation`); the generic
+            // conflict banner stays out of its way.
             git::operation_in_progress(&self.root),
             Some("merge" | "rebase")
         ) {
             return None;
+        } else if git::unmerged_paths(&self.root) {
+            (
+                "other",
+                "unresolved conflicts · resolve them outside this view or finish the running operation first",
+            )
+        } else {
+            return None;
+        };
+        Some(ConflictDto {
+            kind: kind.to_string(),
+            summary: summary.to_string(),
+            files: self.conflict_files(&self.unmerged()),
+        })
+    }
+
+    /// The unmerged paths of the index, sorted.
+    fn unmerged(&self) -> Vec<String> {
+        git::unmerged_file_list(&self.root)
+    }
+
+    /// Reads a blob of the index (stage side) as display content; `None`
+    /// where the side is too large or binary, with the flags in the DTO.
+    fn side_content(&self, sha: Option<&str>) -> Option<ContentView> {
+        let sha = sha?;
+        let args = ["cat-file", "blob", sha];
+        let (bytes, capped) = process::git_capped(&self.root, &args, MAX_CONFLICT_BYTES).ok()?;
+        let mut view = classify_content(bytes.as_bytes(), MAX_CONFLICT_BYTES);
+        if capped {
+            view = ContentView::TooLarge;
         }
-        if git::unmerged_paths(&self.root) {
-            return Some(ConflictDto {
-                kind: "other".to_string(),
-                summary: "unresolved conflicts · resolve them outside this view or finish the running operation first"
-                    .to_string(),
-            });
+        Some(view)
+    }
+
+    fn side_text(&self, sha: Option<&str>) -> Option<String> {
+        match self.side_content(sha)? {
+            ContentView::Text { text, .. } => Some(text),
+            _ => None,
         }
-        None
+    }
+
+    /// The sides of the work-tree file: a missing file is absent (a deleted
+    /// side), a binary or oversized file only counts as such.
+    fn worktree_flags(&self, path: &str) -> (bool, bool, Option<String>) {
+        let target = self.root.join(path);
+        let Ok(meta) = std::fs::symlink_metadata(&target) else {
+            return (false, false, None);
+        };
+        // A symlink or directory is never read or written through: it cannot
+        // be resolved as text in the browser.
+        if !meta.is_file() {
+            return (true, false, None);
+        }
+        let (binary, too_large) = git::worktree_unresolvable(&self.root, path, MAX_CONFLICT_BYTES);
+        if binary || too_large {
+            return (binary, too_large, None);
+        }
+        match std::fs::read(&target)
+            .ok()
+            .map(|bytes| classify_content(&bytes, MAX_CONFLICT_BYTES))
+        {
+            Some(ContentView::Text { text, .. }) => (false, false, Some(text)),
+            Some(ContentView::Binary) => (true, false, None),
+            Some(ContentView::TooLarge) => (false, true, None),
+            None => (false, false, None),
+        }
+    }
+
+    /// The conflict rows for `paths`: the three index stages as text, plus
+    /// whether the work-tree file is binary or too large for the browser.
+    fn conflict_files(&self, paths: &[String]) -> Vec<ConflictFileDto> {
+        paths
+            .iter()
+            .map(|path| {
+                let stages = git::conflict_stages(&self.root, path);
+                let (binary, too_large, _) = self.worktree_flags(path);
+                ConflictFileDto {
+                    path: path.clone(),
+                    base: self.side_text(stages.base.as_deref()),
+                    ours: self.side_text(stages.ours.as_deref()),
+                    theirs: self.side_text(stages.theirs.as_deref()),
+                    binary,
+                    too_large,
+                }
+            })
+            .collect()
+    }
+
+    /// The modal's view of the path `conflict_open` loaded, while it is still
+    /// unmerged: stages as text plus the work-tree text (or the text
+    /// `conflict_save` last wrote).
+    fn conflict_file_view(&self) -> Option<ConflictFileViewDto> {
+        let path = self.conflict_open.as_deref()?;
+        if !self.unmerged().iter().any(|candidate| candidate == path) {
+            return None;
+        }
+        let stages = git::conflict_stages(&self.root, path);
+        let (binary, too_large, worktree) = self.worktree_flags(path);
+        let text = if binary || too_large {
+            None
+        } else {
+            self.conflict_text.clone().or(worktree)
+        };
+        Some(ConflictFileViewDto {
+            path: path.to_string(),
+            base: self.side_text(stages.base.as_deref()),
+            ours: self.side_text(stages.ours.as_deref()),
+            theirs: self.side_text(stages.theirs.as_deref()),
+            binary,
+            too_large,
+            text,
+        })
+    }
+
+    /// True when `path` is currently unmerged in the index.
+    fn is_unmerged(&self, path: &str) -> bool {
+        self.unmerged().iter().any(|candidate| candidate == path)
     }
 
     /// Refuses a writing action while a conflict or another git operation is
@@ -812,6 +929,11 @@ impl Session {
             Action::StashPop { index } => self.restore_stash(index, false),
             Action::StashApply { index } => self.restore_stash(index, true),
             Action::StashDrop { index } => {
+                if self.stash_conflict {
+                    return Err(Failure::conflict(
+                        "cannot drop a stash during its pop conflict · continue or abort first",
+                    ));
+                }
                 if index >= self.stashes.len() {
                     return Err(Failure::not_found(format!("no stash `stash@{{{index}}}`")));
                 }
@@ -1001,6 +1123,9 @@ impl Session {
             } => self.run_branch_operation("rebase", &source, &head, &source_id),
             Action::OperationContinue => self.continue_operation(),
             Action::OperationAbort => self.abort_operation(),
+            Action::ConflictOpen { path } => self.conflict_open(&path),
+            Action::ConflictResolve { path, choice } => self.conflict_resolve(&path, &choice),
+            Action::ConflictSave { path, text } => self.conflict_save(&path, text),
             Action::Stage { paths } => self.change_index(&paths, true),
             Action::Unstage { paths } => self.change_index(&paths, false),
             Action::Revert { paths } => self.discard(&paths),
@@ -1022,6 +1147,19 @@ impl Session {
                 context,
                 ignore_whitespace,
             } => {
+                // An unmerged path has no staged/worktree split to choose
+                // from: the diff is the work-tree file as it is (markers and
+                // all), the raw source for the conflict view, in both modes.
+                if self.is_unmerged(&path) {
+                    let (binary, too_large, text) = self.worktree_flags(&path);
+                    self.diff = Some(DiffDto {
+                        path,
+                        staged,
+                        text: text.unwrap_or_default(),
+                        truncated: binary || too_large,
+                    });
+                    return Ok(());
+                }
                 let file = self
                     .files
                     .iter()
@@ -1361,6 +1499,115 @@ impl Session {
         Ok(())
     }
 
+    /// `conflict_open`: loads one unmerged path for the modal. Refuses a path
+    /// that is not unmerged right now (400).
+    fn conflict_open(&mut self, path: &str) -> Result<(), Failure> {
+        if !self.is_unmerged(path) {
+            return Err(Failure::bad_request(format!(
+                "`{path}` is not a conflicted path"
+            )));
+        }
+        self.conflict_open = Some(path.to_string());
+        self.conflict_text = None;
+        Ok(())
+    }
+
+    /// `conflict_resolve`: stages one side (or both) of an unmerged path,
+    /// writes the work tree to match and leaves continuing or aborting to the
+    /// user. Allowed only while the path is unmerged and the file is text
+    /// within the limit.
+    fn conflict_resolve(&mut self, path: &str, choice: &str) -> Result<(), Failure> {
+        let choice = Choice::parse(choice).ok_or_else(|| {
+            Failure::bad_request(format!(
+                "unknown choice `{choice}` · expected ours, theirs or both"
+            ))
+        })?;
+        if !self.is_unmerged(path) {
+            return Err(Failure::bad_request(format!(
+                "`{path}` is not a conflicted path"
+            )));
+        }
+        let (binary, too_large, _) = self.worktree_flags(path);
+        if binary {
+            return Err(Failure::conflict(BINARY_MESSAGE));
+        }
+        if too_large {
+            return Err(Failure::conflict(
+                "file is larger than 2 MiB and cannot be resolved in the browser",
+            ));
+        }
+        let stages = git::conflict_stages(&self.root, path);
+        let ours = readable_side(self.side_content(stages.ours.as_deref()))?;
+        let theirs = readable_side(self.side_content(stages.theirs.as_deref()))?;
+        let base = self.side_text(stages.base.as_deref());
+        let resolved = resolution(ours.as_deref(), theirs.as_deref(), choice, base.as_deref());
+        git::stage_content(&self.root, path, resolved.as_deref()).map_err(git_failure)?;
+        if self.conflict_open.as_deref() == Some(path) {
+            self.conflict_open = None;
+            self.conflict_text = None;
+        }
+        self.after_conflict_change();
+        self.note(format!(
+            "{path}: {} übernommen und gestaged",
+            choice.as_str()
+        ));
+        Ok(())
+    }
+
+    /// `conflict_save`: writes the manually edited text to the work tree only
+    /// (a later `stage` or `conflict_resolve` decides what enters the index).
+    fn conflict_save(&mut self, path: &str, text: String) -> Result<(), Failure> {
+        if !git::safe_change_path(path) {
+            return Err(Failure::bad_request(format!(
+                "`{path}` is not a relative path inside the repository"
+            )));
+        }
+        if !self.is_unmerged(path) {
+            return Err(Failure::bad_request(format!(
+                "`{path}` is not a conflicted path"
+            )));
+        }
+        if text.len() > MAX_CONFLICT_BYTES {
+            return Err(Failure::conflict(
+                "file is larger than 2 MiB and cannot be resolved in the browser",
+            ));
+        }
+        let (binary, too_large, _) = self.worktree_flags(path);
+        if binary {
+            return Err(Failure::conflict(BINARY_MESSAGE));
+        }
+        if too_large {
+            return Err(Failure::conflict(
+                "file is larger than 2 MiB and cannot be resolved in the browser",
+            ));
+        }
+        let target = self.root.join(path);
+        if let Ok(meta) = std::fs::symlink_metadata(&target) {
+            if !meta.is_file() {
+                return Err(Failure::conflict(
+                    "refusing to overwrite a non-regular file · resolve it outside the browser",
+                ));
+            }
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| Failure::internal(format!("cannot write {path}: {error}")))?;
+        }
+        std::fs::write(&target, &text)
+            .map_err(|error| Failure::internal(format!("cannot write {path}: {error}")))?;
+        self.conflict_open = Some(path.to_string());
+        self.conflict_text = Some(text);
+        self.refresh_workspace();
+        Ok(())
+    }
+
+    /// After a resolution: the file list and the open operation follow git,
+    /// but a stash-pop flag stays until the user continues or aborts.
+    fn after_conflict_change(&mut self) {
+        self.refresh_workspace();
+        self.diff = None;
+    }
+
     /// `operation_abort`: aborts the open merge or rebase.
     fn abort_operation(&mut self) -> Result<(), Failure> {
         let Some(state) = git::operation_state(&self.root) else {
@@ -1443,6 +1690,10 @@ impl Session {
         self.branches = git::branches(&self.root);
         self.files = git::changes(&self.root);
         self.operation = git::operation_state(&self.root);
+        if !self.is_unmerged(&self.conflict_open.clone().unwrap_or_default()) {
+            self.conflict_open = None;
+            self.conflict_text = None;
+        }
         let gone = self
             .diff
             .as_ref()
@@ -1578,6 +1829,20 @@ fn discard_note(discarded: usize, skipped: usize) -> String {
         format!("{skipped} übersprungen")
     };
     format!("{files} verworfen, {skipped}")
+}
+
+/// A chosen side that exists but cannot be read as text (binary, too large)
+/// must never be mistaken for an absent side: absent means deletion, an
+/// unreadable side must refuse the resolution instead of dropping content.
+fn readable_side(view: Option<ContentView>) -> Result<Option<String>, Failure> {
+    match view {
+        None => Ok(None),
+        Some(ContentView::Text { text, .. }) => Ok(Some(text)),
+        Some(ContentView::Binary) => Err(Failure::conflict(BINARY_MESSAGE)),
+        Some(ContentView::TooLarge) => Err(Failure::conflict(
+            "file is larger than 2 MiB and cannot be resolved in the browser",
+        )),
+    }
 }
 
 /// git that could not even be started is a server problem (500); everything
