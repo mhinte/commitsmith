@@ -47,8 +47,13 @@ export function conflictActions(conflict: ConflictDto): {
 }
 
 /** A stash push needs at least one changed/untracked file. */
-export function stashPushEnabled(fileCount: number, conflict: boolean, busy: boolean): boolean {
-  return fileCount > 0 && !conflict && !busy;
+export function stashPushEnabled(
+  fileCount: number,
+  conflict: boolean,
+  busy: boolean,
+  bisecting = false,
+): boolean {
+  return fileCount > 0 && !conflict && !busy && !bisecting;
 }
 
 /** Trimmed message or null, so the server gets no empty `-m`. */

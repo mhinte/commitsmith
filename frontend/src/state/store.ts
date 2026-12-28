@@ -9,8 +9,10 @@ import {
   tokenValue,
   type Action,
   type Basis,
+  type BisectVerdict,
   type ConflictChoice,
   type ConflictFileDto,
+  type HistoryEntryDto,
   type FormDto,
   type GitConfigDto,
   type MergePreviewDto,
@@ -48,6 +50,15 @@ import {
 } from "../features/diff/prefs";
 import type { FileScope } from "../features/files/fileList";
 import { conflictActions } from "../features/git/helpers";
+import {
+  bisectActive,
+  bisectMarkAction,
+  bisectResetAction,
+  bisectSkipAction,
+  bisectStartAction,
+  bisectStartBlocker,
+  bisectStartText,
+} from "../features/git/bisect";
 import { canResolve, nextConflictPath } from "../features/git/conflict";
 import { conflictFileKey, conflictPaths } from "../features/git/paths";
 import { toast } from "../features/toasts/toasts";
@@ -195,6 +206,10 @@ export interface State {
   conflictReturnFocus: string | null;
   /** Which banner asked "Konflikte abbrechen?": the operation or the conflict one. */
   conflictAbort: "operation" | "conflict" | null;
+  /** "Bisect beenden?" before bisect_reset (from the banner or the result). */
+  bisectResetConfirm: boolean;
+  /** "Bisect starten?" for a History commit used as good (bad = HEAD). */
+  bisectStartConfirm: { id: string; shortId: string; badShortId: string } | null;
 }
 
 const initialThemeMode = readThemeMode();
@@ -268,6 +283,8 @@ export const state: State = {
   conflictDraft: null,
   conflictReturnFocus: null,
   conflictAbort: null,
+  bisectResetConfirm: false,
+  bisectStartConfirm: null,
 };
 
 let rerender: () => void = () => {};
@@ -543,6 +560,8 @@ async function openRepoNow(path: string): Promise<void> {
     state.conflictDraft = null;
     state.conflictReturnFocus = null;
     state.conflictAbort = null;
+    state.bisectResetConfirm = false;
+    state.bisectStartConfirm = null;
     previewSeq += 1;
     state.previewDialog = null;
     state.preview = null;
@@ -1027,6 +1046,9 @@ function requestPreview(wizard: BranchWizardState, seq: number): void {
 }
 
 export function openBranchWizard(): void {
+  if (bisectActive(state.snapshot)) {
+    return;
+  }
   state.menu = null;
   state.pendingFocus = null;
   const wizard = emptyBranchWizard();
@@ -1507,6 +1529,140 @@ export function storeActionActive(): boolean {
   return actionActive;
 }
 
+// --- Bisect (R9) ------------------------------------------------------------
+
+/** Focus target after a bisect action: the banner's next sensible control
+ * (Gut while running, Beenden for a result, the current section otherwise),
+ * or the given fallback when the request failed.
+ */
+function bisectFocusAfterAnswer(fallback: string | null = null): string {
+  const bisect = state.snapshot?.bisect ?? null;
+  if (bisect) {
+    return bisect.running ? "bisect:good" : "bisect:reset";
+  }
+  if (state.error && fallback) {
+    return fallback;
+  }
+  return `nav:${state.view}`;
+}
+
+/**
+ * Gut / Schlecht: marks the checked-out commit and lets git pick the next
+ * one. The server's note ("gut: <short> · noch ~N Schritte" or "erster
+ * schlechter Commit: ...") is toasted through the snapshot's message_id.
+ */
+export function bisectMark(verdict: BisectVerdict): void {
+  const snapshot = state.snapshot;
+  if (!snapshot || state.busy > 0 || !snapshot.bisect?.running) {
+    return;
+  }
+  void act(bisectMarkAction(verdict)).then(() => {
+    state.pendingFocus = bisectFocusAfterAnswer();
+    requestRender();
+  });
+}
+
+/** Überspringen: "git bisect skip" for a commit that cannot be tested. */
+export function bisectSkip(): void {
+  const snapshot = state.snapshot;
+  if (!snapshot || state.busy > 0 || !snapshot.bisect?.running) {
+    return;
+  }
+  void act(bisectSkipAction()).then(() => {
+    state.pendingFocus = bisectFocusAfterAnswer();
+    requestRender();
+  });
+}
+
+/** Beenden of the banner: always asks first ("Bisect beenden?"). */
+export function askBisectReset(): void {
+  if (!bisectActive(state.snapshot) || state.busy > 0) {
+    return;
+  }
+  state.menu = null;
+  state.pendingFocus = null;
+  state.bisectResetConfirm = true;
+  requestRender();
+}
+
+export function cancelBisectReset(): void {
+  const wasVisible = bisectActive(state.snapshot);
+  state.bisectResetConfirm = false;
+  state.pendingFocus = wasVisible ? "bisect:reset" : `nav:${state.view}`;
+  requestRender();
+}
+
+/** "Bisect beenden" confirm: bisect_reset returns to the original branch. */
+export function confirmBisectReset(): void {
+  if (!state.bisectResetConfirm) {
+    return;
+  }
+  state.bisectResetConfirm = false;
+  state.pendingFocus = "bisect:reset";
+  void act(bisectResetAction()).then(() => {
+    state.pendingFocus = bisectFocusAfterAnswer();
+    requestRender();
+  });
+}
+
+/** The HEAD short id the start dialog names as bad; HEAD is entries[0]. */
+function headShortId(): string {
+  const head = state.snapshot?.history.entries[0] ?? null;
+  return head?.short_id ?? "HEAD";
+}
+
+/**
+ * "Diesen Commit als gut testen" (History detail): captures the selected
+ * commit and HEAD, then asks in the confirmation modal.
+ */
+export function askBisectStart(entry: HistoryEntryDto): void {
+  const snapshot = state.snapshot;
+  if (!snapshot || state.busy > 0 || !entry.id) {
+    return;
+  }
+  const blocker = bisectStartBlocker(snapshot);
+  if (blocker) {
+    recordError(new Error(blocker));
+    return;
+  }
+  state.menu = null;
+  state.pendingFocus = null;
+  state.bisectStartConfirm = {
+    id: entry.id,
+    shortId: entry.short_id || entry.id,
+    badShortId: headShortId(),
+  };
+  requestRender();
+}
+
+export function cancelBisectStart(): void {
+  const pending = state.bisectStartConfirm;
+  state.bisectStartConfirm = null;
+  state.pendingFocus = pending ? `history:${pending.id}` : null;
+  requestRender();
+}
+
+/** "Bisect starten": bisect_start { good: selected, bad: HEAD }. */
+export function confirmBisectStart(): void {
+  const pending = state.bisectStartConfirm;
+  if (!pending) {
+    return;
+  }
+  state.bisectStartConfirm = null;
+  const bad = state.snapshot?.history.entries[0]?.id ?? "HEAD";
+  state.pendingFocus = `history:${pending.id}`;
+  void act(bisectStartAction(pending.id, bad)).then(() => {
+    state.pendingFocus = bisectFocusAfterAnswer(state.error ? `history:${pending.id}` : null);
+    requestRender();
+  });
+}
+
+/** The confirmation text of the open start dialog (see bisectStartText). */
+export function bisectStartConfirmText(): string {
+  const pending = state.bisectStartConfirm;
+  return pending ? bisectStartText(pending.shortId, pending.badShortId) : "";
+}
+
 // --- Git tools: amend, stash, cherry-pick, undo/reset, conflict -------------
 
 /** The composer draft, with not-yet-sent typed text taking precedence. */
@@ -1585,7 +1741,7 @@ export function setStashUntracked(value: boolean): void {
 }
 
 export function pushStash(): void {
-  if (!state.snapshot) {
+  if (!state.snapshot || bisectActive(state.snapshot)) {
     return;
   }
   void act({
@@ -1628,7 +1784,7 @@ export function confirmStashDrop(): void {
 }
 
 export function askCherryPick(id: string, shortId: string): void {
-  if (!id || state.snapshot?.conflict) {
+  if (!id || state.snapshot?.conflict || bisectActive(state.snapshot)) {
     return;
   }
   state.menu = null;
@@ -1657,7 +1813,7 @@ export function confirmCherryPick(): void {
 }
 
 export function askUndo(): void {
-  if (!state.snapshot || state.snapshot.conflict) {
+  if (!state.snapshot || state.snapshot.conflict || bisectActive(state.snapshot)) {
     return;
   }
   state.menu = null;
@@ -1679,7 +1835,7 @@ export function confirmUndo(): void {
 }
 
 export function openResetDialog(entry: ReflogEntryDto): void {
-  if (!entry.id || state.snapshot?.conflict) {
+  if (!entry.id || state.snapshot?.conflict || bisectActive(state.snapshot)) {
     return;
   }
   state.menu = null;

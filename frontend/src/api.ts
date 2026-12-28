@@ -332,6 +332,37 @@ export interface MergePreviewDto {
 
 export type ResetMode = "soft" | "mixed" | "hard";
 
+/** The commit git bisect is at right now (checked out while bisecting). */
+export interface CurrentCommitDto {
+  id: string;
+  short_id: string;
+  summary: string;
+}
+
+/** Short facts of the first bad commit, the result of a finished bisect. */
+export interface ShortCommitDto {
+  id: string;
+  short_id: string;
+  summary: string;
+}
+
+/**
+ * A bisect in progress, or its result waiting for `bisect_reset`. Present
+ * while git's BISECT_* markers exist; derived from them, not from a session
+ * flag, so a bisect started outside the session is seen too.
+ */
+export interface BisectDto {
+  running: boolean;
+  /** The branch/commit the bisect started on (from BISECT_START). */
+  original: string | null;
+  current: CurrentCommitDto | null;
+  /** "noch ~N Schritte" when git said so; null after a restart. */
+  steps_left: number | null;
+  first_bad: ShortCommitDto | null;
+}
+
+export type BisectVerdict = "good" | "bad";
+
 export interface Snapshot {
   revision: number;
   version: string;
@@ -362,6 +393,8 @@ export interface Snapshot {
   conflict_file?: ConflictFileDto | null;
   /** Last dry-run preview sent by branch_preview, cleared by other actions. */
   preview?: MergePreviewDto | null;
+  /** Bisect running or waiting for reset; absent/None when no bisect runs. */
+  bisect?: BisectDto | null;
   amending: boolean;
   /** True while the draft has no user-written content (seeded footer aside). */
   draft_empty?: boolean;
@@ -425,6 +458,10 @@ export type Action =
   | { action: "amend_cancel" }
   | { action: "undo_last" }
   | { action: "reset_to"; id: string; mode: ResetMode }
+  | { action: "bisect_start"; good: string; bad: string }
+  | { action: "bisect_mark"; verdict: BisectVerdict }
+  | { action: "bisect_skip" }
+  | { action: "bisect_reset" }
   | { action: "refresh" };
 
 const TOKEN_KEY = "commitsmith.token" as const;

@@ -6,10 +6,12 @@ import { arrowsMoveRows, h } from "../dom";
 import type { Basis, HistoryEntryDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
 import { diffView } from "../features/diff/view";
+import { bisectActive, bisectLockHint, bisectStartBlocker } from "../features/git/bisect";
 import { filterEntries } from "../features/history/search";
 import { entryLabel } from "../format";
 import {
   act,
+  askBisectStart,
   askCherryPick,
   askUndo,
   diffOptions,
@@ -32,6 +34,9 @@ function entryDetail(snapshot: Snapshot, entry: HistoryEntryDto | null): HTMLEle
   const fact = (label: string, value: string) =>
     h("div", { class: "fact" }, h("span", { class: "fact-label" }, label), h("span", { class: "fact-value" }, value));
   const detail = snapshot.commit?.id === entry.id ? snapshot.commit : null;
+  const bisecting = bisectActive(snapshot);
+  const startBlocker = bisectStartBlocker(snapshot);
+  const headShort = snapshot.history.entries[0]?.short_id ?? "HEAD";
   const children: (HTMLElement | null)[] = [
     h("div", { class: "commit-header" }, header),
     fact("Datum", entry.date),
@@ -43,13 +48,26 @@ function entryDetail(snapshot: Snapshot, entry: HistoryEntryDto | null): HTMLEle
         "button",
         {
           "data-focus": "commit:cherry-pick",
-          disabled: snapshot.conflict != null || state.busy > 0,
-          title: snapshot.conflict
-            ? "Konflikt lösen oder abbrechen"
-            : "Diesen Commit als neuen Commit auf HEAD anwenden",
+          disabled: snapshot.conflict != null || bisecting || state.busy > 0,
+          title: bisectLockHint(
+            snapshot.conflict
+              ? "Konflikt lösen oder abbrechen"
+              : "Diesen Commit als neuen Commit auf HEAD anwenden",
+            bisecting,
+          ),
           onclick: () => askCherryPick(entry.id, entry.short_id),
         },
         "Auf HEAD anwenden",
+      ),
+      h(
+        "button",
+        {
+          "data-focus": "bisect:start-good",
+          disabled: startBlocker !== null || state.busy > 0,
+          title: startBlocker ?? `Diesen Commit als gut testen — HEAD (${headShort}) gilt als schlecht`,
+          onclick: () => askBisectStart(entry),
+        },
+        "Diesen Commit als gut testen",
       ),
     ),
   ];
@@ -292,7 +310,8 @@ function tagSection(snapshot: Snapshot): HTMLElement | null {
 
 function reflogPanel(snapshot: Snapshot): HTMLElement {
   const entries = snapshot.reflog ?? [];
-  const disabled = snapshot.conflict != null || state.busy > 0;
+  const bisecting = bisectActive(snapshot);
+  const disabled = snapshot.conflict != null || bisecting || state.busy > 0;
   const list = h("div", { class: "list reflog-list", "aria-label": "Reflog" });
   for (const entry of entries) {
     list.append(
@@ -308,7 +327,7 @@ function reflogPanel(snapshot: Snapshot): HTMLElement {
             class: "mini",
             "data-focus": `reflog:reset:${entry.id}`,
             disabled,
-            title: "Branch auf diesen Stand zurücksetzen",
+            title: bisectLockHint("Branch auf diesen Stand zurücksetzen", bisecting),
             onclick: () => openResetDialog(entry),
           },
           "hierher",
@@ -424,6 +443,7 @@ export function historyView(snapshot: Snapshot): HTMLElement {
     );
   }
 
+  const bisecting = bisectActive(snapshot);
   const undoRow = h(
     "div",
     { class: "row history-actions" },
@@ -431,10 +451,13 @@ export function historyView(snapshot: Snapshot): HTMLElement {
       "button",
       {
         "data-focus": "history:undo",
-        disabled: snapshot.conflict != null || state.busy > 0,
-        title: snapshot.conflict
-          ? "Konflikt lösen oder abbrechen"
-          : "Letzten Commit weich zurücknehmen (reset --soft HEAD~1)",
+        disabled: snapshot.conflict != null || bisecting || state.busy > 0,
+        title: bisectLockHint(
+          snapshot.conflict
+            ? "Konflikt lösen oder abbrechen"
+            : "Letzten Commit weich zurücknehmen (reset --soft HEAD~1)",
+          bisecting,
+        ),
         onclick: askUndo,
       },
       "Letzten Commit rückgängig",

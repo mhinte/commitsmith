@@ -15,6 +15,7 @@ import {
   type FileScope,
 } from "../features/files/fileList";
 import { conflictResolveKey } from "../features/git/paths";
+import { bisectActive, BISECT_COMMIT_BAR_HINT, bisectLockHint } from "../features/git/bisect";
 import { previewText, footerHint, typeLabel } from "../format";
 import {
   act,
@@ -137,6 +138,7 @@ function commitBar(snapshot: Snapshot): HTMLElement {
   const amending = snapshot.amending === true;
   const headPushed = snapshot.head_pushed === true;
   const conflict = snapshot.conflict != null;
+  const bisecting = bisectActive(snapshot);
 
   const amendBanner = amending
     ? h(
@@ -150,6 +152,15 @@ function commitBar(snapshot: Snapshot): HTMLElement {
             ? "HEAD ist bereits gepusht — Amend/Undo schreibt Historie um"
             : "Der nächste Commit ersetzt HEAD.",
         ),
+      )
+    : null;
+
+  const bisectHint = bisecting
+    ? h(
+        "div",
+        { class: "banner warning bisect-lock-hint", role: "status" },
+        h("span", { class: "chip sev-warning" }, "Bisect"),
+        h("span", { class: "grow" }, BISECT_COMMIT_BAR_HINT),
       )
     : null;
 
@@ -174,10 +185,11 @@ function commitBar(snapshot: Snapshot): HTMLElement {
       "button",
       {
         "data-focus": "commit:amend",
-        disabled: amending || conflict || state.busy > 0,
-        title: conflict
-          ? "Konflikt lösen oder abbrechen"
-          : "Nachricht von HEAD laden und beim Commit ersetzen",
+        disabled: amending || conflict || bisecting || state.busy > 0,
+        title: bisectLockHint(
+          conflict ? "Konflikt lösen oder abbrechen" : "Nachricht von HEAD laden und beim Commit ersetzen",
+          bisecting,
+        ),
         onclick: askAmend,
       },
       "Amend",
@@ -208,8 +220,8 @@ function commitBar(snapshot: Snapshot): HTMLElement {
       {
         class: "primary",
         "data-focus": "commit:commit",
-        disabled: conflict || state.busy > 0,
-        title: conflict ? "Konflikt lösen oder abbrechen" : undefined,
+        disabled: conflict || bisecting || state.busy > 0,
+        title: bisectLockHint(conflict ? "Konflikt lösen oder abbrechen" : undefined, bisecting),
         onclick: () => void act({ action: "commit" }),
       },
       amending ? "Amendieren" : "Commit",
@@ -223,6 +235,7 @@ function commitBar(snapshot: Snapshot): HTMLElement {
     h("div", { class: "row" }, detailsToggle),
     details,
     amendBanner,
+    bisectHint,
     actions,
     h("div", { class: "commit-hints" }, h("span", { class: "hint" }, `scope: ${scopeHint}`)),
   );
