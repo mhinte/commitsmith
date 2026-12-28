@@ -160,6 +160,47 @@ export interface ReposDto {
   message: string | null;
 }
 
+/** The effective settings (defaults + user config + project config). */
+export interface SettingsValues {
+  author: string;
+  user: string;
+  prefix: string;
+  profile: string;
+  scopes: string[];
+  ticket_prefix: string;
+  reference: string;
+  branch_template: string;
+  emoji: boolean;
+  co_author: boolean;
+  co_author_name: string;
+  max_subject: number;
+  recommended_subject: number;
+  release_tag_prefix: string;
+  release_base_branch: string;
+  history_depth: number;
+}
+
+export type SettingsField = keyof SettingsValues;
+
+export type SettingsEditable = Record<SettingsField, boolean> & { repos: boolean };
+
+export interface SettingsDto {
+  values: SettingsValues;
+  editable: SettingsEditable;
+  overridden: string[];
+  project_file: string | null;
+  user_config: string;
+  repos: RepoEntryDto[];
+  repos_locked: boolean;
+  repos_lock_reason: string | null;
+}
+
+/** Answer of POST /api/settings and POST /api/repos/remove. */
+export interface SettingsResponse {
+  settings: SettingsDto;
+  snapshot: Snapshot | null;
+}
+
 export interface BrowseEntryDto {
   name: string;
   path: string;
@@ -298,6 +339,11 @@ export const api = {
   snapshot: () => request<Snapshot>("GET", "/api/snapshot"),
   open: (repo: string) => request<Snapshot>("POST", "/api/open", { repo }),
   action: (action: Action) => request<Snapshot>("POST", "/api/action", action),
+  settings: () => request<SettingsDto>("GET", "/api/settings"),
+  saveSettings: (patch: Partial<SettingsValues>) =>
+    request<SettingsResponse>("POST", "/api/settings", { patch }),
+  removeRepo: (path: string) =>
+    request<SettingsResponse>("POST", "/api/repos/remove", { path }),
 };
 
 export function messageOf(error: unknown): string {

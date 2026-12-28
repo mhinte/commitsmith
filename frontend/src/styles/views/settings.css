@@ -1,0 +1,99 @@
+/* Settings page: repo list on top, config sections in two columns, footer. */
+
+.settings-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 1100px;
+  min-width: 0;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.settings-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.settings-banner {
+  white-space: pre-wrap;
+}
+
+.settings-notice {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.repo-list {
+  margin-top: var(--space-2);
+}
+
+.repo-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.repo-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.repo-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.repo-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.repo-path {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.settings-repo-actions {
+  margin-top: var(--space-2);
+}
+
+.settings-number {
+  width: 12ch;
+}
+
+.settings-check {
+  gap: var(--space-1);
+  min-height: 30px;
+}
+
+.settings-check input[type="checkbox"] {
+  width: auto;
+  flex: none;
+}
+
+.settings-actions {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 900px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}

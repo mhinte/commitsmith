@@ -10,12 +10,14 @@ import "./styles/views/diff.css";
 import "./styles/views/branches.css";
 import "./styles/views/history.css";
 import "./styles/views/picker.css";
+import "./styles/views/settings.css";
 
 import { render } from "./app";
 import { closePicker, pickerOpen } from "./features/browser/picker";
 import {
   applySystemTheme,
   boot,
+  cancelRemoveRepo,
   closeCommitPreview,
   closeMenu,
   closeReleasePreview,
@@ -50,6 +52,9 @@ document.addEventListener("keydown", (event) => {
   } else if (state.tagConfirm !== null) {
     event.preventDefault();
     closeTagConfirm();
+  } else if (state.removeConfirm !== null) {
+    event.preventDefault();
+    cancelRemoveRepo();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();

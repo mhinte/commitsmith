@@ -1,5 +1,6 @@
 // The shell: top bar (repo, branch, theme and overflow menu) and the sidebar
-// with the three sections. Both read the shared state and request a redraw.
+// with the four sections (settings stays reachable without a session). Both
+// read the shared state and request a redraw.
 
 import { h } from "../dom";
 import { logoMark } from "../assets/mark";
@@ -10,6 +11,7 @@ import {
   act,
   closeMenu,
   openRepo,
+  openSettings,
   openTokenDialog,
   requestRender,
   setTheme,
@@ -178,6 +180,7 @@ export function sidebar(): HTMLElement {
     ["commit", "Commit", "✎"],
     ["branches", "Branches", "⎇"],
     ["history", "History", "◷"],
+    ["settings", "Einstellungen", "⚙"],
   ];
   return h(
     "nav",
@@ -190,8 +193,12 @@ export function sidebar(): HTMLElement {
           "data-focus": `nav:${view}`,
           "aria-label": label,
           title: label,
-          disabled: !state.snapshot,
+          disabled: view !== "settings" && !state.snapshot,
           onclick: () => {
+            if (view === "settings") {
+              openSettings();
+              return;
+            }
             state.view = view;
             state.menu = null;
             requestRender();

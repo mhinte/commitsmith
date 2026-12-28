@@ -7,12 +7,14 @@ import { pickerView } from "./features/browser/picker";
 import { tokenDialogView } from "./features/token/tokenDialog";
 import { commitPreviewDialog } from "./features/commit/previewDialog";
 import { releasePreviewDialog } from "./features/release/previewDialog";
+import { removeRepoDialog } from "./features/settings/removeDialog";
 import { tagConfirmDialog } from "./features/tags/confirmDialog";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
 import { branchesView } from "./views/BranchesView";
 import { commitView } from "./views/CommitView";
 import { historyView } from "./views/HistoryView";
+import { settingsView } from "./views/SettingsView";
 
 const root = document.querySelector<HTMLElement>("#app");
 if (!root) {
@@ -51,7 +53,8 @@ export function render(): void {
     state.tokenDialog ||
     state.commitPreview ||
     state.releasePreview ||
-    state.tagConfirm !== null;
+    state.tagConfirm !== null ||
+    state.removeConfirm !== null;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -99,7 +102,10 @@ export function render(): void {
       ),
     );
   }
-  if (!state.snapshot) {
+  if (state.view === "settings") {
+    // The settings page is reachable without an open session.
+    main.append(settingsView());
+  } else if (!state.snapshot) {
     const message =
       state.repos !== null && state.repos.length === 0
         ? `${state.reposMessage ?? "no repositories configured"} — wähle eins über „Repo wählen…“.`
@@ -166,6 +172,13 @@ export function render(): void {
   } else if (state.tagConfirm !== null) {
     app.append(tagConfirmDialog());
     const close = app.querySelector<HTMLElement>('[data-focus="tag-confirm:close"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (close && !inside) {
+      close.focus({ preventScroll: true });
+    }
+  } else if (state.removeConfirm !== null) {
+    app.append(removeRepoDialog());
+    const close = app.querySelector<HTMLElement>('[data-focus="repo-remove:close"]');
     const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
     if (close && !inside) {
       close.focus({ preventScroll: true });
