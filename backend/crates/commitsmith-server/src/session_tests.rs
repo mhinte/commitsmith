@@ -1937,7 +1937,9 @@ fn stash_push_lists_applies_pops_and_drops_with_notes() {
     assert_eq!(applied.message.as_deref(), Some("applied stash@{0}"));
     assert_eq!(applied.stashes.len(), 1, "apply keeps the entry");
     assert_eq!(
-        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "changed\n"
     );
 
@@ -1959,7 +1961,12 @@ fn stash_push_lists_applies_pops_and_drops_with_notes() {
     let popped = session.apply(Action::StashPop { index: 0 }).unwrap();
     assert_eq!(popped.message.as_deref(), Some("popped stash@{0}"));
     assert!(popped.stashes.is_empty());
-    assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("b.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "b\n"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -2455,7 +2462,9 @@ fn cherry_pick_conflict_offers_continue_only_after_staging_and_abort_works() {
     assert_eq!(aborted.message.as_deref(), Some("cherry-pick aborted"));
     assert_eq!(head_of(&dir), before);
     assert_eq!(
-        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "main\n"
     );
     let _ = std::fs::remove_dir_all(dir);
