@@ -41,6 +41,11 @@ export function filterFiles(files: FileDto[], scope: FileScope, query: string): 
   });
 }
 
+/** Paths with a working-tree change: the only rows "Verwerfen" may touch. */
+export function discardablePaths(files: FileDto[]): string[] {
+  return files.filter((file) => file.worktree !== null).map((file) => file.path);
+}
+
 /** `dir/` and `name` of a path; the directory keeps its separator. */
 export function splitPath(path: string): [string, string] {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));

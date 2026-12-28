@@ -120,6 +120,32 @@
   margin-bottom: var(--space-2);
 }
 
+/* Destructive actions stay quiet in the list; the dialog carries the warning. */
+.discard-action {
+  color: var(--danger);
+}
+
+.discard-action:hover:not(:disabled) {
+  border-color: var(--danger);
+}
+
+.discard-summary code {
+  overflow-wrap: anywhere;
+}
+
+.discard-paths {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 30vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.discard-paths li + li {
+  margin-top: 2px;
+}
+
 .file-list {
   max-height: 60vh;
   overflow-y: auto;

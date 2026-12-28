@@ -393,7 +393,11 @@ pub fn checkout(root: &Path, name: &str) -> Result<(), GitError> {
 }
 
 /// Creates `name` at `HEAD` and switches to it.
+///
+/// The name passes the same safety check as every branch handed to git: no
+/// leading dash, no whitespace or control characters, no `..`, and a valid ref.
 pub fn create_branch(root: &Path, name: &str) -> Result<(), GitError> {
+    check_branch_name(root, name)?;
     process::git(root, &["checkout", "-b", name]).map(|_| ())
 }
 
@@ -402,9 +406,54 @@ pub fn has_head(root: &Path) -> bool {
     process::succeeds(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
 }
 
+/// True when `path` is a relative path a discard may touch: non-empty, not
+/// absolute, no `..` and no `.` or root components. Paths come from
+/// `git status`, so a valid one is always a run of plain names.
+pub fn safe_change_path(path: &str) -> bool {
+    use std::path::Component;
+
+    if path.is_empty() || path.ends_with('/') || path.ends_with('\\') {
+        return false;
+    }
+    let mut any = false;
+    for component in Path::new(path).components() {
+        if !matches!(component, Component::Normal(_)) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// Discards the work-tree change of one file from the status list.
+///
+/// Untracked files are removed without recursion: a symlink removes only the
+/// link and a directory is not a file, so `remove_file` refuses it. Tracked
+/// files are restored from the index (`git restore --`) so whatever is staged
+/// stays staged; the origin of a rename is never passed. Returns `false` when
+/// there is nothing in the work tree to discard (an index-only change).
+pub fn discard(root: &Path, file: &ChangedFile) -> Result<bool, GitError> {
+    if !safe_change_path(&file.path) {
+        return Err(GitError::invalid_state(format!(
+            "unsafe path `{}`",
+            file.path
+        )));
+    }
+    if file.worktree.is_none() {
+        return Ok(false);
+    }
+    if file.index.is_none() && file.worktree == Some(FileState::Untracked) {
+        std::fs::remove_file(root.join(&file.path))
+            .map_err(|error| GitError::io(format!("removing {}", file.path), error))?;
+        return Ok(true);
+    }
+    process::git(root, &["--literal-pathspecs", "restore", "--", &file.path])?;
+    Ok(true)
+}
+
 /// Stages the given paths (`add -A`: both sides of a move, deletions too).
 pub fn stage(root: &Path, paths: &[String]) -> Result<(), GitError> {
-    let mut args = vec!["add", "-A", "--"];
+    let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
     args.extend(paths.iter().map(String::as_str));
     process::git(root, &args).map(|_| ())
 }
@@ -417,9 +466,9 @@ pub fn stage(root: &Path, paths: &[String]) -> Result<(), GitError> {
 /// `rm --cached` takes the path out of the index.
 pub fn unstage(root: &Path, paths: &[String]) -> Result<(), GitError> {
     let mut args: Vec<&str> = if has_head(root) {
-        vec!["reset", "-q"]
+        vec!["--literal-pathspecs", "reset", "-q"]
     } else {
-        vec!["rm", "--cached", "-r", "-q"]
+        vec!["--literal-pathspecs", "rm", "--cached", "-r", "-q"]
     };
     args.push("--");
     args.extend(paths.iter().map(String::as_str));

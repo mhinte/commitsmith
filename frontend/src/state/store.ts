@@ -16,6 +16,12 @@ import {
   type Snapshot,
 } from "../api";
 import type { PickerState } from "../features/browser/pickerState";
+import {
+  emptyBranchWizard,
+  suggestBranchAction,
+  type BranchWizardField,
+  type BranchWizardState,
+} from "../features/branches/wizard";
 import { buildPatch, newDraft, type SettingsDraft } from "../features/settings/draft";
 import {
   buildGitPatch,
@@ -129,6 +135,10 @@ export interface State {
   remotePush: { branch: string; upstream: string | null } | null;
   /** Path of the repository waiting for the remove confirmation. */
   removeConfirm: string | null;
+  /** Working-tree paths waiting for the discard confirmation. */
+  discardConfirm: { paths: string[]; batch: boolean } | null;
+  /** The branch wizard: open with these fields, null while closed. */
+  branchWizard: BranchWizardState | null;
 }
 
 const initialThemeMode = readThemeMode();
@@ -186,6 +196,8 @@ export const state: State = {
   remoteBusy: false,
   remotePush: null,
   removeConfirm: null,
+  discardConfirm: null,
+  branchWizard: null,
 };
 
 let rerender: () => void = () => {};
@@ -841,6 +853,111 @@ export function confirmRemotePush(): void {
   state.remotePush = null;
   state.pendingFocus = "branch:push";
   void remoteOperation(() => api.remotePush(), "Push abgeschlossen.");
+}
+
+// --- Discard working-tree changes -------------------------------------------
+
+function discardFocus(pending: { paths: string[]; batch: boolean }): string {
+  return pending.batch ? "files:discard-all" : `file:discard:${pending.paths[0]}`;
+}
+
+/** Opens the confirmation for one file or for a batch of working-tree paths. */
+export function askDiscard(paths: string[], batch = paths.length !== 1): void {
+  const unique = [...new Set(paths.filter((path) => path.length > 0))];
+  if (unique.length === 0) {
+    return;
+  }
+  state.menu = null;
+  state.pendingFocus = null;
+  state.discardConfirm = { paths: unique, batch: batch || unique.length > 1 };
+  requestRender();
+}
+
+export function cancelDiscard(): void {
+  const pending = state.discardConfirm;
+  state.discardConfirm = null;
+  state.pendingFocus = pending ? discardFocus(pending) : null;
+  requestRender();
+}
+
+/**
+ * Sends the revert for the captured paths; the snapshot's note becomes the
+ * toast through the usual message_id path. The trigger may disappear with the
+ * discarded row, so the stable file filter takes the keyboard afterwards.
+ */
+export function confirmDiscard(): void {
+  const pending = state.discardConfirm;
+  if (!pending || pending.paths.length === 0) {
+    return;
+  }
+  state.discardConfirm = null;
+  void act({ action: "revert", paths: pending.paths }).then(() => {
+    state.pendingFocus = "file-filter";
+    requestRender();
+  });
+}
+
+// --- Branch wizard ----------------------------------------------------------
+
+/** Bumped per wizard open/field change; stale preview responses are dropped. */
+let wizardSeq = 0;
+
+function clearWizardPreview(): void {
+  if (state.snapshot) {
+    state.snapshot.branch_preview = null;
+  }
+}
+
+function requestPreview(wizard: BranchWizardState, seq: number): void {
+  clearWizardPreview();
+  requestRender();
+  void act(suggestBranchAction(wizard)).then(() => {
+    if (seq !== wizardSeq || state.error) {
+      // A newer input, a failed request or no session: never offer a name
+      // that was computed for different fields.
+      clearWizardPreview();
+      requestRender();
+    }
+  });
+}
+
+export function openBranchWizard(): void {
+  state.menu = null;
+  state.pendingFocus = null;
+  const wizard = emptyBranchWizard();
+  state.branchWizard = wizard;
+  wizardSeq += 1;
+  // An earlier open may have left a preview behind; an empty description clears it.
+  requestPreview(wizard, wizardSeq);
+}
+
+export function closeBranchWizard(): void {
+  state.branchWizard = null;
+  state.pendingFocus = "branch:wizard";
+  requestRender();
+}
+
+export function setBranchWizardField(field: BranchWizardField, value: string): void {
+  const wizard = state.branchWizard;
+  if (!wizard) {
+    return;
+  }
+  const updated = { ...wizard, [field]: value };
+  state.branchWizard = updated;
+  wizardSeq += 1;
+  requestPreview(updated, wizardSeq);
+}
+
+/** Creates the previewed branch and resets the wizard. */
+export function confirmBranchWizard(): void {
+  const wizard = state.branchWizard;
+  const name = state.snapshot?.branch_preview?.name ?? null;
+  if (!wizard || !name || state.error) {
+    return;
+  }
+  state.branchWizard = null;
+  state.pendingFocus = "branch:wizard";
+  void act({ action: "create_branch", name });
 }
 
 export function setTheme(mode: ThemeMode): void {
