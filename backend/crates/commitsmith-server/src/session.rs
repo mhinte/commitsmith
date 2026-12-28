@@ -27,9 +27,9 @@ use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
     self, Action, BasisDto, BasisState, BranchPreviewDto, CommitDetailDto, CommitFileDto,
-    ConfigDto, ConflictDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto,
-    ReflogEntryDto, RepoDto, SettingsDto, SettingsEditableDto, SettingsPatchDto, SettingsValuesDto,
-    Snapshot, StashDto, TypeDto,
+    ConfigDto, ConflictDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto,
+    MergePreviewDto, OperationDto, PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto,
+    SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, StashDto, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -127,6 +127,11 @@ pub struct Session {
     /// stash pop conflict, so the session keeps the flag until it is resolved
     /// or aborted.
     stash_conflict: bool,
+    /// The open merge or rebase, read from git markers on every workspace
+    /// refresh; survives restarts and external merges.
+    operation: Option<git::OperationState>,
+    /// The last merge/rebase preview; cleared by any mutating action.
+    preview: Option<git::Preview>,
 }
 
 impl Session {
@@ -204,6 +209,8 @@ impl Session {
             stashes: Vec::new(),
             reflog: Vec::new(),
             stash_conflict: false,
+            operation: None,
+            preview: None,
         };
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
@@ -389,6 +396,30 @@ impl Session {
             conflict: self.conflict(),
             amending: self.composer.amending(),
             draft_empty: self.composer.draft_empty(),
+            operation: self.operation.as_ref().map(|state| OperationDto {
+                kind: state.kind.clone(),
+                source: state.source.clone(),
+                conflicts: state.conflicts.clone(),
+                can_continue: state.can_continue,
+            }),
+            preview: self.preview.as_ref().map(|preview| MergePreviewDto {
+                kind: preview.kind.clone(),
+                source: preview.source.clone(),
+                head: preview.head.clone(),
+                source_id: preview.source_id.clone(),
+                commits: preview
+                    .commits
+                    .iter()
+                    .map(|commit| PreviewCommitDto {
+                        id: commit.id.clone(),
+                        short_id: commit.short_id.clone(),
+                        summary: commit.summary.clone(),
+                    })
+                    .collect(),
+                fast_forward: preview.fast_forward,
+                conflicts: preview.conflicts.clone(),
+                can_execute: preview.can_execute,
+            }),
         }
     }
 
@@ -408,6 +439,14 @@ impl Session {
                 summary: "cherry-pick has conflicts · resolve, stage, then continue or abort"
                     .to_string(),
             });
+        }
+        // A merge or rebase has its own banner (`operation`); the generic
+        // conflict banner stays out of its way.
+        if matches!(
+            git::operation_in_progress(&self.root),
+            Some("merge" | "rebase")
+        ) {
+            return None;
         }
         if git::unmerged_paths(&self.root) {
             return Some(ConflictDto {
@@ -453,8 +492,20 @@ impl Session {
     /// action that fails leaves the form exactly as it was.
     pub fn apply(&mut self, action: Action) -> Result<Snapshot, Failure> {
         let composer = self.composer.clone();
+        // A preview survives only its own action and the pure read actions.
+        let keeps_preview = matches!(
+            &action,
+            Action::BranchPreview { .. }
+                | Action::Diff { .. }
+                | Action::HistorySelect { .. }
+                | Action::HistoryDiff { .. }
+                | Action::HistoryBasis { .. }
+        );
         match self.run(action) {
             Ok(()) => {
+                if !keeps_preview {
+                    self.preview = None;
+                }
                 self.revision += 1;
                 Ok(self.snapshot())
             }
@@ -937,6 +988,19 @@ impl Session {
                 self.note(format!("reset to {} ({mode})", short_id(&target)));
                 Ok(())
             }
+            Action::BranchPreview { kind, source } => self.preview_merge(&kind, &source),
+            Action::BranchMerge {
+                source,
+                head,
+                source_id,
+            } => self.run_branch_operation("merge", &source, &head, &source_id),
+            Action::BranchRebase {
+                source,
+                head,
+                source_id,
+            } => self.run_branch_operation("rebase", &source, &head, &source_id),
+            Action::OperationContinue => self.continue_operation(),
+            Action::OperationAbort => self.abort_operation(),
             Action::Stage { paths } => self.change_index(&paths, true),
             Action::Unstage { paths } => self.change_index(&paths, false),
             Action::Revert { paths } => self.discard(&paths),
@@ -1134,6 +1198,178 @@ impl Session {
         Ok(())
     }
 
+    /// Refreshes history, plan and workspace after a merge/rebase step and
+    /// closes any open diff or commit detail.
+    fn after_operation_refresh(&mut self) {
+        self.reload_history();
+        self.rebuild_plan(self.view.basis, false);
+        self.refresh_workspace();
+        self.diff = None;
+        self.commit = None;
+    }
+
+    /// `branch_preview`: validates the request and computes the dry-run in a
+    /// throwaway worktree; stores the result in the snapshot.
+    fn preview_merge(&mut self, kind: &str, source: &str) -> Result<(), Failure> {
+        if kind != "merge" && kind != "rebase" {
+            return Err(Failure::bad_request(format!(
+                "unknown preview kind `{kind}` · expected merge or rebase"
+            )));
+        }
+        self.refuse_busy("preview a merge or rebase")?;
+        let source = source.trim();
+        let current = git::open(&self.root)
+            .map(|info| info.branch)
+            .unwrap_or_default();
+        let head = git::head_commit(&self.root).unwrap_or_default();
+        let id = match git::resolve_branch(&self.root, source) {
+            Err(_) => {
+                return Err(Failure::bad_request(format!(
+                    "unsafe branch name `{source}`"
+                )));
+            }
+            Ok(None) => {
+                return Err(Failure::bad_request(format!("no branch `{source}`")));
+            }
+            Ok(Some(id)) => id,
+        };
+        if source == current || id == head {
+            return Err(Failure::conflict(format!("`{source}` is already HEAD")));
+        }
+        let preview =
+            git::branch_preview(&self.root, kind, source).map_err(|error| match error {
+                GitError::Io { .. } => Failure::internal(error.reason()),
+                other => Failure::bad_request(other.reason()),
+            })?;
+        self.preview = Some(preview);
+        Ok(())
+    }
+
+    /// `branch_merge` / `branch_rebase`: checks the working tree and the
+    /// preview ids, runs git and turns conflict markers into the operation
+    /// banner instead of an error.
+    fn run_branch_operation(
+        &mut self,
+        kind: &str,
+        source: &str,
+        head: &str,
+        source_id: &str,
+    ) -> Result<(), Failure> {
+        self.refuse_busy(kind)?;
+        let dirty = git::working_tree_changes(&self.root);
+        if !dirty.is_empty() {
+            return Err(Failure::conflict(format!(
+                "{kind} needs a clean working tree · {}",
+                dirty.join(", ")
+            )));
+        }
+        let source = source.trim();
+        let actual_source = match git::resolve_branch(&self.root, source) {
+            Err(_) => {
+                return Err(Failure::bad_request(format!(
+                    "unsafe branch name `{source}`"
+                )));
+            }
+            Ok(None) => {
+                return Err(Failure::bad_request(format!("no branch `{source}`")));
+            }
+            Ok(Some(id)) => id,
+        };
+        let Some(actual_head) = git::head_commit(&self.root) else {
+            return Err(Failure::conflict("nothing to do · no commit yet"));
+        };
+        if actual_head != head || actual_source != source_id {
+            return Err(Failure::conflict("preview is stale — run it again"));
+        }
+        let current = git::open(&self.root)
+            .map(|info| info.branch)
+            .unwrap_or_default();
+        if source == current || actual_source == actual_head {
+            return Err(Failure::conflict(format!("`{source}` is already HEAD")));
+        }
+        let result = if kind == "merge" {
+            git::merge_branch(&self.root, &actual_source)
+        } else {
+            git::rebase_branch(&self.root, &actual_source)
+        };
+        // A conflict is git's markers, never the exit code.
+        if let Some(state) = git::operation_state(&self.root) {
+            self.after_operation_refresh();
+            self.note(format!(
+                "{} has conflicts · resolve, stage, then continue or abort",
+                state.kind
+            ));
+            return Ok(());
+        }
+        if let Err(error) = result {
+            return Err(git_failure(error));
+        }
+        self.after_operation_refresh();
+        self.composer.set_amending(false);
+        if kind == "merge" {
+            self.note(format!("merged {source}"));
+        } else {
+            self.note(format!("rebased onto {source}"));
+        }
+        Ok(())
+    }
+
+    /// `operation_continue`: only with an open merge/rebase and no unmerged
+    /// paths left; a rebase may stop on the next conflict.
+    fn continue_operation(&mut self) -> Result<(), Failure> {
+        let Some(state) = git::operation_state(&self.root) else {
+            return Err(Failure::conflict("no merge or rebase to continue"));
+        };
+        if state.kind != "merge" && state.kind != "rebase" {
+            return Err(Failure::conflict(format!(
+                "cannot continue a {}",
+                state.kind
+            )));
+        }
+        if !state.conflicts.is_empty() {
+            return Err(Failure::conflict("resolve and stage all conflicts first"));
+        }
+        let result = git::operation_continue(&self.root);
+        if let Some(after) = git::operation_state(&self.root) {
+            self.after_operation_refresh();
+            if !after.conflicts.is_empty() {
+                self.note(format!(
+                    "{} has conflicts · resolve, stage, then continue or abort",
+                    after.kind
+                ));
+                return Ok(());
+            }
+            if let Err(error) = result {
+                return Err(git_failure(error));
+            }
+            self.composer.set_amending(false);
+            self.note(format!("{} continued", after.kind));
+            return Ok(());
+        }
+        if let Err(error) = result {
+            return Err(git_failure(error));
+        }
+        self.after_operation_refresh();
+        self.composer.set_amending(false);
+        self.note(format!("{} continued", state.kind));
+        Ok(())
+    }
+
+    /// `operation_abort`: aborts the open merge or rebase.
+    fn abort_operation(&mut self) -> Result<(), Failure> {
+        let Some(state) = git::operation_state(&self.root) else {
+            return Err(Failure::conflict("no merge or rebase to abort"));
+        };
+        if state.kind != "merge" && state.kind != "rebase" {
+            return Err(Failure::conflict(format!("cannot abort a {}", state.kind)));
+        }
+        git::operation_abort(&self.root).map_err(git_failure)?;
+        self.after_operation_refresh();
+        self.composer.set_amending(false);
+        self.note(format!("{} aborted", state.kind));
+        Ok(())
+    }
+
     /// The wizard's live preview: an empty description clears it, otherwise
     /// the core composes the name or says what is missing.
     fn preview_branch(
@@ -1200,6 +1436,7 @@ impl Session {
     fn refresh_workspace(&mut self) {
         self.branches = git::branches(&self.root);
         self.files = git::changes(&self.root);
+        self.operation = git::operation_state(&self.root);
         let gone = self
             .diff
             .as_ref()
