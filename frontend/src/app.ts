@@ -6,6 +6,7 @@ import { panel } from "./components/panel";
 import { pickerView } from "./features/browser/picker";
 import { tokenDialogView } from "./features/token/tokenDialog";
 import { commitPreviewDialog } from "./features/commit/previewDialog";
+import { releasePreviewDialog } from "./features/release/previewDialog";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
 import { branchesView } from "./views/BranchesView";
@@ -44,7 +45,8 @@ export function render(): void {
   const active = document.activeElement;
   const focusKey = focusedKey(active);
   const selection = caretOf(active);
-  const dialogOpen = state.picker !== null || state.tokenDialog || state.commitPreview;
+  const dialogOpen =
+    state.picker !== null || state.tokenDialog || state.commitPreview || state.releasePreview;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -118,15 +120,6 @@ export function render(): void {
   if (focusKey && !dialogOpen) {
     restoreFocus(app, focusKey, selection);
   }
-  for (const element of app.querySelectorAll<HTMLElement>("[data-scroll]")) {
-    const top = scrolls.get(element.dataset.scroll ?? "");
-    if (top !== undefined) {
-      element.scrollTop = top;
-    }
-  }
-  window.scrollTo(0, pageScroll);
-  fitOpenMenus();
-
   if (state.picker) {
     app.append(pickerView());
     // The dialog takes the keyboard: its path field unless focus already sits
@@ -149,6 +142,13 @@ export function render(): void {
     if (close && !inside) {
       close.focus({ preventScroll: true });
     }
+  } else if (state.releasePreview) {
+    app.append(releasePreviewDialog());
+    const close = app.querySelector<HTMLElement>('[data-focus="release-preview:close"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (close && !inside) {
+      close.focus({ preventScroll: true });
+    }
   } else if (state.pendingFocus) {
     const target = findByFocusKey(app, state.pendingFocus);
     state.pendingFocus = null;
@@ -161,4 +161,13 @@ export function render(): void {
       items[0]?.focus({ preventScroll: true });
     }
   }
+  window.scrollTo(0, pageScroll);
+  // After the dialogs are appended: their scroll boxes exist only now.
+  for (const element of app.querySelectorAll<HTMLElement>("[data-scroll]")) {
+    const top = scrolls.get(element.dataset.scroll ?? "");
+    if (top !== undefined) {
+      element.scrollTop = top;
+    }
+  }
+  fitOpenMenus();
 }

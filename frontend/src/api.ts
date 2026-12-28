@@ -68,6 +68,9 @@ export interface PlanDto {
   last_tag: string | null;
   headline: string;
   lines: string[];
+  file_name: string;
+  exists: boolean;
+  can_export: boolean;
 }
 
 export interface BranchDto {

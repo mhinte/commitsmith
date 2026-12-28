@@ -49,8 +49,9 @@ impl Basis {
         }
     }
 
-    /// The window the commits came from, for the exported file name:
-    /// `branch-main`, `last-20-commits`, `tag-v1.2.0`, `no-tag`.
+    /// The window the commits came from: `branch-main`, `last-20-commits`,
+    /// `tag-v1.2.0`, `no-tag`. Kept as a diagnostic; the export always uses
+    /// the fixed `Release-Notes.md`.
     pub fn window(self, base: Option<&str>, last_tag: Option<&str>) -> String {
         match self {
             Self::Auto => "auto".to_string(),

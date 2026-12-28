@@ -49,6 +49,8 @@ export interface State {
   commitDetails: boolean;
   /** The client-side preview dialog of the commit message is open. */
   commitPreview: boolean;
+  /** The preview dialog of the release notes (with the write button). */
+  releasePreview: boolean;
   /** A config warning that stays as a dismissible banner until closed. */
   warning: string | null;
   fileFilter: string;
@@ -89,6 +91,7 @@ export const state: State = {
   pendingFocus: null,
   commitDetails: false,
   commitPreview: false,
+  releasePreview: false,
   warning: null,
   fileFilter: "",
   fileScope: "all",
@@ -160,6 +163,54 @@ export function closeCommitPreview(): void {
   state.commitPreview = false;
   state.pendingFocus = "commit:preview";
   requestRender();
+}
+
+/** Opens the release preview after a fresh snapshot, so `exists` is current. */
+export function openReleasePreview(): Promise<void> {
+  return enqueue(async () => {
+    state.busy += 1;
+    requestRender();
+    try {
+      state.snapshot = await api.snapshot();
+      state.error = null;
+      state.needsToken = false;
+      state.menu = null;
+      state.pendingFocus = null;
+      state.releasePreview = true;
+    } catch (error) {
+      recordError(error);
+    } finally {
+      state.busy -= 1;
+    }
+    requestRender();
+  });
+}
+
+export function closeReleasePreview(): void {
+  state.releasePreview = false;
+  state.pendingFocus = "release:preview";
+  requestRender();
+}
+
+/** Writes the note; the dialog stays open when the server refuses. */
+export function exportReleaseNote(): void {
+  void enqueue(async () => {
+    state.busy += 1;
+    requestRender();
+    try {
+      state.snapshot = await api.action({ action: "export" });
+      observeSnapshot(state.snapshot, false);
+      state.error = null;
+      state.needsToken = false;
+      state.releasePreview = false;
+      state.pendingFocus = "release:preview";
+    } catch (error) {
+      recordError(error);
+    } finally {
+      state.busy -= 1;
+    }
+    requestRender();
+  });
 }
 
 function recordError(error: unknown): void {

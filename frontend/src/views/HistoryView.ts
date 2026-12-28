@@ -8,7 +8,14 @@ import { panel } from "../components/panel";
 import { diffView } from "../features/diff/view";
 import { filterEntries } from "../features/history/search";
 import { entryLabel } from "../format";
-import { act, diffOptions, requestRender, setHistoryBasis, state } from "../state/store";
+import {
+  act,
+  diffOptions,
+  openReleasePreview,
+  requestRender,
+  setHistoryBasis,
+  state,
+} from "../state/store";
 
 function entryDetail(snapshot: Snapshot, entry: HistoryEntryDto | null): HTMLElement {
   if (!entry) {
@@ -132,8 +139,8 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
           h("span", { class: "grow" }),
           h(
             "button",
-            { "data-focus": "history:export", onclick: () => void act({ action: "export" }) },
-            "Notiz exportieren",
+            { "data-focus": "release:preview", onclick: openReleasePreview },
+            "Vorschau…",
           ),
         ),
         plan

@@ -18,6 +18,7 @@ import {
   boot,
   closeCommitPreview,
   closeMenu,
+  closeReleasePreview,
   closeTokenDialog,
   setRerender,
   state,
@@ -41,6 +42,9 @@ document.addEventListener("keydown", (event) => {
   } else if (state.commitPreview) {
     event.preventDefault();
     closeCommitPreview();
+  } else if (state.releasePreview) {
+    event.preventDefault();
+    closeReleasePreview();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();

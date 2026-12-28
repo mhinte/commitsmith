@@ -341,18 +341,13 @@ pub fn version_of_tag(tag: &str) -> Option<SemVer> {
     SemVer::parse(version)
 }
 
-/// The file name of an exported release note, derived from the window it
-/// covers, e.g. `branch-main` → `RELEASE-NOTES-BRANCH-MAIN.md`,
-/// `last-20-commits` → `RELEASE-NOTES-LAST-20-COMMITS.md`,
-/// `tag-v1.2.0` → `RELEASE-NOTES-TAG-V1-2-0.md`.
-///
-/// The name says which window produced the file: a note named only after a
-/// version cannot be told apart from another window's.
-pub fn note_name(window: &str) -> String {
-    let slug = crate::domain::slug::BranchSlug::from_text(window)
-        .map(|slug| slug.as_str().to_uppercase())
-        .unwrap_or_else(|_| "ALL".to_string());
-    format!("RELEASE-NOTES-{slug}.md")
+/// The file name of an exported release note. Since the export is a fixed
+/// file in the repository root (Marc, 28.12.2026), every export overwrites
+/// `Release-Notes.md` — the preview says so before writing.
+pub const NOTE_FILE_NAME: &str = "Release-Notes.md";
+
+pub fn note_name() -> &'static str {
+    NOTE_FILE_NAME
 }
 
 #[cfg(test)]
@@ -402,19 +397,9 @@ mod tests {
     }
 
     #[test]
-    fn the_note_name_names_the_window() {
-        assert_eq!(note_name("branch-main"), "RELEASE-NOTES-BRANCH-MAIN.md");
-        assert_eq!(
-            note_name("last-20-commits"),
-            "RELEASE-NOTES-LAST-20-COMMITS.md"
-        );
-        assert_eq!(note_name("tag-v1.2.0"), "RELEASE-NOTES-TAG-V1-2-0.md");
-        assert_eq!(
-            note_name("no-tag"),
-            "RELEASE-NOTES-NO-TAG.md",
-            "a repository without tags says so instead of pretending"
-        );
-        assert_eq!(note_name("branch-this"), "RELEASE-NOTES-BRANCH-THIS.md");
+    fn the_note_name_is_the_fixed_release_notes_file() {
+        assert_eq!(note_name(), "Release-Notes.md");
+        assert_eq!(NOTE_FILE_NAME, "Release-Notes.md");
     }
 
     fn commit(kind: &str, scope: Option<&str>, summary: &str, body: &str) -> PastCommit {
