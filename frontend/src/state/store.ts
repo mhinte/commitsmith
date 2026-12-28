@@ -11,6 +11,8 @@ import {
   type Basis,
   type FormDto,
   type GitConfigDto,
+  type MergePreviewDto,
+  type OperationKind,
   type ReflogEntryDto,
   type RemoteResponse,
   type RepoEntryDto,
@@ -51,6 +53,13 @@ import {
   resetConfirmEnabled,
   stashMessagePayload,
 } from "../features/git/helpers";
+import {
+  executeAction,
+  integrationEnabled,
+  operationCanContinue,
+  previewExecuteEnabled,
+  previewFocusKey,
+} from "../features/git/operation";
 import {
   applyTheme,
   applyThemeColor,
@@ -148,6 +157,12 @@ export interface State {
   discardConfirm: { paths: string[]; batch: boolean } | null;
   /** The branch wizard: open with these fields, null while closed. */
   branchWizard: BranchWizardState | null;
+  /** The merge/rebase preview dialog: kind and source of the request. */
+  previewDialog: { kind: OperationKind; source: string } | null;
+  /** The dry-run answer shown in that dialog (null while loading). */
+  preview: MergePreviewDto | null;
+  /** Error of the preview or execute request, shown inside the dialog. */
+  previewError: string | null;
   /** "Entwurf ersetzen?" before amend_load when the composer is not empty. */
   amendConfirm: boolean;
   /** Stash entry waiting for the drop confirmation. */
@@ -226,6 +241,9 @@ export const state: State = {
   removeConfirm: null,
   discardConfirm: null,
   branchWizard: null,
+  previewDialog: null,
+  preview: null,
+  previewError: null,
   amendConfirm: false,
   stashConfirm: null,
   cherryConfirm: null,
@@ -496,6 +514,10 @@ async function openRepoNow(path: string): Promise<void> {
     state.cherryConfirm = null;
     state.undoConfirm = false;
     state.resetDialog = null;
+    previewSeq += 1;
+    state.previewDialog = null;
+    state.preview = null;
+    state.previewError = null;
     loadDiffPrefs(path);
     await refreshRepoList();
   } catch (error) {
@@ -1012,6 +1034,155 @@ export function confirmBranchWizard(): void {
   state.branchWizard = null;
   state.pendingFocus = "branch:wizard";
   void act({ action: "create_branch", name });
+}
+
+// --- Merge/Rebase preview and operation ------------------------------------
+
+/** Bumped per preview open/close; stale answers never fill a closed dialog. */
+let previewSeq = 0;
+
+/**
+ * Opens the preview modal at once and asks the server for the dry-run in a
+ * temporary worktree. Nothing in the real worktree changes.
+ */
+export function openBranchPreview(kind: OperationKind, source: string): void {
+  const snapshot = state.snapshot;
+  if (!snapshot || !integrationEnabled(snapshot.operation, snapshot.conflict, state.busy > 0)) {
+    return;
+  }
+  state.menu = null;
+  state.pendingFocus = null;
+  state.previewDialog = { kind, source };
+  state.preview = null;
+  state.previewError = null;
+  previewSeq += 1;
+  const seq = previewSeq;
+  requestRender();
+  void enqueue(async () => {
+    // Closed (or reused) before the request started: nothing to show.
+    if (seq !== previewSeq) {
+      return;
+    }
+    state.busy += 1;
+    requestRender();
+    try {
+      const answered = await api.action({ action: "branch_preview", kind, source });
+      state.snapshot = answered;
+      state.chosenRepo = answered.repo?.path ?? state.chosenRepo;
+      observeSnapshot(answered, false);
+      state.error = null;
+      state.needsToken = false;
+      if (seq === previewSeq) {
+        state.preview = answered.preview ?? null;
+        state.previewError = state.preview ? null : "Keine Vorschau erhalten.";
+      }
+    } catch (error) {
+      if (seq === previewSeq) {
+        state.previewError = messageOf(error);
+      }
+      recordError(error);
+    } finally {
+      state.busy -= 1;
+      requestRender();
+    }
+  });
+}
+
+export function closeBranchPreview(): void {
+  const pending = state.previewDialog;
+  previewSeq += 1;
+  state.previewDialog = null;
+  state.preview = null;
+  state.previewError = null;
+  state.pendingFocus = pending ? previewFocusKey(pending.kind, pending.source) : null;
+  requestRender();
+}
+
+/**
+ * Sends branch_merge/branch_rebase with the head and source ids the preview
+ * was computed for; the server answers 409 when either moved meanwhile.
+ */
+export function executeBranchPreview(): void {
+  const pending = state.previewDialog;
+  const preview = state.preview;
+  if (!pending || !preview || !previewExecuteEnabled(preview, state.busy > 0)) {
+    return;
+  }
+  // Taken before queueing: a second click before the first task runs
+  // invalidates the first one, so even a failed request is sent only once.
+  const seq = previewSeq + 1;
+  previewSeq = seq;
+  void enqueue(async () => {
+    // A second click or a close before this task ran must not execute twice.
+    if (seq !== previewSeq || state.previewDialog !== pending) {
+      return;
+    }
+    state.busy += 1;
+    state.previewError = null;
+    requestRender();
+    try {
+      const answered = await api.action({
+        action: executeAction(pending.kind),
+        source: preview.source,
+        head: preview.head,
+        source_id: preview.source_id,
+      });
+      state.snapshot = answered;
+      state.chosenRepo = answered.repo?.path ?? state.chosenRepo;
+      observeSnapshot(answered, false);
+      state.error = null;
+      state.needsToken = false;
+      if (seq === previewSeq) {
+        previewSeq += 1;
+        state.previewDialog = null;
+        state.preview = null;
+        state.previewError = null;
+      }
+      // A conflict hands over to the operation banner; the disabled Weiter is
+      // no focus target, so prefer Abbrechen while conflicts remain.
+      state.pendingFocus = answered.operation
+        ? answered.operation.can_continue
+          ? "operation:continue"
+          : "operation:abort"
+        : previewFocusKey(pending.kind, pending.source);
+    } catch (error) {
+      if (seq === previewSeq) {
+        const message = messageOf(error);
+        state.previewError = message;
+        if (error instanceof ApiError && error.status === 409 && message.includes("preview is stale")) {
+          // The ids are known stale: force a fresh preview before another try.
+          state.preview = null;
+        }
+      }
+      recordError(error);
+    } finally {
+      state.busy -= 1;
+      requestRender();
+    }
+  });
+}
+
+/** Weiter: continue the running merge/rebase once no conflicts are left. */
+export function continueOperation(): void {
+  const operation = state.snapshot?.operation;
+  if (!operation || !operationCanContinue(operation, state.busy > 0)) {
+    return;
+  }
+  void act({ action: "operation_continue" }).then(() => {
+    state.pendingFocus = state.snapshot?.operation ? "operation:continue" : `nav:${state.view}`;
+    requestRender();
+  });
+}
+
+/** Abbrechen: abort the running merge/rebase and restore the previous state. */
+export function abortOperation(): void {
+  if (!state.snapshot?.operation || state.busy > 0) {
+    return;
+  }
+  void act({ action: "operation_abort" }).then(() => {
+    state.pendingFocus = state.snapshot?.operation ? "operation:abort" : `nav:${state.view}`;
+    requestRender();
+  });
 }
 
 // --- Git tools: amend, stash, cherry-pick, undo/reset, conflict -------------

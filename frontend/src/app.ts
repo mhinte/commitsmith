@@ -18,6 +18,8 @@ import { cherryPickDialog } from "./features/git/cherryPickDialog";
 import { undoDialog } from "./features/git/undoDialog";
 import { resetDialog } from "./features/git/resetDialog";
 import { conflictBanner } from "./features/git/conflictBanner";
+import { operationBanner } from "./features/git/operationBanner";
+import { mergePreviewDialog } from "./features/git/mergePreviewDialog";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
@@ -90,7 +92,8 @@ export function render(): void {
     state.stashConfirm !== null ||
     state.cherryConfirm !== null ||
     state.undoConfirm ||
-    state.resetDialog !== null;
+    state.resetDialog !== null ||
+    state.previewDialog !== null;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -138,7 +141,11 @@ export function render(): void {
       ),
     );
   }
-  if (state.snapshot?.conflict) {
+  // A running merge/rebase owns the conflict display; the cherry/stash banner
+  // stays hidden until the operation is finished or aborted.
+  if (state.snapshot?.operation) {
+    main.append(operationBanner(state.snapshot.operation));
+  } else if (state.snapshot?.conflict) {
     main.append(conflictBanner(state.snapshot.conflict));
   }
   if (state.view === "settings") {
@@ -250,6 +257,9 @@ export function render(): void {
   } else if (state.resetDialog !== null) {
     app.append(resetDialog());
     focusDialogClose("reset:close", focusKey, selection);
+  } else if (state.previewDialog !== null) {
+    app.append(mergePreviewDialog());
+    focusDialogClose("merge-preview:close", focusKey, selection);
   } else if (state.pendingFocus) {
     const target = findByFocusKey(app, state.pendingFocus);
     state.pendingFocus = null;

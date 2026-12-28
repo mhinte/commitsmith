@@ -38,6 +38,41 @@ impl CommitOutput {
     }
 }
 
+/// A merge or rebase that git is still holding open, read from its markers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationState {
+    /// `merge` or `rebase`.
+    pub kind: String,
+    /// Best-effort branch name: MERGE_MSG for a merge, the short `onto` for a
+    /// rebase.
+    pub source: Option<String>,
+    /// Paths still unmerged in the index.
+    pub conflicts: Vec<String>,
+    /// True when nothing is left unmerged and `--continue` may run.
+    pub can_continue: bool,
+}
+
+/// One commit in a preview's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewCommit {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+}
+
+/// What a merge or rebase would do, computed in a throwaway worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    pub kind: String,
+    pub source: String,
+    pub head: String,
+    pub source_id: String,
+    pub commits: Vec<PreviewCommit>,
+    pub fast_forward: bool,
+    pub conflicts: Vec<String>,
+    pub can_execute: bool,
+}
+
 /// Creates a commit with `message`. On success the return value is what git
 /// printed — a hook may have said something worth keeping.
 pub fn commit(root: &Path, message: &str) -> Result<CommitOutput, CommitFailure> {
@@ -110,6 +145,20 @@ pub fn unmerged_paths(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The unmerged paths of the index, sorted and without duplicates.
+pub fn unmerged_file_list(root: &Path) -> Vec<String> {
+    let text = process::git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+    let mut files: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
 /// A commit id is only handed to git when it is plain hex of 4..64 digits;
 /// short ids resolve, full ids work directly, nothing else reaches git.
 pub fn valid_commit_id(id: &str) -> bool {
@@ -139,6 +188,13 @@ pub fn head_parent_count(root: &Path) -> usize {
 /// True when `ancestor` is reachable from `descendant` (both are resolved ids).
 pub fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> bool {
     process::succeeds(root, &["merge-base", "--is-ancestor", ancestor, descendant])
+}
+
+/// The peeled commit id of HEAD, or `None` when there is no commit yet.
+pub fn head_commit(root: &Path) -> Option<String> {
+    let text = process::git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).ok()?;
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_string())
 }
 
 /// `git stash push`, optionally including untracked files and with a message.
@@ -228,6 +284,332 @@ pub fn reset_to(root: &Path, id: &str, mode: &str) -> Result<(), GitError> {
 /// entry stays in the list.
 pub fn stash_pop_abort(root: &Path) -> Result<(), GitError> {
     process::git(root, &["reset", "--merge"]).map(|_| ())
+}
+
+/// How long a single merge/rebase/preview step may take.
+const OPERATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Resolves a local or remote branch name to its peeled commit id. Unsafe
+/// names are refused before git sees them; an unknown branch is `None`.
+pub fn resolve_branch(root: &Path, name: &str) -> Result<Option<String>, GitError> {
+    check_branch_name(root, name)?;
+    for prefix in ["refs/heads/", "refs/remotes/"] {
+        let full = format!("{prefix}{name}");
+        if !process::succeeds(root, &["show-ref", "--verify", "--quiet", &full]) {
+            continue;
+        }
+        let spec = format!("{full}^{{commit}}");
+        let text = process::git(root, &["rev-parse", "--verify", "--quiet", &spec])?;
+        let id = text.trim();
+        if !id.is_empty() {
+            return Ok(Some(id.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// The paths that make the working tree dirty, untracked files included.
+pub fn working_tree_changes(root: &Path) -> Vec<String> {
+    let text = process::git(root, &["status", "--porcelain=v1", "-z"]).unwrap_or_default();
+    let mut names = Vec::new();
+    let mut entries = text.split('\0');
+    while let Some(entry) = entries.next() {
+        let bytes = entry.as_bytes();
+        if bytes.len() < 4 {
+            continue;
+        }
+        let status = &entry[..2];
+        let path = &entry[3..];
+        if !path.is_empty() {
+            names.push(path.to_string());
+        }
+        // `-z` puts the source of a rename/copy in the next entry.
+        if status.contains('R') || status.contains('C') {
+            let _ = entries.next();
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Resolves a git path marker the way `git rev-parse --git-path` does, so a
+/// linked worktree or a separate git dir is read correctly.
+fn marker_path(root: &Path, marker: &str) -> Option<PathBuf> {
+    let dir = process::git(root, &["rev-parse", "--git-path", marker]).ok()?;
+    let mut path = PathBuf::from(dir.trim());
+    if path.is_relative() {
+        path = root.join(path);
+    }
+    Some(path)
+}
+
+fn short_commit_id(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
+}
+
+/// The branch named by a merge message (`Merge branch 'X'` …), if git wrote
+/// one; a tag or anything else falls back to the commit id.
+fn merge_branch_from_message(message: &str) -> Option<String> {
+    for line in message.lines() {
+        let line = line.trim();
+        let Some(rest) = line
+            .strip_prefix("Merge branch '")
+            .or_else(|| line.strip_prefix("Merge remote-tracking branch '"))
+        else {
+            continue;
+        };
+        let Some(end) = rest.find('\'') else {
+            continue;
+        };
+        return Some(rest[..end].to_string());
+    }
+    None
+}
+
+/// The open merge or rebase, read from git's own markers; `None` otherwise.
+pub fn operation_state(root: &Path) -> Option<OperationState> {
+    let conflicts = unmerged_file_list(root);
+    let can_continue = conflicts.is_empty();
+    if let Some(merge_head) = marker_path(root, "MERGE_HEAD") {
+        if merge_head.exists() {
+            let message = merge_head
+                .parent()
+                .and_then(|dir| std::fs::read_to_string(dir.join("MERGE_MSG")).ok())
+                .unwrap_or_default();
+            let source = merge_branch_from_message(&message).or_else(|| {
+                let id = std::fs::read_to_string(&merge_head).ok()?;
+                let id = id.trim();
+                (!id.is_empty()).then(|| short_commit_id(id).to_string())
+            });
+            return Some(OperationState {
+                kind: "merge".to_string(),
+                source,
+                conflicts,
+                can_continue,
+            });
+        }
+    }
+    for marker in ["rebase-merge", "rebase-apply"] {
+        if let Some(dir) = marker_path(root, marker) {
+            if dir.exists() {
+                let source = std::fs::read_to_string(dir.join("onto"))
+                    .ok()
+                    .map(|text| text.trim().to_string())
+                    .filter(|text| !text.is_empty())
+                    .map(|text| short_commit_id(&text).to_string());
+                return Some(OperationState {
+                    kind: "rebase".to_string(),
+                    source,
+                    conflicts,
+                    can_continue,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn preview_commit_list(root: &Path, range: &str) -> Vec<PreviewCommit> {
+    let text = process::git(
+        root,
+        &["log", "--no-color", "--format=%H%x1f%h%x1f%s", range],
+    )
+    .unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\x1f');
+            let id = parts.next()?.to_string();
+            let short_id = parts.next()?.to_string();
+            let summary = parts.next().unwrap_or_default().to_string();
+            (!id.is_empty()).then_some(PreviewCommit {
+                id,
+                short_id,
+                summary,
+            })
+        })
+        .collect()
+}
+
+fn run_operation(root: &Path, args: &[&str]) -> Result<String, GitError> {
+    let output = process::run_timeout(Some(root), args, &[], OPERATION_TIMEOUT)?;
+    let said = combined_output(&output);
+    if output.status.success() {
+        Ok(said)
+    } else {
+        Err(GitError::remote(args.join(" "), said))
+    }
+}
+
+/// Previews a merge or rebase in a temporary detached worktree and removes
+/// it again — also when git fails or times out. The real worktree is never
+/// touched.
+pub fn branch_preview(root: &Path, kind: &str, source: &str) -> Result<Preview, GitError> {
+    if kind != "merge" && kind != "rebase" {
+        return Err(GitError::invalid_state(format!(
+            "unknown preview kind `{kind}`"
+        )));
+    }
+    let head = process::git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
+        .map_err(|_| GitError::invalid_state("no commit yet"))?
+        .trim()
+        .to_string();
+    let source_id = resolve_branch(root, source)?.ok_or_else(|| GitError::not_found(source))?;
+    let tmp = std::env::temp_dir().join(format!(
+        "commitsmith-preview-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos())
+    ));
+    let tmp_text = tmp.to_string_lossy().into_owned();
+    // Whatever happens after this point — timeout, spawn error, conflict — the
+    // temp worktree and its registration are removed before returning.
+    let outcome = match process::run_timeout(
+        Some(root),
+        &["worktree", "add", "--detach", &tmp_text, &head],
+        &[],
+        OPERATION_TIMEOUT,
+    ) {
+        Ok(added) if added.status.success() => preview_in(&tmp, kind, &head, &source_id),
+        Ok(added) => {
+            let said = combined_output(&added);
+            Err(GitError::invalid_state(format!(
+                "cannot create a preview worktree: {said}"
+            )))
+        }
+        Err(error) => Err(error),
+    };
+    // Cleanup always runs, whatever the preview did.
+    let removed = process::run_timeout(
+        Some(root),
+        &["worktree", "remove", "--force", &tmp_text],
+        &[],
+        std::time::Duration::from_secs(30),
+    );
+    let removed_ok = matches!(&removed, Ok(output) if output.status.success());
+    if !removed_ok {
+        let _ = process::run(Some(root), &["worktree", "prune"], &[]);
+    }
+    if tmp.exists() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = process::run(Some(root), &["worktree", "prune"], &[]);
+    }
+    let (commits, conflicts) = outcome?;
+    let fast_forward = is_ancestor(root, &head, &source_id);
+    let can_execute = conflicts.is_empty();
+    Ok(Preview {
+        kind: kind.to_string(),
+        source: source.to_string(),
+        head,
+        source_id,
+        commits,
+        fast_forward,
+        conflicts,
+        can_execute,
+    })
+}
+
+/// Runs the preview inside `tmp`; answers the commits the action would
+/// bring in and the paths that conflict.
+fn preview_in(
+    tmp: &Path,
+    kind: &str,
+    head: &str,
+    source_id: &str,
+) -> Result<(Vec<PreviewCommit>, Vec<String>), GitError> {
+    // Read the commit list before running: a fast-forward moves HEAD, and a
+    // rebase rewrites it, so the range must name the original ids.
+    let range = if kind == "merge" {
+        format!("{head}..{source_id}")
+    } else {
+        format!("{source_id}..{head}")
+    };
+    let commits = preview_commit_list(tmp, &range);
+    let args: &[&str] = if kind == "merge" {
+        &["-c", "core.editor=true", "merge", "--no-commit", source_id]
+    } else {
+        &[
+            "-c",
+            "core.editor=true",
+            "-c",
+            "sequence.editor=true",
+            "rebase",
+            source_id,
+        ]
+    };
+    let output = process::run_timeout(Some(tmp), args, &[], OPERATION_TIMEOUT)?;
+    let conflicts = unmerged_file_list(tmp);
+    if !output.status.success() && conflicts.is_empty() {
+        let said = combined_output(&output);
+        return Err(GitError::invalid_state(format!(
+            "{kind} preview failed: {said}"
+        )));
+    }
+    Ok((commits, conflicts))
+}
+
+/// Runs `git merge --no-edit <source_id>`. A conflict exits non-zero; the
+/// caller checks git's markers and unmerged paths, not this error.
+pub fn merge_branch(root: &Path, source_id: &str) -> Result<String, GitError> {
+    run_operation(
+        root,
+        &["-c", "core.editor=true", "merge", "--no-edit", source_id],
+    )
+}
+
+/// Runs `git rebase <source_id>`, rewriting HEAD onto it.
+pub fn rebase_branch(root: &Path, source_id: &str) -> Result<String, GitError> {
+    run_operation(
+        root,
+        &[
+            "-c",
+            "core.editor=true",
+            "-c",
+            "sequence.editor=true",
+            "rebase",
+            source_id,
+        ],
+    )
+}
+
+/// Continues the open merge or rebase; refuses while paths are unmerged.
+pub fn operation_continue(root: &Path) -> Result<String, GitError> {
+    let state = operation_state(root)
+        .ok_or_else(|| GitError::invalid_state("no merge or rebase running"))?;
+    if !state.conflicts.is_empty() {
+        return Err(GitError::invalid_state(
+            "resolve and stage all conflicts first",
+        ));
+    }
+    match state.kind.as_str() {
+        "merge" => run_operation(root, &["-c", "core.editor=true", "merge", "--continue"]),
+        "rebase" => run_operation(
+            root,
+            &[
+                "-c",
+                "core.editor=true",
+                "-c",
+                "sequence.editor=true",
+                "rebase",
+                "--continue",
+            ],
+        ),
+        other => Err(GitError::invalid_state(format!(
+            "cannot continue a {other}"
+        ))),
+    }
+}
+
+/// Aborts the open merge or rebase.
+pub fn operation_abort(root: &Path) -> Result<String, GitError> {
+    let state = operation_state(root)
+        .ok_or_else(|| GitError::invalid_state("no merge or rebase running"))?;
+    match state.kind.as_str() {
+        "merge" => run_operation(root, &["merge", "--abort"]),
+        "rebase" => run_operation(root, &["rebase", "--abort"]),
+        other => Err(GitError::invalid_state(format!("cannot abort a {other}"))),
+    }
 }
 
 /// Every local and remote branch, with how far the tracked ones are from their
@@ -1369,13 +1751,15 @@ mod tests {
 
     use super::{CommitFailure, commit as git_commit};
     use super::{
-        DefaultBranch, branch_window_exists, branches, changes, checkout, cherry_pick,
-        cherry_pick_abort, cherry_pick_continue, commit_amend, commits_not_on, commits_since,
-        create_branch, create_tag, default_branch, diff_for, fetch, fingerprint, head_parent_count,
-        head_pushed, is_ancestor, open, operation_in_progress, pull, push, recent_commits, reflog,
-        remove_alias_in, reset_to, resolve_commit, set_alias_in, stage, stash_apply, stash_drop,
-        stash_pop, stash_pop_abort, stash_push, stashes, tags, undo_last, unmerged_paths, unstage,
-        valid_commit_id, version_tags, working_tree_clean,
+        DefaultBranch, branch_preview, branch_window_exists, branches, changes, checkout,
+        cherry_pick, cherry_pick_abort, cherry_pick_continue, commit_amend, commits_not_on,
+        commits_since, create_branch, create_tag, default_branch, diff_for, fetch, fingerprint,
+        head_parent_count, head_pushed, is_ancestor, merge_branch, open, operation_abort,
+        operation_continue, operation_in_progress, operation_state, pull, push, rebase_branch,
+        recent_commits, reflog, remove_alias_in, reset_to, resolve_branch, resolve_commit,
+        set_alias_in, stage, stash_apply, stash_drop, stash_pop, stash_pop_abort, stash_push,
+        stashes, tags, undo_last, unmerged_file_list, unmerged_paths, unstage, valid_commit_id,
+        version_tags, working_tree_changes, working_tree_clean,
     };
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::{self, git};
@@ -2615,6 +2999,257 @@ mod tests {
                 .replace("\r\n", "\n"),
             "committed\n"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn committed_repository(name: &str) -> PathBuf {
+        let dir = repository(name);
+        std::fs::write(dir.join("a.txt"), "base\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "chore: base"]).unwrap();
+        dir
+    }
+
+    fn commit_file(dir: &Path, file: &str, content: &str, message: &str) {
+        std::fs::write(dir.join(file), content).unwrap();
+        git(dir, &["add", file]).unwrap();
+        git(dir, &["commit", "-q", "-m", message]).unwrap();
+    }
+
+    fn worktree_count(dir: &Path) -> usize {
+        git(dir, &["worktree", "list", "--porcelain"])
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count()
+    }
+
+    #[test]
+    fn branch_preview_merges_cleanly_fast_forwards_and_cleans_up() {
+        let dir = committed_repository("preview-merge-clean");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "side.txt", "s\n", "feat: side");
+        let side_id = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        let head = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(worktree_count(&dir), 1);
+
+        let preview = branch_preview(&dir, "merge", "side").unwrap();
+        assert_eq!(preview.kind, "merge");
+        assert_eq!(preview.source, "side");
+        assert_eq!(preview.head.trim(), head.trim());
+        assert_eq!(preview.source_id, side_id.trim());
+        assert_eq!(preview.commits.len(), 1);
+        assert_eq!(preview.commits[0].summary, "feat: side");
+        assert_eq!(preview.commits[0].short_id, &side_id.trim()[..7]);
+        assert!(preview.fast_forward);
+        assert!(preview.conflicts.is_empty());
+        assert!(preview.can_execute);
+        assert_eq!(worktree_count(&dir), 1, "the preview worktree is gone");
+        assert_eq!(
+            process::git(&dir, &["rev-parse", "HEAD"]).unwrap(),
+            head,
+            "the real HEAD never moved"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn branch_preview_reports_merge_conflicts_and_still_cleans_up() {
+        let dir = committed_repository("preview-merge-conflict");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "a.txt", "side\n", "feat: side change");
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main change");
+
+        let preview = branch_preview(&dir, "merge", "side").unwrap();
+        assert_eq!(preview.conflicts, vec!["a.txt".to_string()]);
+        assert!(!preview.can_execute);
+        assert!(!preview.fast_forward);
+        assert_eq!(preview.commits.len(), 1);
+        assert_eq!(worktree_count(&dir), 1, "cleanup on conflict");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "main\n",
+            "the real worktree is untouched"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn branch_preview_rebases_cleanly_and_lists_head_commits() {
+        let dir = committed_repository("preview-rebase-clean");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "side.txt", "s\n", "feat: side");
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "main.txt", "m\n", "feat: main only");
+
+        let preview = branch_preview(&dir, "rebase", "side").unwrap();
+        assert_eq!(preview.kind, "rebase");
+        assert_eq!(preview.commits.len(), 1);
+        assert_eq!(preview.commits[0].summary, "feat: main only");
+        assert!(preview.conflicts.is_empty());
+        assert!(preview.can_execute);
+        assert!(!preview.fast_forward);
+        assert_eq!(worktree_count(&dir), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn branch_preview_reports_rebase_conflicts_and_cleans_up() {
+        let dir = committed_repository("preview-rebase-conflict");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "a.txt", "side\n", "feat: side change");
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main change");
+
+        let preview = branch_preview(&dir, "rebase", "side").unwrap();
+        assert_eq!(preview.conflicts, vec!["a.txt".to_string()]);
+        assert!(!preview.can_execute);
+        assert_eq!(worktree_count(&dir), 1, "cleanup on rebase conflict");
+        assert!(
+            !process::git(&dir, &["status", "--porcelain=v1"])
+                .unwrap()
+                .contains("a.txt"),
+            "the real worktree stays clean"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn operation_state_follows_a_merge_through_continue() {
+        let dir = committed_repository("operation-merge");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "a.txt", "side\n", "feat: side change");
+        let side_id = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main change");
+
+        assert!(merge_branch(&dir, side_id.trim()).is_err(), "conflict");
+        let state = operation_state(&dir).expect("a merge is open");
+        assert_eq!(state.kind, "merge");
+        // Merging a peeled id leaves "Merge commit …" in MERGE_MSG, so the
+        // best-effort source falls back to the short MERGE_HEAD.
+        assert_eq!(state.source.as_deref(), Some(&side_id.trim()[..7]));
+        assert_eq!(state.conflicts, vec!["a.txt".to_string()]);
+        assert!(!state.can_continue);
+        assert_eq!(unmerged_file_list(&dir), vec!["a.txt".to_string()]);
+        assert!(operation_continue(&dir).is_err(), "unresolved conflicts");
+
+        std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+        stage(&dir, &["a.txt".to_string()]).unwrap();
+        let state = operation_state(&dir).expect("still open");
+        assert!(state.can_continue);
+        assert!(state.conflicts.is_empty());
+        operation_continue(&dir).unwrap();
+        assert!(operation_state(&dir).is_none());
+        assert_eq!(head_parent_count(&dir), 2, "the merge commit landed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn operation_abort_ends_a_merge_and_a_rebase() {
+        let dir = committed_repository("operation-abort-merge");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "a.txt", "side\n", "feat: side change");
+        let side_id = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main change");
+        let before = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+
+        assert!(merge_branch(&dir, side_id.trim()).is_err());
+        assert!(operation_state(&dir).is_some());
+        operation_abort(&dir).unwrap();
+        assert!(operation_state(&dir).is_none());
+        assert_eq!(process::git(&dir, &["rev-parse", "HEAD"]).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "main\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Rebase: conflict, then abort restores main.
+        let dir = committed_repository("operation-abort-rebase");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "a.txt", "side\n", "feat: side change");
+        let side_id = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main change");
+        let before = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+
+        assert!(rebase_branch(&dir, side_id.trim()).is_err());
+        let state = operation_state(&dir).expect("a rebase is open");
+        assert_eq!(state.kind, "rebase");
+        assert_eq!(state.source.as_deref(), Some(&side_id.trim()[..7]));
+        assert_eq!(state.conflicts, vec!["a.txt".to_string()]);
+        operation_abort(&dir).unwrap();
+        assert!(operation_state(&dir).is_none());
+        assert_eq!(process::git(&dir, &["rev-parse", "HEAD"]).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn operation_state_continues_a_rebase_onto_the_source() {
+        let dir = committed_repository("operation-rebase");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_file(&dir, "a.txt", "side\n", "feat: side change");
+        let side_id = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        commit_file(&dir, "a.txt", "main\n", "feat: main change");
+
+        assert!(rebase_branch(&dir, side_id.trim()).is_err());
+        assert_eq!(
+            operation_state(&dir).map(|state| state.kind),
+            Some("rebase".to_string())
+        );
+        std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+        stage(&dir, &["a.txt".to_string()]).unwrap();
+        operation_continue(&dir).unwrap();
+        assert!(operation_state(&dir).is_none());
+        assert!(
+            is_ancestor(&dir, side_id.trim(), "HEAD"),
+            "HEAD now sits on the rebase source"
+        );
+        assert_eq!(
+            process::git(&dir, &["log", "-1", "--format=%s"])
+                .unwrap()
+                .trim(),
+            "feat: main change"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn working_tree_changes_lists_modified_and_untracked_paths() {
+        let dir = committed_repository("wt-changes");
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        assert_eq!(
+            working_tree_changes(&dir),
+            vec!["a.txt".to_string(), "new.txt".to_string()]
+        );
+        assert!(working_tree_changes(&dir).len() == 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resolve_branch_sees_local_and_remote_refs_and_refuses_unsafe_names() {
+        let dir = committed_repository("resolve-branch");
+        let head = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(
+            resolve_branch(&dir, "main").unwrap().as_deref(),
+            Some(head.trim())
+        );
+        git(&dir, &["update-ref", "refs/remotes/origin/topic", "HEAD"]).unwrap();
+        assert_eq!(
+            resolve_branch(&dir, "origin/topic").unwrap().as_deref(),
+            Some(head.trim())
+        );
+        assert!(resolve_branch(&dir, "nope").unwrap().is_none());
+        assert!(resolve_branch(&dir, "--upload-pack=echo").is_err());
+        assert!(resolve_branch(&dir, "HEAD~1").is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
