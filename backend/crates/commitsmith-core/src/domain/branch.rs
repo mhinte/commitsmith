@@ -56,6 +56,17 @@ impl BranchKind {
         }
     }
 
+    /// Reads the name as the wizard and branch names write it.
+    pub fn parse(name: &str) -> Result<Self, BranchError> {
+        let name = name.trim();
+        let lower = name.to_lowercase();
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.as_str() == lower)
+            .ok_or_else(|| BranchError::UnknownKind(name.to_string()))
+    }
+
     /// The commit type this branch maps to, for the context bridge into the
     /// composer. A hotfix is still a fix, and a release branch carries chores.
     pub fn commit_type(self) -> &'static str {
@@ -260,6 +271,30 @@ impl fmt::Display for BranchTemplate {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(&self.raw)
     }
+}
+
+/// Builds a branch name from the wizard's fields: an empty ticket counts as
+/// none, and the template decides the shape.
+///
+/// The author, ticket and description go through the same rules as
+/// [`ConventionalBranchName::from_parts`]; a configured template that asks for
+/// `{ticket}` still refuses a missing one.
+pub fn compose(
+    kind: BranchKind,
+    author: &str,
+    ticket: Option<&str>,
+    description: &str,
+    ticket_prefix: &str,
+    template: &BranchTemplate,
+) -> Result<String, BranchError> {
+    let ticket = ticket.map(str::trim).filter(|value| !value.is_empty());
+    let name = ConventionalBranchName::from_parts(
+        kind,
+        author,
+        ticket.map(|value| (value, ticket_prefix)),
+        description,
+    )?;
+    name.render(template)
 }
 
 /// A branch name decomposed into what it means.
@@ -540,6 +575,113 @@ mod tests {
     fn display_uses_the_standard_template() {
         let branch = name(BranchKind::Docs, Some(("7", "T")), "Readme");
         assert_eq!(branch.to_string(), "docs/mmu/T-7/readme");
+    }
+
+    #[test]
+    fn compose_fills_the_standard_template_with_a_ticket() {
+        let rendered = compose(
+            BranchKind::Feat,
+            "mmu",
+            Some("1234"),
+            "New feature XYZ",
+            "TICKET",
+            &BranchTemplate::standard(),
+        )
+        .unwrap();
+        assert_eq!(rendered, "feat/mmu/TICKET-1234/new-feature-xyz");
+    }
+
+    #[test]
+    fn compose_accepts_a_full_ticket_and_an_empty_one_as_none() {
+        let full = compose(
+            BranchKind::Fix,
+            "mmu",
+            Some("ABC-12"),
+            "Größe & Maß",
+            "TICKET",
+            &BranchTemplate::standard(),
+        )
+        .unwrap();
+        assert_eq!(full, "fix/mmu/ABC-12/groesse-mass");
+
+        let empty = compose(
+            BranchKind::Fix,
+            "mmu",
+            Some("  "),
+            "kaum etwas",
+            "TICKET",
+            &BranchTemplate::without_ticket(),
+        )
+        .unwrap();
+        assert_eq!(empty, "fix/mmu/kaum-etwas");
+
+        let none = compose(
+            BranchKind::Fix,
+            "mmu",
+            None,
+            "kaum etwas",
+            "TICKET",
+            &BranchTemplate::without_ticket(),
+        )
+        .unwrap();
+        assert_eq!(none, empty);
+    }
+
+    #[test]
+    fn compose_refuses_a_template_that_wants_a_missing_ticket() {
+        let error = compose(
+            BranchKind::Feat,
+            "mmu",
+            None,
+            "without a ticket",
+            "TICKET",
+            &BranchTemplate::standard(),
+        )
+        .unwrap_err();
+        assert_eq!(error, BranchError::MissingTicket);
+    }
+
+    #[test]
+    fn compose_maps_bad_parts_and_kinds_to_their_errors() {
+        let template = BranchTemplate::standard();
+        assert!(matches!(
+            compose(
+                BranchKind::Feat,
+                "",
+                Some("1"),
+                "a thing",
+                "TICKET",
+                &template
+            ),
+            Err(BranchError::Part("author", _))
+        ));
+        assert!(matches!(
+            compose(
+                BranchKind::Feat,
+                "mmu",
+                Some("not a ticket"),
+                "a thing",
+                "",
+                &template
+            ),
+            Err(BranchError::Part("ticket", _))
+        ));
+        assert!(matches!(
+            compose(
+                BranchKind::Feat,
+                "mmu",
+                Some("1"),
+                "!!!",
+                "TICKET",
+                &template
+            ),
+            Err(BranchError::Part("slug", _))
+        ));
+        assert!(matches!(
+            BranchKind::parse("feature"),
+            Err(BranchError::UnknownKind(_))
+        ));
+        assert_eq!(BranchKind::parse(" Feat ").unwrap(), BranchKind::Feat);
     }
 }
 

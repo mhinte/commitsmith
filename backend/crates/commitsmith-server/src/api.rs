@@ -164,6 +164,15 @@ pub enum Action {
     Stage { paths: Vec<String> },
     /// Take the given paths back out of the index.
     Unstage { paths: Vec<String> },
+    /// Discard the work-tree changes of the given files; the index stays.
+    Revert { paths: Vec<String> },
+    /// Build a branch name from the wizard's fields without changing anything.
+    SuggestBranch {
+        kind: String,
+        #[serde(default)]
+        ticket: Option<String>,
+        description: String,
+    },
     /// Load the diff of a changed file into the snapshot.
     Diff {
         path: String,
@@ -223,6 +232,18 @@ pub struct ConfigDto {
     pub co_author: bool,
     pub emoji: bool,
     pub ticket_prefix: String,
+    /// Author shortcut for branch names; empty when unset.
+    pub author: String,
+    /// Branch name template, e.g. `{type}/{author}/{ticket}/{slug}`.
+    pub branch_template: String,
+}
+
+/// The live branch-name preview of the wizard: a name or the reason there is
+/// none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchPreviewDto {
+    pub name: Option<String>,
+    pub error: Option<String>,
 }
 
 /// The six fields of the message being written.
@@ -661,6 +682,9 @@ pub struct Snapshot {
     pub tag_suggestion: Option<TagSuggestionDto>,
     /// The tag created in this session, for the "publish it" hint in the UI.
     pub created_tag: Option<String>,
+    /// The branch name the wizard would create; `None` until suggested.
+    #[serde(default)]
+    pub branch_preview: Option<BranchPreviewDto>,
 }
 
 /// The branch list as the snapshot shows it. With an upstream the counts are
@@ -790,6 +814,28 @@ mod tests {
                 },
             ),
             (
+                r#"{"action":"revert","paths":["a.txt","b.txt"]}"#,
+                Action::Revert {
+                    paths: vec!["a.txt".to_string(), "b.txt".to_string()],
+                },
+            ),
+            (
+                r#"{"action":"suggest_branch","kind":"feat","ticket":"TICKET-7","description":"add a thing"}"#,
+                Action::SuggestBranch {
+                    kind: "feat".to_string(),
+                    ticket: Some("TICKET-7".to_string()),
+                    description: "add a thing".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"suggest_branch","kind":"chore","description":"deps"}"#,
+                Action::SuggestBranch {
+                    kind: "chore".to_string(),
+                    ticket: None,
+                    description: "deps".to_string(),
+                },
+            ),
+            (
                 r#"{"action":"diff","path":"a.txt","staged":true}"#,
                 Action::Diff {
                     path: "a.txt".to_string(),
@@ -884,6 +930,8 @@ mod tests {
                 co_author: false,
                 emoji: true,
                 ticket_prefix: "TICKET".to_string(),
+                author: "mmu".to_string(),
+                branch_template: "{type}/{author}/{ticket}/{slug}".to_string(),
             },
             form: FormDto {
                 kind: "feat".to_string(),
@@ -973,6 +1021,10 @@ mod tests {
                 prefix: String::new(),
             }),
             created_tag: None,
+            branch_preview: Some(BranchPreviewDto {
+                name: Some("feat/mmu/TICKET-7/add-a-thing".to_string()),
+                error: None,
+            }),
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
@@ -994,6 +1046,7 @@ mod tests {
             "warnings",
             "tag_suggestion",
             "created_tag",
+            "branch_preview",
         ] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
@@ -1001,6 +1054,16 @@ mod tests {
         assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(value["config"]["emoji"], true);
         assert_eq!(value["config"]["ticket_prefix"], "TICKET");
+        assert_eq!(value["config"]["author"], "mmu");
+        assert_eq!(
+            value["config"]["branch_template"],
+            "{type}/{author}/{ticket}/{slug}"
+        );
+        assert_eq!(
+            value["branch_preview"]["name"],
+            "feat/mmu/TICKET-7/add-a-thing"
+        );
+        assert!(value["branch_preview"]["error"].is_null());
         assert_eq!(value["config"]["types"][0]["emoji"], "✨");
         assert_eq!(value["warnings"], serde_json::json!([]));
         assert_eq!(value["tag_suggestion"]["next"], "0.6.0");

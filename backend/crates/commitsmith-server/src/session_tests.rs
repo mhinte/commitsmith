@@ -1428,3 +1428,418 @@ fn update_config_refreshes_only_an_untouched_footer_in_a_session() {
     assert_eq!(snapshot.form.subject, "keep this draft");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn revert_restores_tracked_files_and_removes_untracked_ones() {
+    let dir = repository("revert-basic", "main");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    let snapshot = session.apply(Action::Refresh).unwrap();
+    assert!(
+        snapshot
+            .files
+            .iter()
+            .any(|f| f.path == "a.txt" && f.worktree == Some(FileStateDto::Modified))
+    );
+    // Open the unstaged diff; the discard closes it.
+    let snapshot = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    assert!(snapshot.diff.is_some());
+    let before = snapshot.message_id;
+    let snapshot = session
+        .apply(Action::Revert {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    assert!(snapshot.diff.is_none(), "a discard closes the diff");
+    assert!(snapshot.files.is_empty(), "{:?}", snapshot.files);
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "x");
+    assert_eq!(
+        snapshot.message.as_deref(),
+        Some("1 Datei verworfen, 0 übersprungen")
+    );
+    assert_eq!(snapshot.message_id, before + 1);
+
+    // A deleted tracked file comes back from the index.
+    std::fs::remove_file(dir.join("a.txt")).unwrap();
+    let snapshot = session.apply(Action::Refresh).unwrap();
+    assert!(
+        snapshot
+            .files
+            .iter()
+            .any(|f| f.path == "a.txt" && f.worktree == Some(FileStateDto::Deleted))
+    );
+    let snapshot = session
+        .apply(Action::Revert {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "x");
+    assert!(snapshot.files.is_empty());
+
+    // An untracked file is removed; a directory is not a changed entry.
+    std::fs::write(dir.join("u.txt"), "new\n").unwrap();
+    std::fs::create_dir_all(dir.join("emptydir")).unwrap();
+    let snapshot = session.apply(Action::Refresh).unwrap();
+    assert!(snapshot.files.iter().any(|f| f.path == "u.txt"));
+    assert!(
+        snapshot.files.iter().all(|f| f.path != "emptydir"),
+        "a directory is not listed"
+    );
+    session
+        .apply(Action::Revert {
+            paths: vec!["u.txt".to_string()],
+        })
+        .unwrap();
+    assert!(!dir.join("u.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn revert_keeps_the_index_for_a_staged_and_modified_file() {
+    let dir = repository("revert-staged-modified", "main");
+    std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "worktree\n").unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.snapshot();
+    let file = snapshot.files.iter().find(|f| f.path == "a.txt").unwrap();
+    assert_eq!(file.staged, StagedStateDto::Partial);
+    let snapshot = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    assert!(snapshot.diff.is_some());
+
+    let snapshot = session
+        .apply(Action::Revert {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    assert!(snapshot.diff.is_none());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "staged\n",
+        "the work tree goes back to the index"
+    );
+    let file = snapshot.files.iter().find(|f| f.path == "a.txt").unwrap();
+    assert_eq!(file.index, Some(FileStateDto::Modified));
+    assert_eq!(file.worktree, None);
+    assert_eq!(file.staged, StagedStateDto::Staged);
+    let cached = git(&dir, &["diff", "--cached", "--name-only"]).unwrap();
+    assert!(cached.contains("a.txt"), "the index is untouched: {cached}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn revert_refuses_an_index_only_change_for_one_path() {
+    // A staged new file has nothing in the work tree to discard.
+    let dir = repository("revert-staged-new", "main");
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    git(&dir, &["add", "new.txt"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let refused = failure(session.apply(Action::Revert {
+        paths: vec!["new.txt".to_string()],
+    }));
+    assert_eq!(refused.status(), 409);
+    assert!(
+        refused.message().contains("unstage first"),
+        "{}",
+        refused.message()
+    );
+    assert!(dir.join("new.txt").exists());
+    let snapshot = session.snapshot();
+    assert!(
+        snapshot
+            .files
+            .iter()
+            .any(|f| f.path == "new.txt" && f.staged == StagedStateDto::Staged)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+
+    // A staged rename is index-only too.
+    let dir = repository("revert-staged-rename", "main");
+    git(&dir, &["mv", "a.txt", "b.txt"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.snapshot();
+    assert!(
+        snapshot
+            .files
+            .iter()
+            .any(|f| f.path == "b.txt" && f.index == Some(FileStateDto::Renamed))
+    );
+    let refused = failure(session.apply(Action::Revert {
+        paths: vec!["b.txt".to_string()],
+    }));
+    assert_eq!(refused.status(), 409);
+    assert!(refused.message().contains("unstage first"));
+    let _ = std::fs::remove_dir_all(dir);
+
+    // A staged rename with a worktree change restores only the new path from
+    // the index; the old path is never handed to git.
+    let dir = repository("revert-staged-rename-modified", "main");
+    git(&dir, &["mv", "a.txt", "b.txt"]).unwrap();
+    std::fs::write(dir.join("b.txt"), "worktree\n").unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::Revert {
+            paths: vec!["b.txt".to_string()],
+        })
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "x");
+    let file = snapshot.files.iter().find(|f| f.path == "b.txt").unwrap();
+    assert_eq!(file.index, Some(FileStateDto::Renamed));
+    assert_eq!(file.worktree, None);
+    assert_eq!(
+        snapshot.message.as_deref(),
+        Some("1 Datei verworfen, 0 übersprungen")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn revert_batch_counts_discards_and_skips() {
+    let dir = repository("revert-batch", "main");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(dir.join("u.txt"), "new\n").unwrap();
+    std::fs::write(dir.join("s.txt"), "staged\n").unwrap();
+    git(&dir, &["add", "s.txt"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    let snapshot = session
+        .apply(Action::Revert {
+            paths: vec![
+                "a.txt".to_string(),
+                "u.txt".to_string(),
+                "s.txt".to_string(),
+                "gone.txt".to_string(),
+            ],
+        })
+        .unwrap();
+    assert_eq!(
+        snapshot.message.as_deref(),
+        Some("2 Dateien verworfen, 2 übersprungen")
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "x");
+    assert!(!dir.join("u.txt").exists());
+    assert!(dir.join("s.txt").exists());
+    assert!(
+        snapshot
+            .files
+            .iter()
+            .any(|f| f.path == "s.txt" && f.staged == StagedStateDto::Staged)
+    );
+
+    // A batch that discards nothing is a conflict that names the skips.
+    let refused = failure(session.apply(Action::Revert {
+        paths: vec!["s.txt".to_string(), "gone.txt".to_string()],
+    }));
+    assert_eq!(refused.status(), 409);
+    assert!(
+        refused.message().contains("2 übersprungen"),
+        "{}",
+        refused.message()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn revert_rejects_empty_unsafe_and_unknown_paths() {
+    let dir = repository("revert-unsafe", "main");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    let refused = failure(session.apply(Action::Revert { paths: vec![] }));
+    assert_eq!(refused.status(), 400);
+    assert!(refused.message().contains("no paths given"));
+
+    for path in [
+        String::new(),
+        "../x".to_string(),
+        "a/../x".to_string(),
+        dir.join("a.txt").display().to_string(),
+    ] {
+        let refused = failure(session.apply(Action::Revert {
+            paths: vec![path.clone()],
+        }));
+        assert_eq!(refused.status(), 400, "{path}");
+    }
+
+    let refused = failure(session.apply(Action::Revert {
+        paths: vec!["nope.txt".to_string()],
+    }));
+    assert_eq!(refused.status(), 404);
+    assert!(refused.message().contains("no changed file"));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "x");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn revert_removes_an_untracked_symlink_but_not_its_target() {
+    use std::os::unix::fs::symlink;
+
+    let dir = repository("revert-symlink", "main");
+    let outside = scratch("revert-symlink-target");
+    let target = outside.join("target.txt");
+    std::fs::write(&target, "keep\n").unwrap();
+    symlink(&target, dir.join("link")).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.snapshot();
+    assert!(
+        snapshot
+            .files
+            .iter()
+            .any(|f| f.path == "link" && f.worktree == Some(FileStateDto::Untracked))
+    );
+    session
+        .apply(Action::Revert {
+            paths: vec!["link".to_string()],
+        })
+        .unwrap();
+    assert!(std::fs::symlink_metadata(dir.join("link")).is_err());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(outside);
+}
+
+#[test]
+fn suggest_branch_composes_from_config_without_touching_the_repo() {
+    let dir = repository("suggest-valid", "main");
+    let mut config = Config::conventional();
+    config.author = Some("mmu".to_string());
+    config.ticket_prefix = "TICKET".to_string();
+    let mut session = Session::open_with(&dir, config).unwrap();
+    let before = session.snapshot();
+    assert!(before.branch_preview.is_none());
+    assert_eq!(before.config.author, "mmu");
+    assert_eq!(
+        before.config.branch_template,
+        "{type}/{author}/{ticket}/{slug}"
+    );
+
+    let snapshot = session
+        .apply(Action::SuggestBranch {
+            kind: "feat".to_string(),
+            ticket: Some("7".to_string()),
+            description: "Add a thing".to_string(),
+        })
+        .unwrap();
+    let preview = snapshot.branch_preview.clone().expect("a preview");
+    assert_eq!(
+        preview.name.as_deref(),
+        Some("feat/mmu/TICKET-7/add-a-thing")
+    );
+    assert!(preview.error.is_none());
+    assert_eq!(snapshot.revision, before.revision + 1);
+    assert_eq!(snapshot.message_id, before.message_id, "no note");
+    assert_eq!(snapshot.message, before.message);
+    assert_eq!(snapshot.form, before.form);
+    assert_eq!(snapshot.files, before.files);
+    assert_eq!(snapshot.branches, before.branches);
+
+    // An empty description clears the preview again.
+    let snapshot = session
+        .apply(Action::SuggestBranch {
+            kind: "feat".to_string(),
+            ticket: Some("7".to_string()),
+            description: "  ".to_string(),
+        })
+        .unwrap();
+    assert!(snapshot.branch_preview.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn suggest_branch_reports_missing_ticket_invalid_kind_and_bad_parts() {
+    let dir = repository("suggest-errors", "main");
+    let mut config = Config::conventional();
+    config.author = Some("mmu".to_string());
+    let mut session = Session::open_with(&dir, config).unwrap();
+
+    let snapshot = session
+        .apply(Action::SuggestBranch {
+            kind: "feat".to_string(),
+            ticket: None,
+            description: "add a thing".to_string(),
+        })
+        .unwrap();
+    let preview = snapshot.branch_preview.expect("a preview");
+    assert!(preview.name.is_none());
+    assert!(
+        preview
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("ticket")),
+        "{:?}",
+        preview.error
+    );
+
+    let snapshot = session
+        .apply(Action::SuggestBranch {
+            kind: "feature".to_string(),
+            ticket: Some("7".to_string()),
+            description: "add a thing".to_string(),
+        })
+        .unwrap();
+    let preview = snapshot.branch_preview.expect("a preview");
+    assert!(preview.name.is_none());
+    assert!(
+        preview
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("not a branch kind")),
+        "{:?}",
+        preview.error
+    );
+
+    let snapshot = session
+        .apply(Action::SuggestBranch {
+            kind: "fix".to_string(),
+            ticket: Some("7".to_string()),
+            description: "!!!".to_string(),
+        })
+        .unwrap();
+    let preview = snapshot.branch_preview.expect("a preview");
+    assert!(preview.name.is_none());
+    assert!(
+        preview
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("slug")),
+        "{:?}",
+        preview.error
+    );
+
+    // Without an author the preview names the missing part.
+    let dir2 = repository("suggest-no-author", "main");
+    let mut session = Session::open_with(&dir2, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::SuggestBranch {
+            kind: "fix".to_string(),
+            ticket: Some("7".to_string()),
+            description: "a thing".to_string(),
+        })
+        .unwrap();
+    let preview = snapshot.branch_preview.expect("a preview");
+    assert!(preview.name.is_none());
+    assert!(
+        preview
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("author")),
+        "{:?}",
+        preview.error
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(dir2);
+}

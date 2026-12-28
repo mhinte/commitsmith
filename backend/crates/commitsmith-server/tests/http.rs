@@ -507,6 +507,98 @@ async fn branches_staging_and_diff_work_over_http() {
 }
 
 #[tokio::test]
+async fn revert_and_branch_preview_work_over_http() {
+    let dir = repository("revert-http");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(dir.join("u.txt"), "new\n").unwrap();
+    let mut config = Config::conventional();
+    config.author = Some("mmu".to_string());
+    let router = commitsmith_server::router(shared(
+        SessionManager::new(AllowList::new(&[dir.display().to_string()])).with_config(config),
+    ));
+    let open = serde_json::json!({"repo": dir.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["files"].as_array().unwrap().len(), 2);
+
+    // Discarding several files reports the count and refreshes the list.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"revert","paths":["a.txt","u.txt"]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["message"], "2 Dateien verworfen, 0 übersprungen");
+    assert_eq!(json["files"].as_array().unwrap().len(), 0);
+    assert!(json["diff"].is_null());
+    assert!(!dir.join("u.txt").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "x");
+
+    // One unknown path is a 404; an empty list is a 400.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"revert","paths":["gone.txt"]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(json["error"].is_string());
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"revert","paths":[]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The preview comes back in the snapshot: a name or an error.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(
+            r#"{"action":"suggest_branch","kind":"feat","ticket":"7","description":"Add a thing"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        json["branch_preview"]["name"],
+        "feat/mmu/TICKET-7/add-a-thing"
+    );
+    assert!(json["branch_preview"]["error"].is_null());
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"suggest_branch","kind":"feature","description":"x"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(json["branch_preview"]["name"].is_null());
+    assert!(
+        json["branch_preview"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("not a branch kind"))
+    );
+
+    // An unsafe branch name is still refused by the creation path.
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"create_branch","name":"bad..name"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn opening_a_second_repository_closes_the_first() {
     let first = repository("first");
     let second = repository("second");
