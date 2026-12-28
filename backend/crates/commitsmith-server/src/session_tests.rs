@@ -2077,8 +2077,38 @@ fn stash_pop_abort_clears_the_flag_and_keeps_the_entry() {
     );
     assert_eq!(aborted.stashes.len(), 1);
     assert_eq!(
-        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "committed\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn amend_load_keeps_footers_and_breaking_change_of_head() {
+    let dir = repository("r7-amend-full", "main");
+    let message = "feat(api)!: old thing\n\nwhy this exists\n\nBREAKING CHANGE: response shape changes\nRefs TICKET-9\nCo-authored-by: Ada <ada@example.com>";
+    git(&dir, &["commit", "--allow-empty", "-q", "-m", message]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.apply(Action::AmendLoad { replace: true }).unwrap();
+    assert_eq!(snapshot.form.kind, "feat");
+    assert_eq!(snapshot.form.scope, "api");
+    assert_eq!(snapshot.form.subject, "old thing");
+    assert_eq!(snapshot.form.body, "why this exists");
+    assert!(
+        snapshot.form.breaking.contains("response shape changes"),
+        "breaking text kept: {:?}",
+        snapshot.form.breaking
+    );
+    let tail = format!("{}\n{}", snapshot.form.breaking, snapshot.form.footer);
+    assert!(
+        tail.contains("Refs TICKET-9"),
+        "ticket footer kept: {tail:?}"
+    );
+    assert!(
+        tail.contains("Co-authored-by: Ada <ada@example.com>"),
+        "co-author footer kept: {tail:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -2088,15 +2118,17 @@ fn amend_load_requires_replace_when_the_draft_is_not_empty_and_cancel_empties_it
     let dir = repository("r7-amend", "feat/TICKET-7/thing");
     extra_commit(&dir, "b.txt", "feat(api): old thing");
     let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
-    // A fresh ticket branch seeds a footer, which counts as a draft; clear it
-    // so the empty-draft load path is exercised, then load again with replace.
-    session.apply(Action::AmendCancel).unwrap();
+    // The branch-seeded footer is not a draft: the untouched page loads
+    // without asking to replace anything.
     let snapshot = session.apply(Action::AmendLoad { replace: false }).unwrap();
     assert!(snapshot.amending);
     assert_eq!(snapshot.form.kind, "feat");
     assert_eq!(snapshot.form.scope, "api");
     assert_eq!(snapshot.form.subject, "old thing");
-    assert_eq!(snapshot.form.footer, "Refs TICKET-7", "branch footer kept");
+    assert_eq!(
+        snapshot.form.footer, "",
+        "HEAD's own footers are kept (none)"
+    );
     assert_eq!(snapshot.message, None, "amend_load writes no note");
 
     let dirty = failure(session.apply(Action::AmendLoad { replace: false }));

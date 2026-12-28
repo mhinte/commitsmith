@@ -487,6 +487,15 @@ async function openRepoNow(path: string): Promise<void> {
     state.chosenRepo = path;
     state.error = null;
     state.needsToken = false;
+    // Tool state belongs to the previous repository; never carry a typed stash
+    // message or an open confirm dialog into the newly opened one.
+    state.stashMessage = "";
+    state.stashUntracked = false;
+    state.amendConfirm = false;
+    state.stashConfirm = null;
+    state.cherryConfirm = null;
+    state.undoConfirm = false;
+    state.resetDialog = null;
     loadDiffPrefs(path);
     await refreshRepoList();
   } catch (error) {
@@ -1030,7 +1039,11 @@ export function askAmend(): void {
   if (!form || state.snapshot?.conflict) {
     return;
   }
-  if (amendDraftHasContent(form)) {
+  const hasDraft =
+    state.snapshot?.draft_empty === undefined
+      ? amendDraftHasContent(form)
+      : !state.snapshot.draft_empty;
+  if (hasDraft) {
     state.menu = null;
     state.pendingFocus = null;
     state.amendConfirm = true;
@@ -1191,7 +1204,7 @@ export function openResetDialog(entry: ReflogEntryDto): void {
 export function closeResetDialog(): void {
   const pending = state.resetDialog;
   state.resetDialog = null;
-  state.pendingFocus = pending ? `reflog:reset:${pending.shortId}` : null;
+  state.pendingFocus = pending ? `reflog:reset:${pending.id}` : null;
   requestRender();
 }
 

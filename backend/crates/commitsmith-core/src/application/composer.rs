@@ -128,15 +128,23 @@ impl Composer {
     /// choice that always has a value and does not count.
     pub fn draft_empty(&self) -> bool {
         let commit = &self.form.commit;
+        // A footer that is still exactly the branch-seeded one was never typed
+        // by the user; it must not turn an untouched page into "draft exists".
+        let footer_seeded = !commit.footer.trim().is_empty()
+            && self
+                .form
+                .footer_seed
+                .as_deref()
+                .is_some_and(|seed| seed.trim() == commit.footer.trim());
         [
             &commit.subject,
             &commit.body,
-            &commit.footer,
             &commit.scope,
             &commit.breaking,
         ]
         .iter()
         .all(|text| text.trim().is_empty())
+            && (footer_seeded || commit.footer.trim().is_empty())
     }
 
     /// Leaves amend mode and empties the draft: first type, no footer, no
@@ -216,6 +224,18 @@ impl Composer {
         self.form.type_touched = true;
         self.seed_type();
         self.revalidate();
+    }
+
+    /// Loads a full commit for amending: header, body, BREAKING CHANGE and the
+    /// commit's own footers are kept exactly; nothing is reseeded from the
+    /// branch, so an existing ticket reference or sign-off is not lost.
+    pub fn apply_amend(&mut self, commit: Commit) {
+        self.fixes.clear();
+        self.form.load(commit);
+        self.form.footer_seed = None;
+        self.form.type_touched = true;
+        self.revalidate();
+        self.set_amending(true);
     }
 
     /// Runs the repair over the rendered message and loads the result back,

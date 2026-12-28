@@ -43,6 +43,8 @@ describe("git tool helpers", () => {
       continueAction: "stash_pop_continue",
       abortAction: "stash_pop_abort",
     });
+    expect(conflictLabel({ kind: "other", summary: "x" })).toBe("Konflikt");
+    expect(conflictActions({ kind: "other", summary: "x" })).toBeNull();
   });
 
   it("disables stash push without files, in conflict or while busy", () => {

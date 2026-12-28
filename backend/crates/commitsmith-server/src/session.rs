@@ -109,6 +109,9 @@ pub struct Session {
     /// Last branch seen in git, for the repo row; the composer keeps the draft's
     /// branch (a reload must not reseed the draft).
     observed_branch: String,
+    /// HEAD id last seen by the session; an external commit/amend moves it and
+    /// ends the amend draft that belonged to the old HEAD.
+    observed_head: String,
     fingerprint: String,
     history: Vec<PastCommit>,
     view: HistoryView,
@@ -174,6 +177,7 @@ impl Session {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
+        let observed_head = git::resolve_commit(&root, "HEAD").unwrap_or_default();
         let composer = Composer::new(config, &branch);
         let mut session = Self {
             root,
@@ -187,6 +191,7 @@ impl Session {
             on_default_branch: false,
             created_tag: None,
             observed_branch: branch.clone(),
+            observed_head,
             fingerprint: String::new(),
             history: Vec::new(),
             view: HistoryView::default(),
@@ -229,6 +234,13 @@ impl Session {
     }
 
     fn sync_git_state(&mut self) {
+        let head = git::resolve_commit(&self.root, "HEAD").unwrap_or_default();
+        if !self.observed_head.is_empty() && head != self.observed_head {
+            // HEAD moved outside the app's actions: the amend draft pointed at
+            // the old commit and must not amend the new one.
+            self.composer.set_amending(false);
+        }
+        self.observed_head = head;
         if let Some(info) = git::open(&self.root) {
             self.observed_branch = info.branch.clone();
             // Keeps the draft; only the branch (and its derived default-branch
@@ -376,6 +388,7 @@ impl Session {
                 .collect(),
             conflict: self.conflict(),
             amending: self.composer.amending(),
+            draft_empty: self.composer.draft_empty(),
         }
     }
 
@@ -389,11 +402,17 @@ impl Session {
                     .to_string(),
             });
         }
-        let cherry_pick = git::operation_in_progress(&self.root) == Some("cherry-pick");
-        if cherry_pick || git::unmerged_paths(&self.root) {
+        if git::operation_in_progress(&self.root) == Some("cherry-pick") {
             return Some(ConflictDto {
                 kind: "cherry_pick".to_string(),
                 summary: "cherry-pick has conflicts · resolve, stage, then continue or abort"
+                    .to_string(),
+            });
+        }
+        if git::unmerged_paths(&self.root) {
+            return Some(ConflictDto {
+                kind: "other".to_string(),
+                summary: "unresolved conflicts · resolve them outside this view or finish the running operation first"
                     .to_string(),
             });
         }
@@ -784,6 +803,7 @@ impl Session {
                 self.refresh_workspace();
                 self.diff = None;
                 self.commit = None;
+                self.composer.set_amending(false);
                 self.note(format!("cherry-picked {}", short_id(&target)));
                 Ok(())
             }
@@ -800,6 +820,7 @@ impl Session {
                 self.refresh_workspace();
                 self.diff = None;
                 self.commit = None;
+                self.composer.set_amending(false);
                 self.note("cherry-pick continued".to_string());
                 Ok(())
             }
@@ -844,11 +865,18 @@ impl Session {
                 if !replace && !self.composer.draft_empty() {
                     return Err(Failure::conflict("draft is not empty"));
                 }
-                let Some(head) = git::recent_commits(&self.root, 1).into_iter().next() else {
-                    return Err(Failure::conflict("nothing to amend · no commit yet"));
-                };
-                self.composer.apply_reuse(head.reused());
-                self.composer.set_amending(true);
+                let message = git::head_message(&self.root)
+                    .map_err(|_| Failure::conflict("nothing to amend · no commit yet"))?;
+                let parsed = commitsmith_core::domain::commit::parse(&message);
+                if parsed.header_ok {
+                    self.composer.apply_amend(parsed.commit);
+                } else {
+                    let Some(head) = git::recent_commits(&self.root, 1).into_iter().next() else {
+                        return Err(Failure::conflict("nothing to amend · no commit yet"));
+                    };
+                    self.composer.apply_reuse(head.reused());
+                    self.composer.set_amending(true);
+                }
                 Ok(())
             }
             Action::AmendCancel => {

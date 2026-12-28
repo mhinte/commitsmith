@@ -761,6 +761,9 @@ pub struct Snapshot {
     /// True while the composer drafts a replacement for HEAD.
     #[serde(default)]
     pub amending: bool,
+    /// True while the draft has no user-written content (seeded footer aside).
+    #[serde(default)]
+    pub draft_empty: bool,
 }
 
 /// The branch list as the snapshot shows it. With an upstream the counts are
@@ -1118,6 +1121,7 @@ mod tests {
                 summary: "cherry-pick has conflicts".to_string(),
             }),
             amending: true,
+            draft_empty: false,
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [

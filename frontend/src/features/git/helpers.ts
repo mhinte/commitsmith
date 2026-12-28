@@ -26,17 +26,24 @@ export function resetConfirmEnabled(mode: ResetMode, typed: string): boolean {
 
 /** The heading label of the conflict banner. */
 export function conflictLabel(conflict: ConflictDto): string {
-  return conflict.kind === "cherry_pick" ? "Cherry-pick" : "Stash-Pop";
+  if (conflict.kind === "cherry_pick") {
+    return "Cherry-pick";
+  }
+  return conflict.kind === "stash_pop" ? "Stash-Pop" : "Konflikt";
 }
 
-/** The two actions behind "Weiter" / "Abbrechen" of the conflict banner. */
+/** The two actions behind "Weiter" / "Abbrechen"; none for unknown conflicts. */
 export function conflictActions(conflict: ConflictDto): {
   continueAction: "cherry_pick_continue" | "stash_pop_continue";
   abortAction: "cherry_pick_abort" | "stash_pop_abort";
-} {
-  return conflict.kind === "cherry_pick"
-    ? { continueAction: "cherry_pick_continue", abortAction: "cherry_pick_abort" }
-    : { continueAction: "stash_pop_continue", abortAction: "stash_pop_abort" };
+} | null {
+  if (conflict.kind === "cherry_pick") {
+    return { continueAction: "cherry_pick_continue", abortAction: "cherry_pick_abort" };
+  }
+  if (conflict.kind === "stash_pop") {
+    return { continueAction: "stash_pop_continue", abortAction: "stash_pop_abort" };
+  }
+  return null;
 }
 
 /** A stash push needs at least one changed/untracked file. */

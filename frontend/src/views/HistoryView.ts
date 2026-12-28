@@ -306,7 +306,7 @@ function reflogPanel(snapshot: Snapshot): HTMLElement {
           "button",
           {
             class: "mini",
-            "data-focus": `reflog:reset:${entry.short_id}`,
+            "data-focus": `reflog:reset:${entry.id}`,
             disabled,
             title: "Branch auf diesen Stand zurücksetzen",
             onclick: () => openResetDialog(entry),

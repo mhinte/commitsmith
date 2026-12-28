@@ -142,7 +142,10 @@ pub fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> bool {
 }
 
 /// `git stash push`, optionally including untracked files and with a message.
+/// A push that saved nothing (for example only untracked files without the
+/// untracked flag) is a refusal, not a silent success.
 pub fn stash_push(root: &Path, message: Option<&str>, untracked: bool) -> Result<(), GitError> {
+    let before = stashes(root).len();
     let mut args = vec!["stash", "push"];
     if untracked {
         args.push("--include-untracked");
@@ -151,7 +154,23 @@ pub fn stash_push(root: &Path, message: Option<&str>, untracked: bool) -> Result
         args.push("-m");
         args.push(message);
     }
-    process::git(root, &args).map(|_| ())
+    let output = process::run(Some(root), &args, &[])?;
+    let said = combined_output(&output);
+    if output.status.success() && stashes(root).len() == before {
+        return Err(GitError::invalid_state(
+            "nothing to stash · untracked files need „unversionierte einschließen“",
+        ));
+    }
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(remote_error("stash push", &said))
+}
+
+/// The message of `HEAD` as git stores it: header, body, every footer and the
+/// BREAKING CHANGE section, for amending without losing any of them.
+pub fn head_message(root: &Path) -> Result<String, GitError> {
+    process::git(root, &["log", "-1", "--format=%B", "HEAD"])
 }
 
 /// The stash ref for a stack position; `index` comes from the stash list.
@@ -2407,6 +2426,15 @@ mod tests {
         stash_pop(&dir, 0).unwrap();
         assert!(stashes(&dir).is_empty());
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b");
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        git(&dir, &["checkout", "--", "a.txt"]).unwrap();
+        std::fs::write(dir.join("c.txt"), "only untracked").unwrap();
+        let refused = stash_push(&dir, None, false).unwrap_err();
+        assert!(
+            format!("{refused:?}").contains("nothing to stash"),
+            "{refused:?}"
+        );
+        assert!(stashes(&dir).is_empty(), "nothing was stashed");
         let _ = std::fs::remove_dir_all(dir);
     }
 

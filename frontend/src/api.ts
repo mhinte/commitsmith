@@ -271,7 +271,7 @@ export interface ReflogEntryDto {
   summary: string;
 }
 
-export type ConflictKind = "cherry_pick" | "stash_pop";
+export type ConflictKind = "cherry_pick" | "stash_pop" | "other";
 
 export interface ConflictDto {
   kind: ConflictKind;
@@ -305,6 +305,8 @@ export interface Snapshot {
   reflog: ReflogEntryDto[];
   conflict: ConflictDto | null;
   amending: boolean;
+  /** True while the draft has no user-written content (seeded footer aside). */
+  draft_empty?: boolean;
 }
 
 export type Action =
