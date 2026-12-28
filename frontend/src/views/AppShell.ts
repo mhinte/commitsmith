@@ -78,7 +78,7 @@ function branchInfo(): HTMLElement {
     "span",
     { class: "branch-info", title: info.path },
     detached ? null : h("span", { class: "branch-dot", "aria-hidden": "true" }, "●"),
-    h("span", { class: "branch-name" }, info.branch),
+    h("span", { class: "branch-name", title: info.branch }, info.branch),
     sync ? h("span", { class: "badge" }, sync) : null,
   );
 }

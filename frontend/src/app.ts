@@ -44,6 +44,9 @@ export function render(): void {
   const focusKey = focusedKey(active);
   const selection = caretOf(active);
   const dialogOpen = state.picker !== null || state.tokenDialog;
+  // The document scrolls (the main column is no overflow container); the inner
+  // scroll boxes keep their position across the rebuild.
+  const pageScroll = window.scrollY;
   // Scroll positions of the marked containers survive the rebuild; without
   // this every toggle in a long diff jumps back to the top.
   const scrolls = new Map<string, number>();
@@ -55,7 +58,7 @@ export function render(): void {
   const page = h("div", { class: "page" });
   page.append(topbar());
 
-  const main = h("main", { class: "main", "data-scroll": "main" });
+  const main = h("main", { class: "main" });
   if (state.error) {
     main.append(h("div", { class: "banner error", role: "alert" }, state.error));
   }
@@ -103,10 +106,7 @@ export function render(): void {
       element.scrollTop = top;
     }
   }
-  const mainTop = scrolls.get("main");
-  if (mainTop !== undefined) {
-    main.scrollTop = mainTop;
-  }
+  window.scrollTo(0, pageScroll);
   fitOpenMenus();
 
   if (state.picker) {

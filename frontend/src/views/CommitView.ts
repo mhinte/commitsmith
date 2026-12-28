@@ -162,7 +162,7 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
         "aria-selected": selected ? "true" : "false",
         "data-list-row": true,
         "data-focus": `file:${file.path}`,
-        title: `Diff laden: ${file.path} (Leertaste: ${file.staged === "staged" ? "unstagen" : "stagen"})`,
+        title: `${file.origin ? `${file.origin} → ` : ""}${file.path} — Diff laden (Leertaste: ${file.staged === "staged" ? "unstagen" : "stagen"})`,
         onclick: () => {
           state.diffCollapsed = false;
           void act({ action: "diff", path: file.path, staged: file.index !== null, ...diffOptions() });
@@ -174,9 +174,9 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
           }
         },
       },
-      file.origin ? h("span", { class: "file-dir" }, `${file.origin} → `) : null,
-      dir ? h("span", { class: "file-dir" }, dir) : null,
       h("span", { class: "file-name" }, name),
+      dir ? h("span", { class: "file-dir" }, dir) : null,
+      file.origin ? h("span", { class: "file-origin" }, `← ${file.origin}`) : null,
     ),
     file.add > 0 || file.del > 0
       ? h(
