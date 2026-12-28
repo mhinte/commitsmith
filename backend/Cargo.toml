@@ -7,7 +7,7 @@ version = "0.8.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://github.com/mhinte/commitsmith-v2"
+repository = "https://github.com/mhinte/commitsmith"
 
 [workspace.dependencies]
 axum = "0.8"
