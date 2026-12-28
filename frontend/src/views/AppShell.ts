@@ -194,6 +194,32 @@ export function sidebar(): HTMLElement {
     ["history", "History", "◷"],
     ["settings", "Einstellungen", "⚙"],
   ];
+  const stashCount = state.snapshot?.stashes?.length ?? 0;
+  const conflict = state.snapshot?.conflict != null;
+  const tools =
+    stashCount > 0 || conflict
+      ? [
+          h(
+            "div",
+            { class: "side-tools", "aria-label": "Git-Werkzeuge" },
+            h("div", { class: "side-tools-title" }, "Werkzeuge"),
+            stashCount > 0
+              ? h(
+                  "span",
+                  { class: "badge", title: `${stashCount} Stash-Einträge` },
+                  `Stash ${stashCount}`,
+                )
+              : null,
+            conflict
+              ? h(
+                  "span",
+                  { class: "badge warn", title: "Konflikt offen — oben auflösen oder abbrechen" },
+                  "Konflikt",
+                )
+              : null,
+          ),
+        ]
+      : [];
   return h(
     "nav",
     { class: "sidebar", "aria-label": "Bereiche" },
@@ -220,5 +246,6 @@ export function sidebar(): HTMLElement {
         h("span", { class: "side-label" }, label),
       ),
     ),
+    ...tools,
   );
 }

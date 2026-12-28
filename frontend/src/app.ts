@@ -12,6 +12,12 @@ import { remotePushDialog } from "./features/branches/pushConfirmDialog";
 import { branchWizardDialog } from "./features/branches/wizardDialog";
 import { discardDialog } from "./features/files/discardDialog";
 import { tagConfirmDialog } from "./features/tags/confirmDialog";
+import { amendDialog } from "./features/git/amendDialog";
+import { stashDropDialog } from "./features/git/stashDropDialog";
+import { cherryPickDialog } from "./features/git/cherryPickDialog";
+import { undoDialog } from "./features/git/undoDialog";
+import { resetDialog } from "./features/git/resetDialog";
+import { conflictBanner } from "./features/git/conflictBanner";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
@@ -79,7 +85,12 @@ export function render(): void {
     state.remotePush !== null ||
     state.removeConfirm !== null ||
     state.discardConfirm !== null ||
-    state.branchWizard !== null;
+    state.branchWizard !== null ||
+    state.amendConfirm ||
+    state.stashConfirm !== null ||
+    state.cherryConfirm !== null ||
+    state.undoConfirm ||
+    state.resetDialog !== null;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -126,6 +137,9 @@ export function render(): void {
         ),
       ),
     );
+  }
+  if (state.snapshot?.conflict) {
+    main.append(conflictBanner(state.snapshot.conflict));
   }
   if (state.view === "settings") {
     // The settings page is reachable without an open session.
@@ -221,6 +235,21 @@ export function render(): void {
   } else if (state.branchWizard !== null) {
     app.append(branchWizardDialog());
     focusDialogClose("branch-wizard:close", focusKey, selection);
+  } else if (state.amendConfirm) {
+    app.append(amendDialog());
+    focusDialogClose("amend-confirm:close", focusKey, selection);
+  } else if (state.stashConfirm !== null) {
+    app.append(stashDropDialog());
+    focusDialogClose("stash-drop:close", focusKey, selection);
+  } else if (state.cherryConfirm !== null) {
+    app.append(cherryPickDialog());
+    focusDialogClose("cherry-pick:close", focusKey, selection);
+  } else if (state.undoConfirm) {
+    app.append(undoDialog());
+    focusDialogClose("undo:close", focusKey, selection);
+  } else if (state.resetDialog !== null) {
+    app.append(resetDialog());
+    focusDialogClose("reset:close", focusKey, selection);
   } else if (state.pendingFocus) {
     const target = findByFocusKey(app, state.pendingFocus);
     state.pendingFocus = null;

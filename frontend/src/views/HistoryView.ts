@@ -10,8 +10,11 @@ import { filterEntries } from "../features/history/search";
 import { entryLabel } from "../format";
 import {
   act,
+  askCherryPick,
+  askUndo,
   diffOptions,
   openReleasePreview,
+  openResetDialog,
   openTagConfirm,
   requestRender,
   setAutoTag,
@@ -33,6 +36,22 @@ function entryDetail(snapshot: Snapshot, entry: HistoryEntryDto | null): HTMLEle
     h("div", { class: "commit-header" }, header),
     fact("Datum", entry.date),
     fact("Autor", entry.author),
+    h(
+      "div",
+      { class: "row history-commit-actions" },
+      h(
+        "button",
+        {
+          "data-focus": "commit:cherry-pick",
+          disabled: snapshot.conflict != null || state.busy > 0,
+          title: snapshot.conflict
+            ? "Konflikt lösen oder abbrechen"
+            : "Diesen Commit als neuen Commit auf HEAD anwenden",
+          onclick: () => askCherryPick(entry.id, entry.short_id),
+        },
+        "Auf HEAD anwenden",
+      ),
+    ),
   ];
   if (entry.mark) {
     children.push(
@@ -271,6 +290,38 @@ function tagSection(snapshot: Snapshot): HTMLElement | null {
   );
 }
 
+function reflogPanel(snapshot: Snapshot): HTMLElement {
+  const entries = snapshot.reflog ?? [];
+  const disabled = snapshot.conflict != null || state.busy > 0;
+  const list = h("div", { class: "list reflog-list", "aria-label": "Reflog" });
+  for (const entry of entries) {
+    list.append(
+      h(
+        "div",
+        { class: "reflog-row" },
+        h("span", { class: "mono reflog-id", title: entry.id }, entry.short_id),
+        entry.action ? h("span", { class: "badge" }, entry.action) : null,
+        h("span", { class: "grow mono reflog-summary", title: entry.summary }, entry.summary),
+        h(
+          "button",
+          {
+            class: "mini",
+            "data-focus": `reflog:reset:${entry.id}`,
+            disabled,
+            title: "Branch auf diesen Stand zurücksetzen",
+            onclick: () => openResetDialog(entry),
+          },
+          "hierher",
+        ),
+      ),
+    );
+  }
+  if (entries.length === 0) {
+    list.append(h("div", { class: "empty" }, "kein Reflog"));
+  }
+  return panel("Reflog", list);
+}
+
 export function historyView(snapshot: Snapshot): HTMLElement {
   const filtered = filterEntries(snapshot.history.entries, state.historyQuery);
   const selected =
@@ -328,10 +379,33 @@ export function historyView(snapshot: Snapshot): HTMLElement {
     );
   }
 
+  const undoRow = h(
+    "div",
+    { class: "row history-actions" },
+    h(
+      "button",
+      {
+        "data-focus": "history:undo",
+        disabled: snapshot.conflict != null || state.busy > 0,
+        title: snapshot.conflict
+          ? "Konflikt lösen oder abbrechen"
+          : "Letzten Commit weich zurücknehmen (reset --soft HEAD~1)",
+        onclick: askUndo,
+      },
+      "Letzten Commit rückgängig",
+    ),
+  );
+
   return h(
     "div",
     { class: "split history-split" },
-    panel(`History (${filtered.length} von ${snapshot.history.total})`, search, list),
-    h("div", { class: "history-side", "data-scroll": "history-side" }, entryDetail(snapshot, selected), releaseCard(snapshot)),
+    panel(`History (${filtered.length} von ${snapshot.history.total})`, undoRow, search, list),
+    h(
+      "div",
+      { class: "history-side", "data-scroll": "history-side" },
+      entryDetail(snapshot, selected),
+      reflogPanel(snapshot),
+      releaseCard(snapshot),
+    ),
   );
 }

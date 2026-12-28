@@ -95,3 +95,47 @@
   margin-top: 0;
   overflow-wrap: anywhere;
 }
+
+/* Undo header action, cherry-pick action of the detail, reflog section. */
+
+.history-actions {
+  margin-bottom: var(--space-2);
+}
+
+.history-commit-actions {
+  margin-top: var(--space-2);
+}
+
+.reflog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+
+.reflog-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.reflog-row > *:not(.reflog-summary) {
+  flex: none;
+}
+
+.reflog-id {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.reflog-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}

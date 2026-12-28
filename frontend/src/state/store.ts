@@ -9,11 +9,15 @@ import {
   tokenValue,
   type Action,
   type Basis,
+  type FormDto,
   type GitConfigDto,
+  type ReflogEntryDto,
   type RemoteResponse,
   type RepoEntryDto,
+  type ResetMode,
   type SettingsDto,
   type Snapshot,
+  type StashDto,
 } from "../api";
 import type { PickerState } from "../features/browser/pickerState";
 import {
@@ -41,7 +45,12 @@ import {
 import type { FileScope } from "../features/files/fileList";
 import { toast } from "../features/toasts/toasts";
 import { loadRaw, saveRaw, type StoredKey } from "./persist";
-import { clearAllDrafts } from "./draft";
+import { clearAllDrafts, draftOf } from "./draft";
+import {
+  amendDraftHasContent,
+  resetConfirmEnabled,
+  stashMessagePayload,
+} from "../features/git/helpers";
 import {
   applyTheme,
   applyThemeColor,
@@ -139,6 +148,25 @@ export interface State {
   discardConfirm: { paths: string[]; batch: boolean } | null;
   /** The branch wizard: open with these fields, null while closed. */
   branchWizard: BranchWizardState | null;
+  /** "Entwurf ersetzen?" before amend_load when the composer is not empty. */
+  amendConfirm: boolean;
+  /** Stash entry waiting for the drop confirmation. */
+  stashConfirm: StashDto | null;
+  /** Commit waiting for the cherry-pick confirmation. */
+  cherryConfirm: { id: string; shortId: string } | null;
+  /** The undo confirmation for the last commit. */
+  undoConfirm: boolean;
+  /** The reflog reset dialog: target, branch and the typed mode/word. */
+  resetDialog: {
+    id: string;
+    shortId: string;
+    branch: string;
+    mode: ResetMode;
+    hardText: string;
+  } | null;
+  /** The stash push form (client-side until the button is pressed). */
+  stashMessage: string;
+  stashUntracked: boolean;
 }
 
 const initialThemeMode = readThemeMode();
@@ -198,6 +226,13 @@ export const state: State = {
   removeConfirm: null,
   discardConfirm: null,
   branchWizard: null,
+  amendConfirm: false,
+  stashConfirm: null,
+  cherryConfirm: null,
+  undoConfirm: false,
+  resetDialog: null,
+  stashMessage: "",
+  stashUntracked: false,
 };
 
 let rerender: () => void = () => {};
@@ -386,7 +421,17 @@ export function act(action: Action): Promise<void> {
     try {
       const committed = action.action === "commit";
       state.snapshot = await api.action(action);
-      if (action.action === "commit" || action.action === "reuse" || action.action === "repair") {
+      if (
+        action.action === "commit" ||
+        action.action === "reuse" ||
+        action.action === "repair" ||
+        action.action === "amend_load" ||
+        action.action === "amend_cancel" ||
+        action.action === "undo_last" ||
+        action.action === "reset_to"
+      ) {
+        // The server replaced or cleared the composer: stale typed drafts
+        // must not shadow the new form on the next render.
         clearAllDrafts();
       }
       observeSnapshot(state.snapshot, false);
@@ -442,6 +487,15 @@ async function openRepoNow(path: string): Promise<void> {
     state.chosenRepo = path;
     state.error = null;
     state.needsToken = false;
+    // Tool state belongs to the previous repository; never carry a typed stash
+    // message or an open confirm dialog into the newly opened one.
+    state.stashMessage = "";
+    state.stashUntracked = false;
+    state.amendConfirm = false;
+    state.stashConfirm = null;
+    state.cherryConfirm = null;
+    state.undoConfirm = false;
+    state.resetDialog = null;
     loadDiffPrefs(path);
     await refreshRepoList();
   } catch (error) {
@@ -958,6 +1012,228 @@ export function confirmBranchWizard(): void {
   state.branchWizard = null;
   state.pendingFocus = "branch:wizard";
   void act({ action: "create_branch", name });
+}
+
+// --- Git tools: amend, stash, cherry-pick, undo/reset, conflict -------------
+
+/** The composer draft, with not-yet-sent typed text taking precedence. */
+function pendingForm(): FormDto | null {
+  const snapshot = state.snapshot;
+  if (!snapshot) {
+    return null;
+  }
+  const form = snapshot.form;
+  return {
+    ...form,
+    scope: draftOf("scope") ?? form.scope,
+    subject: draftOf("subject") ?? form.subject,
+    body: draftOf("body") ?? form.body,
+    footer: draftOf("footer") ?? form.footer,
+    breaking: draftOf("breaking") ?? form.breaking,
+  };
+}
+
+/** Amend: direct load on an empty draft, otherwise ask before replacing it. */
+export function askAmend(): void {
+  const form = pendingForm();
+  if (!form || state.snapshot?.conflict) {
+    return;
+  }
+  const hasDraft =
+    state.snapshot?.draft_empty === undefined
+      ? amendDraftHasContent(form)
+      : !state.snapshot.draft_empty;
+  if (hasDraft) {
+    state.menu = null;
+    state.pendingFocus = null;
+    state.amendConfirm = true;
+    requestRender();
+    return;
+  }
+  void act({ action: "amend_load", replace: false }).then(() => {
+    if (!state.error) {
+      state.pendingFocus = "subject";
+      requestRender();
+    }
+  });
+}
+
+export function cancelAmendReplace(): void {
+  state.amendConfirm = false;
+  state.pendingFocus = "commit:amend";
+  requestRender();
+}
+
+export function confirmAmendReplace(): void {
+  state.amendConfirm = false;
+  state.pendingFocus = null;
+  void act({ action: "amend_load", replace: true }).then(() => {
+    if (!state.error) {
+      state.pendingFocus = "subject";
+      requestRender();
+    }
+  });
+}
+
+export function cancelAmend(): void {
+  void act({ action: "amend_cancel" }).then(() => {
+    state.pendingFocus = "commit:amend";
+    requestRender();
+  });
+}
+
+export function setStashMessage(value: string): void {
+  state.stashMessage = value;
+}
+
+export function setStashUntracked(value: boolean): void {
+  state.stashUntracked = value;
+  requestRender();
+}
+
+export function pushStash(): void {
+  if (!state.snapshot) {
+    return;
+  }
+  void act({
+    action: "stash_push",
+    message: stashMessagePayload(state.stashMessage),
+    untracked: state.stashUntracked,
+  }).then(() => {
+    if (!state.error) {
+      state.stashMessage = "";
+      state.stashUntracked = false;
+      requestRender();
+    }
+  });
+}
+
+export function askStashDrop(stash: StashDto): void {
+  state.menu = null;
+  state.pendingFocus = null;
+  state.stashConfirm = stash;
+  requestRender();
+}
+
+export function cancelStashDrop(): void {
+  const pending = state.stashConfirm;
+  state.stashConfirm = null;
+  state.pendingFocus = pending ? `stash:drop:${pending.index}` : null;
+  requestRender();
+}
+
+export function confirmStashDrop(): void {
+  const pending = state.stashConfirm;
+  if (!pending) {
+    return;
+  }
+  state.stashConfirm = null;
+  void act({ action: "stash_drop", index: pending.index }).then(() => {
+    state.pendingFocus = "stash:push";
+    requestRender();
+  });
+}
+
+export function askCherryPick(id: string, shortId: string): void {
+  if (!id || state.snapshot?.conflict) {
+    return;
+  }
+  state.menu = null;
+  state.pendingFocus = null;
+  state.cherryConfirm = { id, shortId };
+  requestRender();
+}
+
+export function cancelCherryPick(): void {
+  const pending = state.cherryConfirm;
+  state.cherryConfirm = null;
+  state.pendingFocus = pending ? `history:${pending.id}` : null;
+  requestRender();
+}
+
+export function confirmCherryPick(): void {
+  const pending = state.cherryConfirm;
+  if (!pending) {
+    return;
+  }
+  state.cherryConfirm = null;
+  void act({ action: "cherry_pick", id: pending.id }).then(() => {
+    state.pendingFocus = "commit:cherry-pick";
+    requestRender();
+  });
+}
+
+export function askUndo(): void {
+  if (!state.snapshot || state.snapshot.conflict) {
+    return;
+  }
+  state.menu = null;
+  state.pendingFocus = null;
+  state.undoConfirm = true;
+  requestRender();
+}
+
+export function cancelUndo(): void {
+  state.undoConfirm = false;
+  state.pendingFocus = "history:undo";
+  requestRender();
+}
+
+export function confirmUndo(): void {
+  state.undoConfirm = false;
+  state.pendingFocus = "history:undo";
+  void act({ action: "undo_last" });
+}
+
+export function openResetDialog(entry: ReflogEntryDto): void {
+  if (!entry.id || state.snapshot?.conflict) {
+    return;
+  }
+  state.menu = null;
+  state.pendingFocus = null;
+  state.resetDialog = {
+    id: entry.id,
+    shortId: entry.short_id,
+    branch: state.snapshot?.repo?.branch ?? "HEAD",
+    mode: "soft",
+    hardText: "",
+  };
+  requestRender();
+}
+
+export function closeResetDialog(): void {
+  const pending = state.resetDialog;
+  state.resetDialog = null;
+  state.pendingFocus = pending ? `reflog:reset:${pending.id}` : null;
+  requestRender();
+}
+
+export function setResetMode(mode: ResetMode): void {
+  const pending = state.resetDialog;
+  if (!pending) {
+    return;
+  }
+  state.resetDialog = { ...pending, mode };
+  requestRender();
+}
+
+export function setResetHardText(text: string): void {
+  const pending = state.resetDialog;
+  if (!pending) {
+    return;
+  }
+  state.resetDialog = { ...pending, hardText: text };
+  requestRender();
+}
+
+export function confirmReset(): void {
+  const pending = state.resetDialog;
+  if (!pending || !resetConfirmEnabled(pending.mode, pending.hardText)) {
+    return;
+  }
+  state.resetDialog = null;
+  state.pendingFocus = "history:undo";
+  void act({ action: "reset_to", id: pending.id, mode: pending.mode });
 }
 
 export function setTheme(mode: ThemeMode): void {

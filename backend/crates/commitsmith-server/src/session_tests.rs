@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use commitsmith_core::infrastructure::config::Config;
-use commitsmith_core::infrastructure::git::numstat;
+use commitsmith_core::infrastructure::git::{numstat, stash_push as core_stash};
 use commitsmith_core::infrastructure::process::git;
 
 use super::{AllowList, Failure, Session, SessionManager};
@@ -1844,4 +1844,660 @@ fn suggest_branch_reports_missing_ticket_invalid_kind_and_bad_parts() {
     );
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(dir2);
+}
+
+fn stash_push(
+    session: &mut Session,
+    message: Option<&str>,
+    untracked: bool,
+) -> Result<crate::api::Snapshot, Failure> {
+    session.apply(Action::StashPush {
+        message: message.map(str::to_string),
+        untracked,
+    })
+}
+
+fn reset_to(session: &mut Session, id: &str, mode: &str) -> Result<crate::api::Snapshot, Failure> {
+    session.apply(Action::ResetTo {
+        id: id.to_string(),
+        mode: mode.to_string(),
+    })
+}
+
+fn head_of(dir: &std::path::Path) -> String {
+    git(dir, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+}
+
+fn mark_pushed(dir: &std::path::Path) {
+    git(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+    git(
+        dir,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    )
+    .unwrap();
+    git(dir, &["config", "branch.main.remote", "origin"]).unwrap();
+    git(dir, &["config", "branch.main.merge", "refs/heads/main"]).unwrap();
+}
+
+#[test]
+fn snapshot_starts_with_empty_stashes_off_amend_and_head_not_pushed() {
+    let dir = repository("r7-defaults", "main");
+    let session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.snapshot();
+    assert!(!snapshot.head_pushed);
+    assert!(snapshot.stashes.is_empty());
+    assert!(snapshot.conflict.is_none());
+    assert!(!snapshot.amending);
+    assert!(
+        !snapshot.reflog.is_empty(),
+        "the init commit is in the reflog: {:?}",
+        snapshot.reflog
+    );
+    assert!(
+        snapshot.reflog[0].action.starts_with("commit"),
+        "{:?}",
+        snapshot.reflog[0]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stash_push_lists_applies_pops_and_drops_with_notes() {
+    let dir = repository("r7-stash", "main");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let clean = failure(stash_push(&mut session, Some("nothing"), false));
+    assert_eq!(clean.status(), 409);
+    assert!(clean.message().contains("nothing to stash"));
+
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let pushed = stash_push(&mut session, Some("  my wip  "), false).unwrap();
+    assert_eq!(pushed.message.as_deref(), Some("stashed"));
+    assert_eq!(pushed.stashes.len(), 1, "one stash");
+    assert_eq!(pushed.stashes[0].index, 0);
+    assert!(
+        pushed.stashes[0].message.contains("my wip"),
+        "trimmed message: {:?}",
+        pushed.stashes[0]
+    );
+    assert!(
+        !pushed.files.iter().any(|file| file.path == "a.txt"),
+        "the tracked change is stashed"
+    );
+    assert!(
+        pushed.files.iter().any(|file| file.path == "new.txt"),
+        "untracked stays without the flag"
+    );
+
+    let applied = session.apply(Action::StashApply { index: 0 }).unwrap();
+    assert_eq!(applied.message.as_deref(), Some("applied stash@{0}"));
+    assert_eq!(applied.stashes.len(), 1, "apply keeps the entry");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "changed\n"
+    );
+
+    let dropped = session.apply(Action::StashDrop { index: 0 }).unwrap();
+    assert_eq!(dropped.message.as_deref(), Some("dropped stash@{0}"));
+    assert!(dropped.stashes.is_empty());
+    let missing = failure(session.apply(Action::StashDrop { index: 7 }));
+    assert_eq!(missing.status(), 404);
+
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+    git(&dir, &["checkout", "--", "a.txt"]).unwrap();
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    let pushed = stash_push(&mut session, None, true).unwrap();
+    assert_eq!(pushed.stashes.len(), 1);
+    assert!(
+        !dir.join("b.txt").exists(),
+        "the untracked file went into the stash"
+    );
+    let popped = session.apply(Action::StashPop { index: 0 }).unwrap();
+    assert_eq!(popped.message.as_deref(), Some("popped stash@{0}"));
+    assert!(popped.stashes.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("b.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "b\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_newline_in_a_stash_message_is_refused() {
+    let dir = repository("r7-stash-line", "main");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let refused = failure(stash_push(&mut session, Some("one\ntwo"), false));
+    assert_eq!(refused.status(), 400);
+    assert!(refused.message().contains("single line"));
+    assert!(session.snapshot().stashes.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn stash_conflict_repo(name: &str) -> PathBuf {
+    let dir = repository(name, "main");
+    std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+    core_stash(&dir, None, false).unwrap();
+    std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: diverge"]).unwrap();
+    dir
+}
+
+#[test]
+fn stash_pop_conflict_sets_the_flag_and_blocks_the_writing_actions() {
+    let dir = stash_conflict_repo("r7-stash-conflict");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.apply(Action::StashPop { index: 0 }).unwrap();
+    let conflict = snapshot.conflict.clone().expect("a conflict banner");
+    assert_eq!(conflict.kind, "stash_pop");
+    assert!(
+        snapshot
+            .message
+            .as_deref()
+            .is_some_and(|text| text.starts_with("stash pop has conflicts")),
+        "{:?}",
+        snapshot.message
+    );
+    assert_eq!(snapshot.stashes.len(), 1, "the entry stays");
+
+    // Every writing action is refused with 409 while the conflict is set.
+    for action in [
+        Action::Commit,
+        Action::AmendLoad { replace: true },
+        Action::UndoLast,
+        Action::CherryPick {
+            id: "deadbeef".to_string(),
+        },
+        Action::StashPush {
+            message: None,
+            untracked: false,
+        },
+        Action::StashPop { index: 0 },
+        Action::StashApply { index: 0 },
+        Action::Checkout {
+            name: "main".to_string(),
+        },
+        Action::CreateBranch {
+            name: "feat/x".to_string(),
+        },
+        Action::ResetTo {
+            id: "deadbeef".to_string(),
+            mode: "soft".to_string(),
+        },
+    ] {
+        let refused = failure(session.apply(action.clone()));
+        assert_eq!(refused.status(), 409, "{action:?}: {}", refused.message());
+    }
+
+    // Unresolved: continue refuses; stage and diff stay allowed.
+    let unresolved = failure(session.apply(Action::StashPopContinue));
+    assert_eq!(unresolved.status(), 409);
+    assert!(
+        unresolved
+            .message()
+            .contains("resolve and stage all conflicts first")
+    );
+    let staged = session
+        .apply(Action::Stage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    assert_eq!(
+        staged.conflict.as_ref().map(|c| c.kind.as_str()),
+        Some("stash_pop")
+    );
+    assert!(staged.conflict.is_some(), "the flag survives a reload");
+
+    let resolved = session.apply(Action::StashPopContinue).unwrap();
+    assert!(resolved.conflict.is_none());
+    assert_eq!(
+        resolved.message.as_deref(),
+        Some("conflict resolved; stash entry kept")
+    );
+    assert_eq!(resolved.stashes.len(), 1, "continue keeps the entry");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stash_pop_abort_clears_the_flag_and_keeps_the_entry() {
+    let dir = stash_conflict_repo("r7-stash-abort");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.apply(Action::StashPop { index: 0 }).unwrap();
+    assert_eq!(
+        snapshot.conflict.as_ref().map(|c| c.kind.as_str()),
+        Some("stash_pop")
+    );
+    let aborted = session.apply(Action::StashPopAbort).unwrap();
+    assert!(aborted.conflict.is_none());
+    assert_eq!(
+        aborted.message.as_deref(),
+        Some("stash pop aborted; stash entry kept")
+    );
+    assert_eq!(aborted.stashes.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "committed\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn amend_load_keeps_footers_and_breaking_change_of_head() {
+    let dir = repository("r7-amend-full", "main");
+    let message = "feat(api)!: old thing\n\nwhy this exists\n\nBREAKING CHANGE: response shape changes\nRefs TICKET-9\nCo-authored-by: Ada <ada@example.com>";
+    git(&dir, &["commit", "--allow-empty", "-q", "-m", message]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.apply(Action::AmendLoad { replace: true }).unwrap();
+    assert_eq!(snapshot.form.kind, "feat");
+    assert_eq!(snapshot.form.scope, "api");
+    assert_eq!(snapshot.form.subject, "old thing");
+    assert_eq!(snapshot.form.body, "why this exists");
+    assert!(
+        snapshot.form.breaking.contains("response shape changes"),
+        "breaking text kept: {:?}",
+        snapshot.form.breaking
+    );
+    let tail = format!("{}\n{}", snapshot.form.breaking, snapshot.form.footer);
+    assert!(
+        tail.contains("Refs TICKET-9"),
+        "ticket footer kept: {tail:?}"
+    );
+    assert!(
+        tail.contains("Co-authored-by: Ada <ada@example.com>"),
+        "co-author footer kept: {tail:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn amend_load_requires_replace_when_the_draft_is_not_empty_and_cancel_empties_it() {
+    let dir = repository("r7-amend", "feat/TICKET-7/thing");
+    extra_commit(&dir, "b.txt", "feat(api): old thing");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    // The branch-seeded footer is not a draft: the untouched page loads
+    // without asking to replace anything.
+    let snapshot = session.apply(Action::AmendLoad { replace: false }).unwrap();
+    assert!(snapshot.amending);
+    assert_eq!(snapshot.form.kind, "feat");
+    assert_eq!(snapshot.form.scope, "api");
+    assert_eq!(snapshot.form.subject, "old thing");
+    assert_eq!(
+        snapshot.form.footer, "",
+        "HEAD's own footers are kept (none)"
+    );
+    assert_eq!(snapshot.message, None, "amend_load writes no note");
+
+    let dirty = failure(session.apply(Action::AmendLoad { replace: false }));
+    assert_eq!(dirty.status(), 409);
+    assert!(dirty.message().contains("draft is not empty"));
+    let replaced = session.apply(Action::AmendLoad { replace: true }).unwrap();
+    assert_eq!(replaced.form.subject, "old thing");
+
+    let cancelled = session.apply(Action::AmendCancel).unwrap();
+    assert!(!cancelled.amending);
+    assert_eq!(cancelled.form.kind, "feat");
+    assert_eq!(cancelled.form.scope, "");
+    assert_eq!(cancelled.form.subject, "");
+    assert_eq!(cancelled.form.body, "");
+    assert_eq!(cancelled.form.footer, "", "no branch footer after cancel");
+    assert!(
+        cancelled
+            .issues
+            .iter()
+            .any(|issue| issue.severity == crate::api::SeverityDto::Error)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn amend_commit_replaces_head_and_clears_the_marker() {
+    let dir = repository("r7-amend-commit", "main");
+    extra_commit(&dir, "b.txt", "feat: old subject");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let before = head_of(&dir);
+    let loaded = session.apply(Action::AmendLoad { replace: true }).unwrap();
+    assert!(loaded.amending);
+    session
+        .apply(Action::SetField {
+            field: FieldDto::Subject,
+            value: "new subject".to_string(),
+        })
+        .unwrap();
+    let committed = session.apply(Action::Commit).unwrap();
+    assert!(!committed.amending, "the marker clears after the amend");
+    let after = head_of(&dir);
+    assert_ne!(before, after);
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        "feat: new subject"
+    );
+    assert_eq!(
+        git(&dir, &["rev-list", "--count", "HEAD"]).unwrap().trim(),
+        "2",
+        "no new commit was added"
+    );
+    assert_eq!(
+        committed.history.entries[0].summary, "new subject",
+        "history followed HEAD"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn amend_and_undo_and_reset_are_allowed_on_a_pushed_head() {
+    let dir = repository("r7-pushed", "main");
+    extra_commit(&dir, "b.txt", "feat: second");
+    mark_pushed(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    assert!(session.snapshot().head_pushed, "ahead == 0 on an upstream");
+
+    // Amend is allowed; the snapshot carries the warning while it is loaded.
+    let loaded = session.apply(Action::AmendLoad { replace: true }).unwrap();
+    assert!(loaded.head_pushed);
+    assert!(loaded.amending);
+    session
+        .apply(Action::SetField {
+            field: FieldDto::Subject,
+            value: "amended".to_string(),
+        })
+        .unwrap();
+    let committed = session.apply(Action::Commit).unwrap();
+    assert!(
+        !committed.head_pushed,
+        "after the amend HEAD is one ahead of the old upstream"
+    );
+    assert!(!committed.amending);
+
+    // Undo is allowed on the pushed head too.
+    let undone = session.apply(Action::UndoLast).unwrap();
+    assert_eq!(undone.message.as_deref(), Some("undid last commit (soft)"));
+    assert_eq!(
+        undone.history.entries[0].summary, "init",
+        "HEAD moved back to the commit the amended one replaced"
+    );
+
+    // Reset soft/mixed to an ancestor is allowed.
+    let oldest = git(&dir, &["rev-list", "--max-parents=0", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
+    let mixed = reset_to(&mut session, &oldest, "mixed").unwrap();
+    assert_eq!(
+        mixed.message.as_deref(),
+        Some(format!("reset to {} (mixed)", &oldest[..7]).as_str())
+    );
+    // Hard only when the tree is clean (the mixed reset left b.txt untracked).
+    let dirty = failure(reset_to(&mut session, &oldest, "hard"));
+    assert_eq!(dirty.status(), 409);
+    assert!(dirty.message().contains("clean working tree"));
+    std::fs::remove_file(dir.join("b.txt")).unwrap();
+    let clean = reset_to(&mut session, &oldest, "hard").unwrap();
+    assert_eq!(
+        clean.message.as_deref(),
+        Some(format!("reset to {} (hard)", &oldest[..7]).as_str())
+    );
+    assert_eq!(head_of(&dir), oldest);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn undo_last_refuses_the_first_and_merge_commits() {
+    let root = repository("r7-undo-root", "main");
+    let mut session = Session::open_with(&root, Config::conventional()).unwrap();
+    let refused = failure(session.apply(Action::UndoLast));
+    assert_eq!(refused.status(), 409);
+    assert!(refused.message().contains("first commit"));
+    let _ = std::fs::remove_dir_all(root);
+
+    let dir = repository("r7-undo-merge", "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    extra_commit(&dir, "side.txt", "feat: side");
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    extra_commit(&dir, "main.txt", "feat: main");
+    git(
+        &dir,
+        &["merge", "-q", "--no-ff", "side", "-m", "Merge side"],
+    )
+    .unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let refused = failure(session.apply(Action::UndoLast));
+    assert_eq!(refused.status(), 409);
+    assert!(refused.message().contains("merge commit"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reset_to_validates_id_mode_ancestry_and_hard_cleanliness() {
+    let dir = repository("r7-reset", "main");
+    extra_commit(&dir, "b.txt", "feat: second");
+    extra_commit(&dir, "c.txt", "feat: third");
+    git(&dir, &["checkout", "-q", "-b", "side", "HEAD~2"]).unwrap();
+    extra_commit(&dir, "side.txt", "feat: side only");
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let ancestor = git(&dir, &["rev-parse", "HEAD~1"])
+        .unwrap()
+        .trim()
+        .to_string();
+
+    assert_eq!(
+        failure(reset_to(&mut session, "HEAD~1", "soft")).status(),
+        400
+    );
+    assert_eq!(
+        failure(reset_to(&mut session, "deadbeef", "soft")).status(),
+        400
+    );
+    assert_eq!(
+        failure(reset_to(&mut session, &ancestor, "wipe")).status(),
+        400
+    );
+
+    let elsewhere = failure(reset_to(&mut session, &side, "soft"));
+    assert_eq!(elsewhere.status(), 409);
+    assert!(elsewhere.message().contains("not an ancestor"));
+
+    std::fs::write(dir.join("dirty.txt"), "dirty").unwrap();
+    let dirty = failure(reset_to(&mut session, &ancestor, "hard"));
+    assert_eq!(dirty.status(), 409);
+    assert!(dirty.message().contains("clean working tree"));
+    std::fs::remove_file(dir.join("dirty.txt")).unwrap();
+
+    // Amending then resetting clears the marker; the reflog follows the reset.
+    let _ = session.apply(Action::AmendCancel);
+    let soft = reset_to(&mut session, &ancestor, "soft").unwrap();
+    assert_eq!(
+        soft.message.as_deref(),
+        Some(format!("reset to {} (soft)", &ancestor[..7]).as_str())
+    );
+    assert_eq!(head_of(&dir), ancestor);
+    assert!(
+        soft.reflog
+            .first()
+            .is_some_and(|entry| entry.action.starts_with("reset")),
+        "the reflog follows the reset: {:?}",
+        soft.reflog.first()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cherry_pick_applies_a_side_commit_and_refuses_a_dirty_tree() {
+    let dir = repository("r7-pick", "main");
+    extra_commit(&dir, "b.txt", "feat: base extra");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    extra_commit(&dir, "side.txt", "feat: side");
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    std::fs::write(dir.join("dirty.txt"), "dirty").unwrap();
+    let dirty = failure(session.apply(Action::CherryPick { id: side.clone() }));
+    assert_eq!(dirty.status(), 409);
+    assert!(dirty.message().contains("clean working tree"));
+    std::fs::remove_file(dir.join("dirty.txt")).unwrap();
+
+    let invalid = failure(session.apply(Action::CherryPick {
+        id: "HEAD~1".to_string(),
+    }));
+    assert_eq!(invalid.status(), 400);
+    let unknown = failure(session.apply(Action::CherryPick {
+        id: "deadbeef".to_string(),
+    }));
+    assert_eq!(unknown.status(), 400);
+
+    let picked = session
+        .apply(Action::CherryPick { id: side.clone() })
+        .unwrap();
+    assert!(picked.conflict.is_none());
+    assert_eq!(
+        picked.message.as_deref(),
+        Some(format!("cherry-picked {}", &side[..7]).as_str())
+    );
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        "feat: side"
+    );
+    assert!(
+        picked
+            .history
+            .entries
+            .iter()
+            .any(|entry| entry.summary == "side")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn pick_conflict_repo(name: &str) -> (PathBuf, String) {
+    let dir = repository(name, "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: side change"]).unwrap();
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main change"]).unwrap();
+    (dir, side)
+}
+
+#[test]
+fn cherry_pick_conflict_offers_continue_only_after_staging_and_abort_works() {
+    let (dir, side) = pick_conflict_repo("r7-pick-conflict");
+    let before = head_of(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::CherryPick { id: side.clone() })
+        .unwrap();
+    let conflict = snapshot.conflict.clone().expect("a conflict banner");
+    assert_eq!(conflict.kind, "cherry_pick");
+    assert!(
+        snapshot
+            .message
+            .as_deref()
+            .is_some_and(|text| text.starts_with("cherry-pick has conflicts"))
+    );
+    assert_eq!(head_of(&dir), before, "HEAD did not move");
+    assert!(failure(session.apply(Action::Commit)).status() == 409);
+    assert!(
+        failure(session.apply(Action::Checkout {
+            name: "side".to_string()
+        }))
+        .status()
+            == 409
+    );
+    let unresolved = failure(session.apply(Action::CherryPickContinue));
+    assert_eq!(unresolved.status(), 409);
+    assert!(
+        unresolved
+            .message()
+            .contains("resolve and stage all conflicts first")
+    );
+
+    std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+    session
+        .apply(Action::Stage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    let continued = session.apply(Action::CherryPickContinue).unwrap();
+    assert!(continued.conflict.is_none());
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        "feat: side change"
+    );
+    assert!(
+        continued
+            .history
+            .entries
+            .iter()
+            .any(|entry| entry.summary == "side change")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+
+    // Abort path on a fresh conflict.
+    let (dir, side) = pick_conflict_repo("r7-pick-abort");
+    let before = head_of(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.apply(Action::CherryPick { id: side }).unwrap();
+    assert_eq!(
+        snapshot.conflict.as_ref().map(|c| c.kind.as_str()),
+        Some("cherry_pick")
+    );
+    let aborted = session.apply(Action::CherryPickAbort).unwrap();
+    assert!(aborted.conflict.is_none());
+    assert_eq!(aborted.message.as_deref(), Some("cherry-pick aborted"));
+    assert_eq!(head_of(&dir), before);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "main\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn conflict_actions_refuse_when_no_conflict_is_set() {
+    let dir = repository("r7-no-conflict", "main");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    for action in [
+        Action::CherryPickContinue,
+        Action::CherryPickAbort,
+        Action::StashPopContinue,
+        Action::StashPopAbort,
+    ] {
+        let refused = failure(session.apply(action.clone()));
+        assert_eq!(refused.status(), 409, "{action:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stash_drop_is_allowed_during_a_conflict() {
+    let dir = repository("r7-drop-conflict", "main");
+    std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+    core_stash(&dir, None, false).unwrap();
+    std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: diverge"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    session.apply(Action::StashPop { index: 0 }).unwrap();
+    let dropped = session.apply(Action::StashDrop { index: 0 }).unwrap();
+    assert!(dropped.stashes.is_empty());
+    assert!(dropped.conflict.is_some(), "the conflict flag stays");
+    let _ = std::fs::remove_dir_all(dir);
 }

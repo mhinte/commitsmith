@@ -14,7 +14,7 @@ import {
   type FileScope,
 } from "../features/files/fileList";
 import { previewText, footerHint, typeLabel } from "../format";
-import { act, askDiscard, diffOptions, openCommitPreview, requestRender, state } from "../state/store";
+import { act, askAmend, askDiscard, cancelAmend, diffOptions, openCommitPreview, requestRender, state } from "../state/store";
 
 function commitBar(snapshot: Snapshot): HTMLElement {
   const form = snapshot.form;
@@ -121,6 +121,25 @@ function commitBar(snapshot: Snapshot): HTMLElement {
       )
     : null;
 
+  const amending = snapshot.amending === true;
+  const headPushed = snapshot.head_pushed === true;
+  const conflict = snapshot.conflict != null;
+
+  const amendBanner = amending
+    ? h(
+        "div",
+        { class: `banner amend-banner${headPushed ? " warning" : ""}`, role: "status" },
+        h("span", { class: "chip ok" }, "Amend aktiv"),
+        h(
+          "span",
+          { class: "grow" },
+          headPushed
+            ? "HEAD ist bereits gepusht — Amend/Undo schreibt Historie um"
+            : "Der nächste Commit ersetzt HEAD.",
+        ),
+      )
+    : null;
+
   const actions = h(
     "div",
     { class: "commit-actions" },
@@ -141,6 +160,30 @@ function commitBar(snapshot: Snapshot): HTMLElement {
     h(
       "button",
       {
+        "data-focus": "commit:amend",
+        disabled: amending || conflict || state.busy > 0,
+        title: conflict
+          ? "Konflikt lösen oder abbrechen"
+          : "Nachricht von HEAD laden und beim Commit ersetzen",
+        onclick: askAmend,
+      },
+      "Amend",
+    ),
+    amending
+      ? h(
+          "button",
+          {
+            "data-focus": "commit:amend-cancel",
+            disabled: state.busy > 0,
+            title: "Amend beenden und den Entwurf leeren",
+            onclick: cancelAmend,
+          },
+          "Amend abbrechen",
+        )
+      : null,
+    h(
+      "button",
+      {
         "data-focus": "commit:preview",
         title: "Vorschau der Nachricht — es wird nichts geschrieben",
         onclick: openCommitPreview,
@@ -149,8 +192,14 @@ function commitBar(snapshot: Snapshot): HTMLElement {
     ),
     h(
       "button",
-      { class: "primary", "data-focus": "commit:commit", onclick: () => void act({ action: "commit" }) },
-      "Commit",
+      {
+        class: "primary",
+        "data-focus": "commit:commit",
+        disabled: conflict || state.busy > 0,
+        title: conflict ? "Konflikt lösen oder abbrechen" : undefined,
+        onclick: () => void act({ action: "commit" }),
+      },
+      amending ? "Amendieren" : "Commit",
     ),
   );
 
@@ -160,6 +209,7 @@ function commitBar(snapshot: Snapshot): HTMLElement {
     h("div", { class: "commit-row" }, typeSelect, scopeInput, subject, counter),
     h("div", { class: "row" }, detailsToggle),
     details,
+    amendBanner,
     actions,
     h("div", { class: "commit-hints" }, h("span", { class: "hint" }, `scope: ${scopeHint}`)),
   );

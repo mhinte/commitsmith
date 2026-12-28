@@ -23,6 +23,8 @@ pub struct Composer {
     form: Form,
     issues: Vec<Issue>,
     fixes: Vec<String>,
+    /// True while the draft is meant to replace HEAD (`git commit --amend`).
+    amending: bool,
 }
 
 impl Composer {
@@ -42,6 +44,7 @@ impl Composer {
             form: Form::with_kind(kind),
             issues: Vec::new(),
             fixes: Vec::new(),
+            amending: false,
         };
         composer.seed_type();
         composer.seed_footer();
@@ -111,6 +114,54 @@ impl Composer {
         self.fixes.clear();
     }
 
+    /// True while the next commit replaces HEAD instead of adding to it.
+    pub fn amending(&self) -> bool {
+        self.amending
+    }
+
+    pub fn set_amending(&mut self, amending: bool) {
+        self.amending = amending;
+    }
+
+    /// True when no text a user would call a draft is in the form: subject,
+    /// body, footer, scope and breaking change are all blank. The type is a
+    /// choice that always has a value and does not count.
+    pub fn draft_empty(&self) -> bool {
+        let commit = &self.form.commit;
+        // A footer that is still exactly the branch-seeded one was never typed
+        // by the user; it must not turn an untouched page into "draft exists".
+        let footer_seeded = !commit.footer.trim().is_empty()
+            && self
+                .form
+                .footer_seed
+                .as_deref()
+                .is_some_and(|seed| seed.trim() == commit.footer.trim());
+        [
+            &commit.subject,
+            &commit.body,
+            &commit.scope,
+            &commit.breaking,
+        ]
+        .iter()
+        .all(|text| text.trim().is_empty())
+            && (footer_seeded || commit.footer.trim().is_empty())
+    }
+
+    /// Leaves amend mode and empties the draft: first type, no footer, no
+    /// fixes, branch kept. The next commit is a normal one again.
+    pub fn cancel_amend(&mut self) {
+        self.amending = false;
+        self.fixes.clear();
+        let kind = self
+            .config
+            .types()
+            .first()
+            .map(|kind| kind.name.clone())
+            .unwrap_or_default();
+        self.form = Form::with_kind(kind);
+        self.revalidate();
+    }
+
     /// Something in `field` changed by typing: revalidate, and bring the
     /// footer's suggestion back when the field was emptied.
     pub fn edited(&mut self, field: Field) {
@@ -173,6 +224,18 @@ impl Composer {
         self.form.type_touched = true;
         self.seed_type();
         self.revalidate();
+    }
+
+    /// Loads a full commit for amending: header, body, BREAKING CHANGE and the
+    /// commit's own footers are kept exactly; nothing is reseeded from the
+    /// branch, so an existing ticket reference or sign-off is not lost.
+    pub fn apply_amend(&mut self, commit: Commit) {
+        self.fixes.clear();
+        self.form.load(commit);
+        self.form.footer_seed = None;
+        self.form.type_touched = true;
+        self.revalidate();
+        self.set_amending(true);
     }
 
     /// Runs the repair over the rendered message and loads the result back,
@@ -581,5 +644,53 @@ mod tests {
         composer.pick_scope("api".to_string());
         assert!(composer.fixes().is_empty());
         assert_eq!(composer.form().commit.scope, "api");
+    }
+
+    #[test]
+    fn draft_empty_ignores_the_type_and_whitespace() {
+        let mut composer = Composer::new(conventional(), "main");
+        assert!(composer.draft_empty());
+        composer.set_field(Field::Subject, "   ".to_string());
+        assert!(composer.draft_empty(), "whitespace is no draft");
+        composer.set_field(Field::Subject, "add a thing".to_string());
+        assert!(!composer.draft_empty());
+        composer.set_field(Field::Subject, String::new());
+        composer.set_field(Field::Footer, "Refs T-1".to_string());
+        assert!(!composer.draft_empty(), "a footer counts");
+    }
+
+    #[test]
+    fn amend_mode_starts_off_and_cancel_empties_the_form_and_keeps_the_branch() {
+        let mut composer = Composer::new(conventional(), "feat/TICKET-4/x");
+        assert!(!composer.amending());
+        composer.apply_reuse(Commit {
+            kind: "fix".to_string(),
+            scope: "api".to_string(),
+            subject: "old subject".to_string(),
+            body: "old body".to_string(),
+            ..Commit::default()
+        });
+        composer.set_amending(true);
+        assert!(composer.amending());
+        composer.cancel_amend();
+        assert!(!composer.amending());
+        assert_eq!(composer.branch(), "feat/TICKET-4/x");
+        assert_eq!(composer.form().commit.kind, "feat", "first type again");
+        assert_eq!(composer.form().commit.scope, "");
+        assert_eq!(composer.form().commit.subject, "");
+        assert_eq!(composer.form().commit.body, "");
+        assert_eq!(
+            composer.form().commit.footer,
+            "",
+            "no branch footer after cancel"
+        );
+        assert!(composer.draft_empty());
+        assert!(
+            composer
+                .issues()
+                .iter()
+                .any(|issue| issue.severity == crate::domain::validate::Severity::Error),
+            "an empty subject is reported again"
+        );
     }
 }
