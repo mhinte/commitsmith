@@ -516,9 +516,200 @@ pre {
 }
 
 .operation-conflict-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* Conflict paths are buttons now (open the resolution modal, R8b); they keep
+   the red monospace look of the old plain list. */
+.conflict-path-button {
   color: var(--danger);
+  border-color: transparent;
+  background: transparent;
   font-size: 12px;
+  padding: 1px 4px;
   overflow-wrap: anywhere;
+  text-align: left;
+  max-width: 100%;
+}
+
+.conflict-path-button:hover:not(:disabled),
+.conflict-path-button:focus-visible {
+  border-color: var(--danger);
+  background: var(--surface-2);
+}
+
+.conflict-path-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* Conflict resolution modal (R8b): three-pane, "Meine"/"Ihre" side by side,
+   "Basis" folded underneath; binary/too-large message instead of panes. */
+
+.modal:has(.conflict-panes) {
+  width: min(960px, 100%);
+}
+
+.conflict-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.conflict-path {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.conflict-panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  min-height: 0;
+}
+
+.conflict-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.conflict-pane-label {
+  margin: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: var(--surface);
+}
+
+/* "Ihre (theirs)" gets the info accent so the two panes are told apart at a
+   glance; "Meine" stays the neutral surface. */
+.conflict-pane.theirs .conflict-pane-label {
+  color: var(--info);
+}
+
+.conflict-pane-text {
+  margin: 0;
+  padding: 10px;
+  max-height: 44vh;
+  overflow: auto;
+  white-space: pre;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  tab-size: 4;
+}
+
+.conflict-pane-text:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.conflict-base {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 0 var(--space-2) var(--space-2);
+}
+
+.conflict-base summary,
+.conflict-edit summary {
+  padding: 6px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.conflict-base summary:focus-visible,
+.conflict-edit summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.conflict-base pre {
+  max-height: 30vh;
+}
+
+.conflict-edit {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-1);
+}
+
+.conflict-edit-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.conflict-textarea {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.conflict-blocked {
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  background: var(--surface-2);
+}
+
+.conflict-blocked p {
+  margin: 0;
+}
+
+.conflict-blocked .conflict-blocked-title {
+  color: var(--warn);
+}
+
+.conflict-actions {
+  justify-content: flex-end;
+}
+
+/* Abort confirmation (features/git/conflictAbortDialog.ts): "Abbrechen" and
+   the primary "Abbrechen bestätigen" sit at the right of the button row. */
+
+@media (max-width: 760px) {
+  .conflict-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .conflict-pane-text {
+    max-height: 26vh;
+  }
+
+  .modal:has(.conflict-panes) {
+    width: 100%;
+  }
+
+  .conflict-actions {
+    width: 100%;
+  }
+
+  .conflict-actions button {
+    flex: 1 1 auto;
+  }
 }
 
 .badge.warn {

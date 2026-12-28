@@ -46,6 +46,11 @@ export function discardablePaths(files: FileDto[]): string[] {
   return files.filter((file) => file.worktree !== null).map((file) => file.path);
 }
 
+/** True for a row whose index or worktree state is conflicted (unmerged). */
+export function isConflicted(file: FileDto): boolean {
+  return file.index === "conflicted" || file.worktree === "conflicted";
+}
+
 /** `dir/` and `name` of a path; the directory keeps its separator. */
 export function splitPath(path: string): [string, string] {
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
