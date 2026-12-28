@@ -407,7 +407,7 @@ impl Session {
                 }
                 let name = release::note_name();
                 let text = release::render_section(&plan, Some(&clock::today()));
-                match std::fs::write(self.root.join(&name), text) {
+                match std::fs::write(self.root.join(name), text) {
                     Ok(()) => {
                         self.note(format!("wrote {name}"));
                         Ok(())
