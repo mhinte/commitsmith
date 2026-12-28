@@ -152,6 +152,35 @@ fn global_value(env: &[(&str, &str)], key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+/// git may quote an origin path in C style (e.g. a Windows path with
+/// backslashes). Strip the quotes and undo `\\`/`\"` so it is a usable path.
+fn unquote_origin(text: &str) -> String {
+    let Some(inner) = text
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn global_config_path(env: &[(&str, &str)]) -> String {
     let Ok(output) = process::run(
         None,
@@ -168,9 +197,11 @@ fn global_config_path(env: &[(&str, &str)]) -> String {
         let Some((origin, _)) = line.split_once('\t') else {
             continue;
         };
-        let path = origin.trim().strip_prefix("file:").unwrap_or(origin.trim());
+        let raw = origin.trim();
+        let path = raw.strip_prefix("file:").unwrap_or(raw);
+        let path = unquote_origin(path);
         if !path.is_empty() {
-            return path.to_string();
+            return path;
         }
     }
     String::new()
@@ -178,7 +209,7 @@ fn global_config_path(env: &[(&str, &str)]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{git_config_read_with, git_config_write_global_with};
+    use super::{git_config_read_with, git_config_write_global_with, unquote_origin};
     use crate::domain::errors::GitError;
     use crate::infrastructure::process::git;
 
@@ -207,6 +238,18 @@ mod tests {
         assert_eq!(config.local_name, "");
         assert_eq!(config.local_email, "");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn quoted_origin_paths_are_unquoted() {
+        assert_eq!(
+            unquote_origin("\"C:\\\\Users\\\\runner\\\\global.gitconfig\""),
+            "C:\\Users\\runner\\global.gitconfig"
+        );
+        assert_eq!(
+            unquote_origin("C:/Users/runner/.gitconfig"),
+            "C:/Users/runner/.gitconfig"
+        );
     }
 
     #[test]
