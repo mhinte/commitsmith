@@ -3094,7 +3094,8 @@ fn merge_conflict_lists_the_three_sides_and_the_modal_reads_them() {
         .unwrap();
     let diff = diff.diff.expect("a conflict diff");
     assert!(diff.text.contains("<<<<<<<"), "{:?}", diff.text);
-    assert!(diff.text.contains("main\n") && diff.text.contains("side\n"));
+    let normalized = diff.text.replace("\r\n", "\n");
+    assert!(normalized.contains("main\n") && normalized.contains("side\n"));
     assert!(!diff.truncated);
 
     // `conflict_open` fills the modal view with sides and text.
@@ -3145,7 +3146,9 @@ fn conflict_resolve_takes_ours_theirs_or_both_and_never_auto_continues() {
             })
             .unwrap();
         assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            std::fs::read_to_string(dir.join("a.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             expected,
             "{choice}: the work tree holds the resolution"
         );
@@ -3310,7 +3313,9 @@ fn conflict_save_writes_the_worktree_text_and_keeps_the_modal_open() {
         })
         .unwrap();
     assert_eq!(
-        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "edited by hand\n"
     );
     assert!(
@@ -3499,7 +3504,9 @@ fn cherry_pick_conflict_lists_files_and_resolves_to_continue() {
         "feat: side change"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "side\n"
     );
     let _ = std::fs::remove_dir_all(dir);
