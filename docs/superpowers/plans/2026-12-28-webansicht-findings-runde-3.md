@@ -500,7 +500,7 @@ Zwang.
 
 Nach Abschluss von R5 (Einstellungen/Repos) wird ein neues Release geschnitten,
 damit Marc R0–R5 testen kann. Vorgeschlagene Version: **0.8.0** (Minor: neue
-Funktionen und der Umbau in backend/ + frontend/; R0–R5, alte Scheiben 18–21
-sind eingeordnet). Release-Ablauf wie bisher: Release-Branch + PR, Tag v0.8.0,
-Release-Workflow, Assets/Prüfsummen verifizieren, Windows-ZIP bereitstellen.
-Danach folgen R4? — nein: R4 (Auto-Reload) liegt vor R5; Release erst nach R5.
+Funktionen und der Umbau in backend/ + frontend/). Reihenfolge bis dahin:
+R4 (Auto-Reload), dann R5; Release erst nach R5. Ablauf wie bisher:
+Release-Branch + PR, Tag v0.8.0, Release-Workflow, Assets/Prüfsummen
+verifizieren, Windows-ZIP bereitstellen.
