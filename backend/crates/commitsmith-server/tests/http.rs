@@ -2040,3 +2040,104 @@ async fn stash_and_cherry_pick_conflict_work_over_http() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn merge_preview_conflict_and_continue_work_over_http() {
+    let dir = repository("r8-http-merge");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: side change"]).unwrap();
+    let side_id = git(&dir, &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main change"]).unwrap();
+    let head = git(&dir, &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
+
+    // Open only after the fixture is built: the session watcher reads git in
+    // the background and can briefly hold the index lock.
+    let router = app(&[dir.display().to_string()]);
+    let open = serde_json::json!({ "repo": dir.display().to_string() }).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let preview =
+        serde_json::json!({ "action": "branch_preview", "kind": "merge", "source": "side" })
+            .to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&preview)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["preview"]["kind"], "merge", "{json}");
+    assert_eq!(json["preview"]["source"], "side", "{json}");
+    assert_eq!(json["preview"]["head"], head, "{json}");
+    assert_eq!(json["preview"]["source_id"], side_id, "{json}");
+    assert_eq!(json["preview"]["conflicts"][0], "a.txt", "{json}");
+    assert_eq!(json["preview"]["can_execute"], false, "{json}");
+    assert_eq!(
+        json["preview"]["commits"][0]["summary"],
+        "feat: side change"
+    );
+    assert!(json["operation"].is_null(), "{json}");
+
+    let merge = serde_json::json!({
+        "action": "branch_merge",
+        "source": "side",
+        "head": head,
+        "source_id": side_id,
+    })
+    .to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&merge)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["operation"]["kind"], "merge", "{json}");
+    assert_eq!(json["operation"]["conflicts"][0], "a.txt", "{json}");
+    assert_eq!(json["operation"]["can_continue"], false, "{json}");
+    assert!(
+        json["conflict"].is_null(),
+        "the operation banner wins: {json}"
+    );
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("merge has conflicts")),
+        "{json}"
+    );
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"commit"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+
+    std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"stage","paths":["a.txt"]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["operation"]["can_continue"], true, "{json}");
+    assert_eq!(json["conflict"], serde_json::Value::Null, "{json}");
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"operation_continue"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["operation"].is_null(), "{json}");
+    assert_eq!(json["message"], "merge continued", "{json}");
+    let _ = std::fs::remove_dir_all(dir);
+}

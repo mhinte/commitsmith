@@ -2501,3 +2501,558 @@ fn stash_drop_is_allowed_during_a_conflict() {
     assert!(dropped.conflict.is_some(), "the conflict flag stays");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn rev(dir: &std::path::Path, name: &str) -> String {
+    git(dir, &["rev-parse", name]).unwrap().trim().to_string()
+}
+
+fn worktree_count(dir: &std::path::Path) -> usize {
+    git(dir, &["worktree", "list", "--porcelain"])
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("worktree "))
+        .count()
+}
+
+/// A repo where `main` and `side` both changed `a.txt` differently.
+fn merge_conflict_repo(name: &str) -> (PathBuf, String) {
+    let dir = repository(name, "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: side change"]).unwrap();
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main change"]).unwrap();
+    (dir, side)
+}
+
+#[test]
+fn merge_preview_reports_commits_fast_forward_and_clears_on_writes() {
+    let dir = repository("r8-preview-ff", "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    extra_commit(&dir, "side.txt", "feat: side");
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let before = session.snapshot();
+
+    let snapshot = session
+        .apply(Action::BranchPreview {
+            kind: "merge".to_string(),
+            source: "side".to_string(),
+        })
+        .unwrap();
+    let preview = snapshot.preview.clone().expect("a preview");
+    assert_eq!(preview.kind, "merge");
+    assert_eq!(preview.source, "side");
+    assert_eq!(preview.head, rev(&dir, "HEAD"));
+    assert_eq!(preview.source_id, rev(&dir, "side"));
+    assert_eq!(preview.commits.len(), 1);
+    assert_eq!(preview.commits[0].summary, "feat: side");
+    assert!(preview.fast_forward);
+    assert!(preview.conflicts.is_empty());
+    assert!(preview.can_execute);
+    assert_eq!(snapshot.revision, before.revision + 1);
+    assert_eq!(snapshot.message_id, before.message_id, "no note");
+    assert_eq!(worktree_count(&dir), 1, "the temp worktree is gone");
+    assert_eq!(
+        git(&dir, &["status", "--porcelain=v1"]).unwrap().trim(),
+        "",
+        "preview mutates nothing"
+    );
+
+    // A write clears it; a read keeps it.
+    let kept = session.apply(Action::Diff {
+        path: "a.txt".to_string(),
+        staged: false,
+        context: None,
+        ignore_whitespace: false,
+    });
+    let kept = failure(kept);
+    assert_eq!(kept.status(), 400, "no changed file to diff");
+    let kept = session
+        .apply(Action::BranchPreview {
+            kind: "merge".to_string(),
+            source: "side".to_string(),
+        })
+        .unwrap();
+    assert!(kept.preview.is_some());
+    let written = session
+        .apply(Action::SetField {
+            field: FieldDto::Subject,
+            value: "add a thing".to_string(),
+        })
+        .unwrap();
+    assert!(written.preview.is_none(), "any write clears the preview");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn merge_preview_validates_kind_source_and_operation_state() {
+    let dir = repository("r8-preview-invalid", "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    extra_commit(&dir, "side.txt", "feat: side");
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    let bad_kind = failure(session.apply(Action::BranchPreview {
+        kind: "squash".to_string(),
+        source: "side".to_string(),
+    }));
+    assert_eq!(bad_kind.status(), 400);
+    assert!(bad_kind.message().contains("unknown preview kind"));
+
+    let unknown = failure(session.apply(Action::BranchPreview {
+        kind: "merge".to_string(),
+        source: "nope".to_string(),
+    }));
+    assert_eq!(unknown.status(), 400);
+    assert!(unknown.message().contains("no branch"));
+
+    for unsafe_name in ["--upload-pack=echo", "HEAD~1", ""] {
+        let refused = failure(session.apply(Action::BranchPreview {
+            kind: "merge".to_string(),
+            source: unsafe_name.to_string(),
+        }));
+        assert_eq!(refused.status(), 400, "{unsafe_name}");
+    }
+
+    let same = failure(session.apply(Action::BranchPreview {
+        kind: "merge".to_string(),
+        source: "main".to_string(),
+    }));
+    assert_eq!(same.status(), 409);
+    assert!(same.message().contains("already HEAD"));
+    let _ = std::fs::remove_dir_all(dir);
+
+    // A remote branch row is allowed as the source.
+    let dir = repository("r8-preview-remote", "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    extra_commit(&dir, "side.txt", "feat: side");
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    git(&dir, &["update-ref", "refs/remotes/origin/side", &side]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::BranchPreview {
+            kind: "rebase".to_string(),
+            source: "origin/side".to_string(),
+        })
+        .unwrap();
+    let preview = snapshot.preview.expect("remote preview");
+    assert_eq!(preview.source, "origin/side");
+    assert_eq!(preview.source_id, side);
+    let _ = std::fs::remove_dir_all(dir);
+
+    // During an operation every preview is a 409.
+    let (dir, side) = merge_conflict_repo("r8-preview-busy");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let head = head_of(&dir);
+    let _ = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head,
+            source_id: side,
+        })
+        .unwrap();
+    let busy = failure(session.apply(Action::BranchPreview {
+        kind: "merge".to_string(),
+        source: "side".to_string(),
+    }));
+    assert_eq!(busy.status(), 409);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn merge_execute_requires_a_clean_tree_and_matching_ids() {
+    let dir = repository("r8-merge-exec", "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    extra_commit(&dir, "side.txt", "feat: side");
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    let head = head_of(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    std::fs::write(dir.join("dirty.txt"), "dirty").unwrap();
+    let dirty = failure(session.apply(Action::BranchMerge {
+        source: "side".to_string(),
+        head: head.clone(),
+        source_id: side.clone(),
+    }));
+    assert_eq!(dirty.status(), 409);
+    assert!(dirty.message().contains("dirty.txt"), "{}", dirty.message());
+    std::fs::remove_file(dir.join("dirty.txt")).unwrap();
+
+    let stale_head = failure(session.apply(Action::BranchMerge {
+        source: "side".to_string(),
+        head: "0".repeat(40),
+        source_id: side.clone(),
+    }));
+    assert_eq!(stale_head.status(), 409);
+    assert!(
+        stale_head
+            .message()
+            .contains("preview is stale — run it again"),
+        "{}",
+        stale_head.message()
+    );
+
+    let stale_source = failure(session.apply(Action::BranchMerge {
+        source: "side".to_string(),
+        head: head.clone(),
+        source_id: "0".repeat(40),
+    }));
+    assert_eq!(stale_source.status(), 409);
+    assert!(stale_source.message().contains("preview is stale"));
+
+    let unknown = failure(session.apply(Action::BranchMerge {
+        source: "nope".to_string(),
+        head: head.clone(),
+        source_id: side.clone(),
+    }));
+    assert_eq!(unknown.status(), 400);
+
+    // A preview is cleared by executing it; the merge lands cleanly.
+    session
+        .apply(Action::BranchPreview {
+            kind: "merge".to_string(),
+            source: "side".to_string(),
+        })
+        .unwrap();
+    let merged = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head,
+            source_id: side,
+        })
+        .unwrap();
+    assert!(merged.operation.is_none());
+    assert!(merged.preview.is_none());
+    assert!(merged.conflict.is_none());
+    assert_eq!(merged.message.as_deref(), Some("merged side"));
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        "feat: side",
+        "a fast-forward lands without a merge commit"
+    );
+    assert!(
+        merged
+            .history
+            .entries
+            .iter()
+            .any(|entry| entry.summary == "side")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn merge_conflict_sets_the_operation_and_continue_needs_resolution() {
+    let (dir, side) = merge_conflict_repo("r8-merge-conflict");
+    let before = head_of(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: before.clone(),
+            source_id: side.clone(),
+        })
+        .unwrap();
+    let operation = snapshot.operation.clone().expect("an operation banner");
+    assert_eq!(operation.kind, "merge");
+    assert_eq!(operation.source.as_deref(), Some(&side[..7]));
+    assert_eq!(operation.conflicts, vec!["a.txt".to_string()]);
+    assert!(!operation.can_continue);
+    assert!(
+        snapshot.conflict.is_none(),
+        "the operation banner replaces the conflict banner"
+    );
+    assert!(
+        snapshot
+            .message
+            .as_deref()
+            .is_some_and(|text| text.starts_with("merge has conflicts"))
+    );
+    assert_eq!(head_of(&dir), before, "HEAD did not move");
+    assert_eq!(worktree_count(&dir), 1, "preview worktree is gone");
+
+    // Writing actions and a second merge/rebase are refused.
+    assert_eq!(failure(session.apply(Action::Commit)).status(), 409);
+    assert_eq!(
+        failure(session.apply(Action::Checkout {
+            name: "side".to_string()
+        }))
+        .status(),
+        409
+    );
+    assert_eq!(
+        failure(session.apply(Action::CreateBranch {
+            name: "another".to_string()
+        }))
+        .status(),
+        409
+    );
+    assert_eq!(
+        failure(session.apply(Action::CherryPick { id: side.clone() })).status(),
+        409
+    );
+    assert_eq!(
+        failure(session.apply(Action::StashPush {
+            message: None,
+            untracked: false
+        }))
+        .status(),
+        409
+    );
+    assert_eq!(failure(session.apply(Action::UndoLast)).status(), 409);
+    assert_eq!(
+        failure(session.apply(Action::ResetTo {
+            id: before.clone(),
+            mode: "soft".to_string()
+        }))
+        .status(),
+        409
+    );
+    let revert = failure(session.apply(Action::Revert {
+        paths: vec!["a.txt".to_string()],
+    }));
+    assert_eq!(revert.status(), 409, "{}", revert.message());
+    assert_eq!(
+        failure(session.apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: before.clone(),
+            source_id: side.clone(),
+        }))
+        .status(),
+        409
+    );
+
+    // Stage is allowed; continue is refused until the path is staged.
+    let unresolved = failure(session.apply(Action::OperationContinue));
+    assert_eq!(unresolved.status(), 409);
+    assert!(
+        unresolved
+            .message()
+            .contains("resolve and stage all conflicts first")
+    );
+    std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+    let staged = session
+        .apply(Action::Stage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    let operation = staged.operation.expect("still open");
+    assert!(operation.can_continue);
+    assert!(operation.conflicts.is_empty());
+    let continued = session.apply(Action::OperationContinue).unwrap();
+    assert!(continued.operation.is_none());
+    assert!(continued.conflict.is_none());
+    assert_eq!(continued.message.as_deref(), Some("merge continued"));
+    let parents = git(&dir, &["rev-list", "--parents", "-n", "1", "HEAD"]).unwrap();
+    assert_eq!(
+        parents.split_whitespace().count(),
+        3,
+        "the merge commit has two parents"
+    );
+    assert_eq!(
+        failure(session.apply(Action::OperationContinue)).status(),
+        409
+    );
+    let _ = std::fs::remove_dir_all(dir);
+
+    // Abort restores main and clears the banner.
+    let (dir, side) = merge_conflict_repo("r8-merge-abort");
+    let before = head_of(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: before.clone(),
+            source_id: side,
+        })
+        .unwrap();
+    assert!(snapshot.operation.is_some());
+    let aborted = session.apply(Action::OperationAbort).unwrap();
+    assert!(aborted.operation.is_none());
+    assert!(aborted.conflict.is_none());
+    assert_eq!(aborted.message.as_deref(), Some("merge aborted"));
+    assert_eq!(head_of(&dir), before);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "main\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rebase_conflict_continue_and_abort_work() {
+    let (dir, side) = merge_conflict_repo("r8-rebase-conflict");
+    let before = head_of(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::BranchRebase {
+            source: "side".to_string(),
+            head: before.clone(),
+            source_id: side.clone(),
+        })
+        .unwrap();
+    let operation = snapshot.operation.clone().expect("a rebase banner");
+    assert_eq!(operation.kind, "rebase");
+    assert_eq!(operation.source.as_deref(), Some(&side[..7]));
+    assert_eq!(operation.conflicts, vec!["a.txt".to_string()]);
+    assert!(!operation.can_continue);
+    assert!(snapshot.conflict.is_none());
+    assert!(
+        snapshot
+            .message
+            .as_deref()
+            .is_some_and(|text| text.starts_with("rebase has conflicts"))
+    );
+
+    assert_eq!(
+        failure(session.apply(Action::OperationContinue)).status(),
+        409
+    );
+    std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+    session
+        .apply(Action::Stage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    let continued = session.apply(Action::OperationContinue).unwrap();
+    assert!(continued.operation.is_none());
+    assert!(continued.conflict.is_none());
+    assert_eq!(continued.message.as_deref(), Some("rebase continued"));
+    assert!(
+        git(&dir, &["merge-base", "--is-ancestor", &side, "HEAD"]).is_ok(),
+        "HEAD sits on the rebase source"
+    );
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        "feat: main change"
+    );
+    assert_eq!(failure(session.apply(Action::OperationAbort)).status(), 409);
+    let _ = std::fs::remove_dir_all(dir);
+
+    // Abort a second conflict.
+    let (dir, side) = merge_conflict_repo("r8-rebase-abort");
+    let before = head_of(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    session
+        .apply(Action::BranchRebase {
+            source: "side".to_string(),
+            head: before.clone(),
+            source_id: side,
+        })
+        .unwrap();
+    let aborted = session.apply(Action::OperationAbort).unwrap();
+    assert!(aborted.operation.is_none());
+    assert_eq!(aborted.message.as_deref(), Some("rebase aborted"));
+    assert_eq!(head_of(&dir), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rebase_execute_rewrites_main_onto_side_after_a_clean_preview() {
+    let dir = repository("r8-rebase-ok", "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    extra_commit(&dir, "side.txt", "feat: side");
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    extra_commit(&dir, "main.txt", "feat: main only");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    let preview = session
+        .apply(Action::BranchPreview {
+            kind: "rebase".to_string(),
+            source: "side".to_string(),
+        })
+        .unwrap()
+        .preview
+        .expect("a preview");
+    assert_eq!(preview.commits.len(), 1);
+    assert_eq!(preview.commits[0].summary, "feat: main only");
+    assert!(preview.can_execute);
+    assert!(!preview.fast_forward);
+
+    let rebased = session
+        .apply(Action::BranchRebase {
+            source: "side".to_string(),
+            head: preview.head,
+            source_id: preview.source_id,
+        })
+        .unwrap();
+    assert!(rebased.operation.is_none());
+    assert_eq!(rebased.message.as_deref(), Some("rebased onto side"));
+    assert_eq!(
+        git(&dir, &["symbolic-ref", "--short", "HEAD"])
+            .unwrap()
+            .trim(),
+        "main",
+        "HEAD stays on the current branch"
+    );
+    assert!(
+        git(&dir, &["merge-base", "--is-ancestor", &side, "HEAD"]).is_ok(),
+        "side is now the upstream of main"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn operation_state_survives_a_restart_and_an_external_merge() {
+    let (dir, _side) = merge_conflict_repo("r8-operation-external");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let before = session.snapshot();
+    assert!(before.operation.is_none());
+
+    // Something merges outside the app: the reload derives the state from git.
+    let output = git(&dir, &["merge", "--no-edit", "side"]);
+    assert!(output.is_err(), "the external merge conflicts");
+    assert!(session.reload(), "the fingerprint changed");
+    let snapshot = session.snapshot();
+    let operation = snapshot.operation.expect("derived after reload");
+    assert_eq!(operation.kind, "merge");
+    assert_eq!(operation.source.as_deref(), Some("side"));
+    assert_eq!(operation.conflicts, vec!["a.txt".to_string()]);
+    assert!(!operation.can_continue);
+    assert!(snapshot.conflict.is_none());
+
+    // A fresh session (restart) derives the same state.
+    let reopened = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = reopened.snapshot();
+    let operation = snapshot.operation.expect("derived after restart");
+    assert_eq!(operation.kind, "merge");
+    assert_eq!(operation.source.as_deref(), Some("side"));
+    assert_eq!(operation.conflicts, vec!["a.txt".to_string()]);
+    assert!(snapshot.conflict.is_none());
+
+    // The reopened session can resolve and continue the external merge.
+    let mut reopened = reopened;
+    std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+    reopened
+        .apply(Action::Stage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    let continued = reopened.apply(Action::OperationContinue).unwrap();
+    assert!(continued.operation.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn operation_actions_refuse_without_an_operation() {
+    let dir = repository("r8-no-operation", "main");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    for action in [Action::OperationContinue, Action::OperationAbort] {
+        let refused = failure(session.apply(action.clone()));
+        assert_eq!(refused.status(), 409, "{action:?}");
+        assert!(
+            refused.message().contains("no merge or rebase"),
+            "{action:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

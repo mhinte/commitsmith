@@ -227,6 +227,24 @@ pub enum Action {
     UndoLast,
     /// Reset HEAD to a commit; `mode` is `soft`, `mixed` or `hard`.
     ResetTo { id: String, mode: String },
+    /// Preview a merge or rebase in a temporary worktree; no mutation.
+    BranchPreview { kind: String, source: String },
+    /// Merge `source` (peeled `source_id`) into HEAD after a matching preview.
+    BranchMerge {
+        source: String,
+        head: String,
+        source_id: String,
+    },
+    /// Rebase HEAD onto `source` (peeled `source_id`) after a matching preview.
+    BranchRebase {
+        source: String,
+        head: String,
+        source_id: String,
+    },
+    /// Continue the open merge or rebase after staging all resolutions.
+    OperationContinue,
+    /// Abort the open merge or rebase.
+    OperationAbort,
 }
 
 /// One entry of the repository allowlist.
@@ -712,6 +730,39 @@ pub struct ConflictDto {
     pub summary: String,
 }
 
+/// A merge or rebase that git holds open, derived from its markers so it
+/// survives a restart or an external merge in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationDto {
+    /// `merge` or `rebase`.
+    pub kind: String,
+    /// Best-effort source: branch name for a merge, short `onto` for a rebase.
+    pub source: Option<String>,
+    pub conflicts: Vec<String>,
+    pub can_continue: bool,
+}
+
+/// One commit of a merge/rebase preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewCommitDto {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+}
+
+/// What a merge or rebase would do, computed in a throwaway worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergePreviewDto {
+    pub kind: String,
+    pub source: String,
+    pub head: String,
+    pub source_id: String,
+    pub commits: Vec<PreviewCommitDto>,
+    pub fast_forward: bool,
+    pub conflicts: Vec<String>,
+    pub can_execute: bool,
+}
+
 /// The whole state after an action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -764,6 +815,12 @@ pub struct Snapshot {
     /// True while the draft has no user-written content (seeded footer aside).
     #[serde(default)]
     pub draft_empty: bool,
+    /// The open merge or rebase, derived from git markers.
+    #[serde(default)]
+    pub operation: Option<OperationDto>,
+    /// The last merge/rebase preview; cleared by any mutating action.
+    #[serde(default)]
+    pub preview: Option<MergePreviewDto>,
 }
 
 /// The branch list as the snapshot shows it. With an upstream the counts are
@@ -1122,6 +1179,26 @@ mod tests {
             }),
             amending: true,
             draft_empty: false,
+            operation: Some(OperationDto {
+                kind: "merge".to_string(),
+                source: Some("feature/x".to_string()),
+                conflicts: vec!["a.txt".to_string()],
+                can_continue: false,
+            }),
+            preview: Some(MergePreviewDto {
+                kind: "merge".to_string(),
+                source: "feature/x".to_string(),
+                head: "abc1234".to_string(),
+                source_id: "def5678".to_string(),
+                commits: vec![PreviewCommitDto {
+                    id: "def5678".to_string(),
+                    short_id: "def5678".to_string(),
+                    summary: "feat: x".to_string(),
+                }],
+                fast_forward: false,
+                conflicts: vec!["a.txt".to_string()],
+                can_execute: false,
+            }),
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
@@ -1149,6 +1226,8 @@ mod tests {
             "reflog",
             "conflict",
             "amending",
+            "operation",
+            "preview",
         ] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
