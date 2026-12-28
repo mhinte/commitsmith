@@ -24,6 +24,7 @@ import {
   cancelRemotePush,
   cancelStashDrop,
   cancelUndo,
+  closeBranchPreview,
   closeBranchWizard,
   closeCommitPreview,
   closeMenu,
@@ -87,6 +88,9 @@ document.addEventListener("keydown", (event) => {
   } else if (state.resetDialog !== null) {
     event.preventDefault();
     closeResetDialog();
+  } else if (state.previewDialog !== null) {
+    event.preventDefault();
+    closeBranchPreview();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();

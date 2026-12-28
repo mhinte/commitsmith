@@ -6,6 +6,7 @@ import { h } from "../dom";
 import { logoMark } from "../assets/mark";
 import { menu, type MenuItem } from "../components/menu";
 import { openPicker } from "../features/browser/picker";
+import { operationBadge } from "../features/git/operation";
 import { syncBadge, versionLabel } from "../format";
 import {
   act,
@@ -196,13 +197,24 @@ export function sidebar(): HTMLElement {
   ];
   const stashCount = state.snapshot?.stashes?.length ?? 0;
   const conflict = state.snapshot?.conflict != null;
+  const operation = state.snapshot?.operation ?? null;
   const tools =
-    stashCount > 0 || conflict
+    stashCount > 0 || conflict || operation
       ? [
           h(
             "div",
             { class: "side-tools", "aria-label": "Git-Werkzeuge" },
             h("div", { class: "side-tools-title" }, "Werkzeuge"),
+            operation
+              ? h(
+                  "span",
+                  {
+                    class: "badge warn",
+                    title: `${operationBadge(operation)} läuft — oben fortsetzen oder abbrechen`,
+                  },
+                  operationBadge(operation),
+                )
+              : null,
             stashCount > 0
               ? h(
                   "span",

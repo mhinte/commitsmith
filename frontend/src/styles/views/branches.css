@@ -116,3 +116,54 @@
   font-size: 12px;
   color: var(--text-muted);
 }
+
+/* Merge/Rebase preview modal: facts row, commit list and red conflict list. */
+
+.preview-facts {
+  margin-bottom: var(--space-1);
+}
+
+.preview-commits {
+  gap: 2px;
+  min-height: 0;
+  max-height: 32vh;
+  overflow: auto;
+}
+
+.preview-commit {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.preview-commit > .badge {
+  flex: none;
+}
+
+.preview-commit-summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-conflicts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.preview-conflicts .subhead {
+  margin: 0;
+  color: var(--danger);
+}
+
+.preview-conflict-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
