@@ -69,6 +69,29 @@
 }
 
 .tag-auto {
-  gap: var(--space-1);
+  /* Checkbox, text and hint on one line. On narrow widths the hint wraps as a
+     whole onto its own line; the checkbox always stays on the first line. */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
   cursor: pointer;
+}
+
+.tag-auto input[type="checkbox"] {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+
+.tag-auto > span:not(.hint) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.tag-auto > .hint {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin-top: 0;
+  overflow-wrap: anywhere;
 }

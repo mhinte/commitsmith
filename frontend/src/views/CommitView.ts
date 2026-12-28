@@ -7,7 +7,7 @@ import { fieldRow, textField } from "../components/field";
 import { panel } from "../components/panel";
 import { diffView } from "../features/diff/view";
 import { fileStatusLetter, filterFiles, splitPath, type FileScope } from "../features/files/fileList";
-import { previewText } from "../format";
+import { previewText, footerHint, typeLabel } from "../format";
 import { act, diffOptions, openCommitPreview, requestRender, state } from "../state/store";
 
 function commitBar(snapshot: Snapshot): HTMLElement {
@@ -26,7 +26,13 @@ function commitBar(snapshot: Snapshot): HTMLElement {
         void act({ action: "pick_type", kind: (event.target as HTMLSelectElement).value });
       },
     },
-    ...config.types.map((type) => h("option", { value: type.name, title: type.description }, type.name)),
+    ...config.types.map((type) =>
+      h(
+        "option",
+        { value: type.name, title: type.description },
+        typeLabel(type.name, type.emoji, config.emoji),
+      ),
+    ),
   );
   typeSelect.value = form.kind;
 
@@ -97,7 +103,11 @@ function commitBar(snapshot: Snapshot): HTMLElement {
         { class: "commit-details" },
         fieldRow("body", textField("body", form.body, true)),
         fieldRow("breaking", textField("breaking", form.breaking, true), "optional"),
-        fieldRow("footer", textField("footer", form.footer), `z. B. ${config.reference} ABC-12`),
+        fieldRow(
+          "footer",
+          textField("footer", form.footer),
+          footerHint(config.reference, config.ticket_prefix),
+        ),
         h("div", { class: "row" }, reuseSelect),
         scopes,
         h("h2", { class: "subhead" }, "Vorschau"),

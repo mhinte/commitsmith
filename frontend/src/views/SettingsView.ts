@@ -7,6 +7,7 @@ import { fieldRow } from "../components/field";
 import { panel } from "../components/panel";
 import { h } from "../dom";
 import { openPicker } from "../features/browser/picker";
+import { versionLabel } from "../format";
 import {
   draftText,
   hasEdits,
@@ -14,7 +15,17 @@ import {
   setDraftText,
   type SettingsDraft,
 } from "../features/settings/draft";
-import { askRemoveRepo, loadSettings, requestRender, saveSettings, state } from "../state/store";
+import {
+  askRemoveRepo,
+  gitDraftHasEdits,
+  loadGitConfig,
+  loadSettings,
+  requestRender,
+  saveGitConfig,
+  saveSettings,
+  setGitField,
+  state,
+} from "../state/store";
 
 function isEditable(settings: SettingsDto, field: SettingsField): boolean {
   return settings.editable[field] !== false;
@@ -189,7 +200,7 @@ function identityPanel(settings: SettingsDto, draft: SettingsDraft): HTMLElement
   return panel(
     "Identität",
     textRow(settings, draft, "author", "Autor-Kürzel", {
-      hint: "Kürzel für Branch-Namen, z. B. mmu (a-z, 0-9, Punkt, Bindestrich)",
+      hint: "Kürzel für Branch-Namen, z. B. mmu (a-z, 0-9, Punkt, Bindestrich) · wirkt mit dem Branch-Wizard (R6)",
     }),
     textRow(settings, draft, "user", "Name", { hint: "Voller Name, z. B. für den Co-Autor" }),
     textRow(settings, draft, "prefix", "Präfix", { hint: "Präfix für Commit-Nachrichten" }),
@@ -300,6 +311,113 @@ function configPanel(settings: SettingsDto, draft: SettingsDraft): HTMLElement {
   );
 }
 
+/** The Git identity block: reads the effective values, writes global only. */
+function gitPanel(): HTMLElement {
+  const config = state.gitConfig;
+  const draft = state.gitDraft;
+  if (!config || !draft) {
+    return panel(
+      "Git",
+      state.gitLoading
+        ? h("div", { class: "hint" }, "lade …")
+        : h("div", { class: "hint" }, "Git-Identität konnte nicht geladen werden."),
+      state.gitError
+        ? h("div", { class: "banner error settings-banner", role: "alert" }, state.gitError)
+        : null,
+      h(
+        "div",
+        { class: "row" },
+        h(
+          "button",
+          {
+            "data-focus": "git:reload",
+            disabled: state.gitLoading,
+            onclick: () => void loadGitConfig(),
+          },
+          "Erneut versuchen",
+        ),
+      ),
+    );
+  }
+
+  const row = (field: "name" | "email", label: string): HTMLElement => {
+    const input = h("input", {
+      type: "text",
+      autocomplete: "off",
+      spellcheck: "false",
+      value: draft[field],
+      disabled: state.busy > 0,
+      oninput: (event: Event) => {
+        setGitField(field, (event.target as HTMLInputElement).value);
+      },
+    });
+    input.id = `git-${field}`;
+    input.setAttribute("data-focus", `git:${field}`);
+    const source = field === "name" ? config.name_source : config.email_source;
+    const local = field === "name" ? config.local_name : config.local_email;
+    const hint =
+      source === "local"
+        ? `lokal: ${local || "—"} — überschreibt die globale Git-Config`
+        : source === "unset"
+          ? "nicht gesetzt"
+          : undefined;
+    return fieldRow(label, input, hint);
+  };
+
+  const dirty = gitDraftHasEdits();
+  const globalPath = config.global_path ? ` (${config.global_path})` : "";
+  return panel(
+    "Git",
+    h("div", { class: "hint" }, "Git-Identität für Commits."),
+    row("name", "user.name"),
+    row("email", "user.email"),
+    h("div", { class: "hint" }, `schreibt in die globale Git-Config${globalPath}.`),
+    state.gitError
+      ? h("div", { class: "banner error settings-banner", role: "alert" }, state.gitError)
+      : null,
+    state.gitNotice
+      ? h("div", { class: "banner settings-notice", role: "status" }, state.gitNotice)
+      : null,
+    h(
+      "div",
+      { class: "row settings-actions" },
+      h(
+        "span",
+        { class: "grow hint" },
+        state.busy > 0 ? "speichere …" : dirty ? "Änderungen noch nicht gespeichert" : "",
+      ),
+      h(
+        "button",
+        {
+          class: "primary",
+          "data-focus": "git:save",
+          disabled: state.busy > 0 || !dirty,
+          title: dirty ? "geänderte Werte in die globale Git-Config schreiben" : "keine Änderungen",
+          onclick: () => {
+            void saveGitConfig();
+          },
+        },
+        "Speichern",
+      ),
+    ),
+  );
+}
+
+function settingsHead(): HTMLElement {
+  return h(
+    "div",
+    { class: "settings-head" },
+    h("h1", {}, "Einstellungen"),
+    state.version
+      ? h(
+          "span",
+          { class: "badge version-badge", title: `Version ${versionLabel(state.version)}` },
+          versionLabel(state.version),
+        )
+      : null,
+  );
+}
+
 function banners(): (HTMLElement | null)[] {
   return [
     state.settingsError
@@ -318,9 +436,10 @@ export function settingsView(): HTMLElement {
     return h(
       "div",
       { class: "settings-view" },
+      settingsHead(),
       ...banners(),
       panel(
-        "Einstellungen",
+        "Konfiguration",
         state.settingsLoading
           ? h("div", { class: "hint" }, "lade …")
           : h("div", { class: "empty" }, "Einstellungen konnten nicht geladen werden."),
@@ -336,11 +455,13 @@ export function settingsView(): HTMLElement {
             )
           : null,
       ),
+      gitPanel(),
     );
   }
   return h(
     "div",
     { class: "settings-view" },
+    settingsHead(),
     ...banners(),
     reposPanel(settings),
     h(
@@ -349,6 +470,7 @@ export function settingsView(): HTMLElement {
       h("div", { class: "settings-col" }, identityPanel(settings, draft), releasePanel(settings, draft), historyPanel(settings, draft)),
       h("div", { class: "settings-col" }, commitsPanel(settings, draft)),
     ),
+    gitPanel(),
     configPanel(settings, draft),
     h(
       "datalist",
