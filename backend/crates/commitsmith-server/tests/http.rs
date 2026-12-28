@@ -1822,3 +1822,221 @@ async fn remote_routes_stay_behind_the_bearer_token() {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {json}");
     }
 }
+
+#[tokio::test]
+async fn amend_on_a_pushed_head_runs_over_http_and_the_snapshot_carries_the_warning() {
+    let bare = bare_remote("r7-http-pushed-bare");
+    let repo = repository("r7-http-pushed");
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]).unwrap();
+    git(&repo, &["push", "-q", "-u", "origin", "main"]).unwrap();
+    let router = app(&[repo.display().to_string()]);
+    let open = serde_json::json!({ "repo": repo.display().to_string() }).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+    let before = git(&repo, &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
+
+    // The snapshot warns: HEAD is on an upstream and not ahead.
+    let (status, json) = call(&router, "GET", "/api/snapshot", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["head_pushed"], true, "{json}");
+    assert_eq!(json["amending"], false, "{json}");
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"amend_load","replace":true}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["amending"], true, "{json}");
+    assert_eq!(
+        json["head_pushed"], true,
+        "the warn banner stays on: {json}"
+    );
+    assert_eq!(json["form"]["subject"], "init", "{json}");
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"set_field","field":"subject","value":"amended over http"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"commit"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["amending"], false, "{json}");
+    assert_eq!(
+        json["head_pushed"], false,
+        "now one ahead of the old upstream: {json}"
+    );
+    assert_ne!(
+        git(&repo, &["rev-parse", "HEAD"]).unwrap().trim(),
+        before,
+        "HEAD was rewritten"
+    );
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        "chore: amended over http",
+        "the amended message keeps the old type"
+    );
+    assert_eq!(
+        git(&repo, &["rev-list", "--count", "HEAD"]).unwrap().trim(),
+        "1",
+        "amend replaced the commit instead of adding one"
+    );
+    let _ = std::fs::remove_dir_all(repo);
+    let _ = std::fs::remove_dir_all(bare);
+}
+
+#[tokio::test]
+async fn stash_and_cherry_pick_conflict_work_over_http() {
+    let dir = repository("r7-http-tools");
+    let router = app(&[dir.display().to_string()]);
+    let open = serde_json::json!({ "repo": dir.display().to_string() }).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"stash_push","message":"wip http","untracked":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["message"], "stashed");
+    assert_eq!(json["stashes"].as_array().unwrap().len(), 1, "{json}");
+    assert!(
+        !json["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "a.txt"),
+        "{json}"
+    );
+    let index = json["stashes"][0]["index"].as_u64().unwrap();
+    let apply = serde_json::json!({ "action": "stash_apply", "index": index }).to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&apply)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(
+        json["stashes"].as_array().unwrap().len(),
+        1,
+        "apply keeps the entry"
+    );
+    let drop = serde_json::json!({ "action": "stash_drop", "index": index }).to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&drop)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["stashes"].as_array().unwrap().is_empty(), "{json}");
+    git(&dir, &["checkout", "--", "a.txt"]).unwrap();
+
+    // A conflicting cherry-pick answers 200 with the conflict banner.
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: side change"]).unwrap();
+    let side = git(&dir, &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main change"]).unwrap();
+    let target = serde_json::json!({ "action": "cherry_pick", "id": side }).to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&target)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["conflict"]["kind"], "cherry_pick", "{json}");
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("cherry-pick has conflicts")),
+        "{json}"
+    );
+
+    // While the conflict is set, commit is a 409.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"commit"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("conflict")),
+        "{json}"
+    );
+
+    std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"stage","paths":["a.txt"]}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["conflict"]["kind"], "cherry_pick", "{json}");
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"cherry_pick_continue"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["conflict"].is_null(), "{json}");
+    assert_eq!(
+        git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+        "feat: side change"
+    );
+
+    // Undo and a soft reset back to the first commit run over HTTP too.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"undo_last"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["message"], "undid last commit (soft)");
+    let root = git(&dir, &["rev-list", "--max-parents=0", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
+    let reset = serde_json::json!({ "action": "reset_to", "id": root, "mode": "soft" }).to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&reset)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        json["message"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("reset to ") && text.ends_with("(soft)")),
+        "{json}"
+    );
+    assert!(
+        json["reflog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["action"]
+                .as_str()
+                .is_some_and(|action| action.starts_with("reset"))),
+        "{json}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

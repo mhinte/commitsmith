@@ -18,7 +18,7 @@ use commitsmith_core::domain::errors::{ConfigError, GitError};
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::release;
 use commitsmith_core::domain::setup::Reference;
-use commitsmith_core::domain::workspace::{BranchOverview, ChangedFile};
+use commitsmith_core::domain::workspace::{BranchOverview, ChangedFile, ReflogEntry, StashEntry};
 use commitsmith_core::infrastructure::clock;
 use commitsmith_core::infrastructure::config::{
     Config, TomlConfigStore, UserConfigEdit, UserSettingsPatch, update_user_config,
@@ -27,8 +27,9 @@ use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
     self, Action, BasisDto, BasisState, BranchPreviewDto, CommitDetailDto, CommitFileDto,
-    ConfigDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto,
-    SettingsDto, SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, TypeDto,
+    ConfigDto, ConflictDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto,
+    ReflogEntryDto, RepoDto, SettingsDto, SettingsEditableDto, SettingsPatchDto, SettingsValuesDto,
+    Snapshot, StashDto, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -116,6 +117,13 @@ pub struct Session {
     diff: Option<DiffDto>,
     commit: Option<CommitDetailDto>,
     branch_preview: Option<BranchPreviewDto>,
+    head_pushed: bool,
+    stashes: Vec<StashEntry>,
+    reflog: Vec<ReflogEntry>,
+    /// Set when a stash pop/apply left conflicts; git knows nothing about a
+    /// stash pop conflict, so the session keeps the flag until it is resolved
+    /// or aborted.
+    stash_conflict: bool,
 }
 
 impl Session {
@@ -187,6 +195,10 @@ impl Session {
             diff: None,
             commit: None,
             branch_preview: None,
+            head_pushed: false,
+            stashes: Vec::new(),
+            reflog: Vec::new(),
+            stash_conflict: false,
         };
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
@@ -342,7 +354,73 @@ impl Session {
                 }),
             created_tag: self.created_tag.clone(),
             branch_preview: self.branch_preview.clone(),
+            head_pushed: self.head_pushed,
+            stashes: self
+                .stashes
+                .iter()
+                .map(|stash| StashDto {
+                    index: stash.index,
+                    id: stash.id.clone(),
+                    message: stash.message.clone(),
+                })
+                .collect(),
+            reflog: self
+                .reflog
+                .iter()
+                .map(|entry| ReflogEntryDto {
+                    id: entry.id.clone(),
+                    short_id: entry.short_id.clone(),
+                    action: entry.action.clone(),
+                    summary: entry.summary.clone(),
+                })
+                .collect(),
+            conflict: self.conflict(),
+            amending: self.composer.amending(),
         }
+    }
+
+    /// The conflict that currently blocks the writing actions: a stash pop
+    /// flag the session carries, otherwise git's cherry-pick state.
+    fn conflict(&self) -> Option<ConflictDto> {
+        if self.stash_conflict {
+            return Some(ConflictDto {
+                kind: "stash_pop".to_string(),
+                summary: "stash pop has conflicts · resolve, stage, then continue or abort"
+                    .to_string(),
+            });
+        }
+        let cherry_pick = git::operation_in_progress(&self.root) == Some("cherry-pick");
+        if cherry_pick || git::unmerged_paths(&self.root) {
+            return Some(ConflictDto {
+                kind: "cherry_pick".to_string(),
+                summary: "cherry-pick has conflicts · resolve, stage, then continue or abort"
+                    .to_string(),
+            });
+        }
+        None
+    }
+
+    /// Refuses a writing action while a conflict or another git operation is
+    /// running. The conflict actions and stage/unstage/diff do not call this.
+    fn refuse_busy(&self, what: &str) -> Result<(), Failure> {
+        if self.conflict().is_some() {
+            return Err(Failure::conflict(format!(
+                "cannot {what} during a conflict · resolve or abort it first"
+            )));
+        }
+        if let Some(kind) = git::operation_in_progress(&self.root) {
+            return Err(Failure::conflict(format!(
+                "cannot {what} during a {kind} · finish or abort it first"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Reads the stash list, the reflog and the pushed state of HEAD.
+    fn refresh_git_tools(&mut self) {
+        self.stashes = git::stashes(&self.root);
+        self.reflog = git::reflog(&self.root);
+        self.head_pushed = git::head_pushed(&self.root);
     }
 
     /// Records a report of an action: the next `message_id` makes the web UI
@@ -411,9 +489,19 @@ impl Session {
                 Ok(())
             }
             Action::Commit => {
+                self.refuse_busy("commit")?;
                 let message = self.finish_message()?;
-                match git::commit(&self.root, &message) {
+                let amending = self.composer.amending();
+                let result = if amending {
+                    git::commit_amend(&self.root, &message)
+                } else {
+                    git::commit(&self.root, &message)
+                };
+                match result {
                     Ok(said) => {
+                        if amending {
+                            self.composer.set_amending(false);
+                        }
                         self.note(said.combined().trim().to_string());
                         if let Some(info) = git::open(&self.root) {
                             // A commit does not reseed the draft; the next
@@ -533,6 +621,7 @@ impl Session {
                 }
             }
             Action::Checkout { name } => {
+                self.refuse_busy("check out a branch")?;
                 let branch = self
                     .branches
                     .branches
@@ -550,23 +639,32 @@ impl Session {
                     )));
                 }
                 git::checkout(&self.root, &target).map_err(git_failure)?;
+                self.composer.set_amending(false);
                 self.after_branch_change();
                 self.commit = None;
                 self.note(format!("checked out `{target}`"));
                 Ok(())
             }
             Action::CreateBranch { name } => {
+                self.refuse_busy("create a branch")?;
                 let name = name.trim();
                 if name.is_empty() {
                     return Err(Failure::bad_request("branch name is empty"));
                 }
                 git::create_branch(&self.root, name).map_err(git_failure)?;
+                self.composer.set_amending(false);
                 self.after_branch_change();
                 self.commit = None;
                 self.note(format!("created and checked out `{name}`"));
                 Ok(())
             }
             Action::TagCreate { name } => {
+                if let Some(conflict) = self.conflict() {
+                    return Err(Failure::conflict(format!(
+                        "cannot tag during a {} conflict · finish or abort it first",
+                        conflict.kind
+                    )));
+                }
                 if let Some(kind) = git::operation_in_progress(&self.root) {
                     return Err(Failure::conflict(format!(
                         "cannot tag during a {kind} · finish or abort it first"
@@ -618,6 +716,197 @@ impl Session {
                 self.reload_history();
                 self.rebuild_plan(self.view.basis, false);
                 self.note(format!("tagged {tag} locally"));
+                Ok(())
+            }
+            Action::StashPush { message, untracked } => {
+                self.refuse_busy("stash")?;
+                if git::working_tree_clean(&self.root) {
+                    return Err(Failure::conflict(
+                        "nothing to stash · the working tree is clean",
+                    ));
+                }
+                let message = message
+                    .map(|text| text.trim().to_string())
+                    .filter(|text| !text.is_empty());
+                if let Some(message) = &message {
+                    if message.contains('\n') || message.contains('\r') {
+                        return Err(Failure::bad_request("stash message must be a single line"));
+                    }
+                }
+                git::stash_push(&self.root, message.as_deref(), untracked).map_err(git_failure)?;
+                self.refresh_workspace();
+                self.diff = None;
+                self.note("stashed".to_string());
+                Ok(())
+            }
+            Action::StashPop { index } => self.restore_stash(index, false),
+            Action::StashApply { index } => self.restore_stash(index, true),
+            Action::StashDrop { index } => {
+                if index >= self.stashes.len() {
+                    return Err(Failure::not_found(format!("no stash `stash@{{{index}}}`")));
+                }
+                git::stash_drop(&self.root, index).map_err(git_failure)?;
+                self.refresh_workspace();
+                self.note(format!("dropped stash@{{{index}}}"));
+                Ok(())
+            }
+            Action::CherryPick { id } => {
+                self.refuse_busy("cherry-pick")?;
+                if !git::valid_commit_id(&id) {
+                    return Err(Failure::bad_request(format!("`{id}` is not a commit id")));
+                }
+                if !git::working_tree_clean(&self.root) {
+                    return Err(Failure::conflict("cherry-pick needs a clean working tree"));
+                }
+                let Some(target) = git::resolve_commit(&self.root, &id) else {
+                    return Err(Failure::bad_request(format!("no commit `{id}`")));
+                };
+                let result = git::cherry_pick(&self.root, &target);
+                if git::operation_in_progress(&self.root) == Some("cherry-pick")
+                    || git::unmerged_paths(&self.root)
+                {
+                    self.reload_history();
+                    self.rebuild_plan(self.view.basis, false);
+                    self.refresh_workspace();
+                    self.diff = None;
+                    self.commit = None;
+                    self.note(
+                        "cherry-pick has conflicts · resolve, stage, then continue or abort"
+                            .to_string(),
+                    );
+                    return Ok(());
+                }
+                if let Err(error) = result {
+                    return Err(git_failure(error));
+                }
+                self.reload_history();
+                self.rebuild_plan(self.view.basis, false);
+                self.refresh_workspace();
+                self.diff = None;
+                self.commit = None;
+                self.note(format!("cherry-picked {}", short_id(&target)));
+                Ok(())
+            }
+            Action::CherryPickContinue => {
+                if self.conflict_kind() != Some("cherry_pick") {
+                    return Err(Failure::conflict("no cherry-pick conflict to continue"));
+                }
+                if git::unmerged_paths(&self.root) {
+                    return Err(Failure::conflict("resolve and stage all conflicts first"));
+                }
+                git::cherry_pick_continue(&self.root).map_err(git_failure)?;
+                self.reload_history();
+                self.rebuild_plan(self.view.basis, false);
+                self.refresh_workspace();
+                self.diff = None;
+                self.commit = None;
+                self.note("cherry-pick continued".to_string());
+                Ok(())
+            }
+            Action::CherryPickAbort => {
+                if self.conflict_kind() != Some("cherry_pick") {
+                    return Err(Failure::conflict("no cherry-pick conflict to abort"));
+                }
+                git::cherry_pick_abort(&self.root).map_err(git_failure)?;
+                self.reload_history();
+                self.rebuild_plan(self.view.basis, false);
+                self.refresh_workspace();
+                self.diff = None;
+                self.commit = None;
+                self.note("cherry-pick aborted".to_string());
+                Ok(())
+            }
+            Action::StashPopContinue => {
+                if !self.stash_conflict {
+                    return Err(Failure::conflict("no stash pop conflict to continue"));
+                }
+                if git::unmerged_paths(&self.root) {
+                    return Err(Failure::conflict("resolve and stage all conflicts first"));
+                }
+                self.stash_conflict = false;
+                self.refresh_workspace();
+                self.note("conflict resolved; stash entry kept".to_string());
+                Ok(())
+            }
+            Action::StashPopAbort => {
+                if !self.stash_conflict {
+                    return Err(Failure::conflict("no stash pop conflict to abort"));
+                }
+                git::stash_pop_abort(&self.root).map_err(git_failure)?;
+                self.stash_conflict = false;
+                self.refresh_workspace();
+                self.diff = None;
+                self.note("stash pop aborted; stash entry kept".to_string());
+                Ok(())
+            }
+            Action::AmendLoad { replace } => {
+                self.refuse_busy("amend")?;
+                if !replace && !self.composer.draft_empty() {
+                    return Err(Failure::conflict("draft is not empty"));
+                }
+                let Some(head) = git::recent_commits(&self.root, 1).into_iter().next() else {
+                    return Err(Failure::conflict("nothing to amend · no commit yet"));
+                };
+                self.composer.apply_reuse(head.reused());
+                self.composer.set_amending(true);
+                Ok(())
+            }
+            Action::AmendCancel => {
+                self.composer.cancel_amend();
+                Ok(())
+            }
+            Action::UndoLast => {
+                self.refuse_busy("undo")?;
+                let parents = git::head_parent_count(&self.root);
+                if parents == 0 {
+                    return Err(Failure::conflict("cannot undo the first commit"));
+                }
+                if parents > 1 {
+                    return Err(Failure::conflict("cannot undo a merge commit"));
+                }
+                git::undo_last(&self.root).map_err(git_failure)?;
+                self.composer.set_amending(false);
+                self.reload_history();
+                self.rebuild_plan(self.view.basis, false);
+                self.refresh_workspace();
+                self.diff = None;
+                self.commit = None;
+                self.note("undid last commit (soft)".to_string());
+                Ok(())
+            }
+            Action::ResetTo { id, mode } => {
+                self.refuse_busy("reset")?;
+                let mode = match mode.as_str() {
+                    "soft" | "mixed" | "hard" => mode,
+                    other => {
+                        return Err(Failure::bad_request(format!(
+                            "unknown reset mode `{other}` · expected soft, mixed or hard"
+                        )));
+                    }
+                };
+                if !git::valid_commit_id(&id) {
+                    return Err(Failure::bad_request(format!("`{id}` is not a commit id")));
+                }
+                let Some(target) = git::resolve_commit(&self.root, &id) else {
+                    return Err(Failure::bad_request(format!("no commit `{id}`")));
+                };
+                if !git::is_ancestor(&self.root, &target, "HEAD") {
+                    return Err(Failure::conflict(format!(
+                        "`{}` is not an ancestor of HEAD",
+                        short_id(&target)
+                    )));
+                }
+                if mode == "hard" && !git::working_tree_clean(&self.root) {
+                    return Err(Failure::conflict("hard reset needs a clean working tree"));
+                }
+                git::reset_to(&self.root, &target, &mode).map_err(git_failure)?;
+                self.composer.set_amending(false);
+                self.reload_history();
+                self.rebuild_plan(self.view.basis, false);
+                self.refresh_workspace();
+                self.diff = None;
+                self.commit = None;
+                self.note(format!("reset to {} ({mode})", short_id(&target)));
                 Ok(())
             }
             Action::Stage { paths } => self.change_index(&paths, true),
@@ -680,6 +969,51 @@ impl Session {
                 Ok(())
             }
         }
+    }
+
+    /// The kind of the active conflict, when there is one.
+    fn conflict_kind(&self) -> Option<&'static str> {
+        match self.conflict()?.kind.as_str() {
+            "cherry_pick" => Some("cherry_pick"),
+            "stash_pop" => Some("stash_pop"),
+            _ => None,
+        }
+    }
+
+    /// `stash_pop` / `stash_apply`: a conflicted restore is not an error — the
+    /// entry stays and the session shows the conflict banner until resolved.
+    fn restore_stash(&mut self, index: usize, apply_only: bool) -> Result<(), Failure> {
+        self.refuse_busy(if apply_only {
+            "apply a stash"
+        } else {
+            "pop a stash"
+        })?;
+        if index >= self.stashes.len() {
+            return Err(Failure::not_found(format!("no stash `stash@{{{index}}}`")));
+        }
+        let result = if apply_only {
+            git::stash_apply(&self.root, index)
+        } else {
+            git::stash_pop(&self.root, index)
+        };
+        let verb = if apply_only { "apply" } else { "pop" };
+        if git::unmerged_paths(&self.root) {
+            self.stash_conflict = true;
+            self.refresh_workspace();
+            self.diff = None;
+            self.note(format!(
+                "stash {verb} has conflicts · resolve, stage, then continue or abort"
+            ));
+            return Ok(());
+        }
+        if let Err(error) = result {
+            return Err(git_failure(error));
+        }
+        self.refresh_workspace();
+        self.diff = None;
+        let done = if apply_only { "applied" } else { "popped" };
+        self.note(format!("{done} stash@{{{index}}}"));
+        Ok(())
     }
 
     /// `stage`/`unstage`: git does it, then the file list is read again and the
@@ -845,6 +1179,7 @@ impl Session {
         if gone {
             self.diff = None;
         }
+        self.refresh_git_tools();
     }
 
     /// Reads the history list the plan and the reuse picker work from; a
@@ -862,6 +1197,7 @@ impl Session {
         if !kept {
             self.commit = None;
         }
+        self.refresh_git_tools();
         self.reload_tag_suggestion();
     }
 
@@ -951,6 +1287,11 @@ impl Session {
         }
         self.view.plan = Some(plan);
     }
+}
+
+/// The first seven characters of a resolved commit id, for notes and messages.
+fn short_id(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
 }
 
 /// The note a discard leaves: `1 Datei verworfen, 0 übersprungen`.

@@ -8,7 +8,8 @@ use crate::domain::commit;
 use crate::domain::errors::GitError;
 use crate::domain::history::{PastCommit, clean_body};
 use crate::domain::workspace::{
-    BranchOverview, ChangedFile, FileState, parse_branch_overview, parse_status,
+    BranchOverview, ChangedFile, FileState, ReflogEntry, StashEntry, parse_branch_overview,
+    parse_reflog, parse_stashes, parse_status,
 };
 use crate::infrastructure::process;
 
@@ -40,7 +41,22 @@ impl CommitOutput {
 /// Creates a commit with `message`. On success the return value is what git
 /// printed — a hook may have said something worth keeping.
 pub fn commit(root: &Path, message: &str) -> Result<CommitOutput, CommitFailure> {
-    let output = process::run(Some(root), &["commit", "-m", message], &[])
+    commit_with(root, message, false)
+}
+
+/// Replaces the HEAD commit with a new message (and whatever is staged), as
+/// `git commit --amend` does. The same output contract as [`commit`].
+pub fn commit_amend(root: &Path, message: &str) -> Result<CommitOutput, CommitFailure> {
+    commit_with(root, message, true)
+}
+
+fn commit_with(root: &Path, message: &str, amend: bool) -> Result<CommitOutput, CommitFailure> {
+    let mut args = vec!["commit"];
+    if amend {
+        args.push("--amend");
+    }
+    args.extend(["-m", message]);
+    let output = process::run(Some(root), &args, &[])
         .map_err(|error| CommitFailure::Spawn(error.to_string()))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -49,6 +65,150 @@ pub fn commit(root: &Path, message: &str) -> Result<CommitOutput, CommitFailure>
     } else {
         Err(CommitFailure::Refused(format!("{stdout}{stderr}")))
     }
+}
+
+/// True when `git status --porcelain` says nothing — untracked files count.
+pub fn working_tree_clean(root: &Path) -> bool {
+    process::git(root, &["status", "--porcelain=v1"])
+        .map(|text| text.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// True when the checked-out branch has an upstream and is not ahead of it.
+/// Behind is fine (no fetch happens here); without an upstream the answer is
+/// `false` because it is unknown.
+pub fn head_pushed(root: &Path) -> bool {
+    // `@{upstream}` only resolves when the current branch has one that exists;
+    // a deleted upstream counts as none.
+    if !process::succeeds(root, &["rev-parse", "--verify", "--quiet", "@{upstream}"]) {
+        return false;
+    }
+    let Ok(count) = process::git(root, &["rev-list", "--count", "@{upstream}..HEAD"]) else {
+        return false;
+    };
+    count.trim().parse::<usize>() == Ok(0)
+}
+
+/// The stash entries, newest first.
+pub fn stashes(root: &Path) -> Vec<StashEntry> {
+    let text =
+        process::git(root, &["stash", "list", "--format=%gd%x00%H%x00%gs"]).unwrap_or_default();
+    parse_stashes(&text)
+}
+
+/// The last 20 reflog entries of HEAD, newest first.
+pub fn reflog(root: &Path) -> Vec<ReflogEntry> {
+    let text =
+        process::git(root, &["reflog", "-n", "20", "--format=%H%x00%h%x00%gs"]).unwrap_or_default();
+    parse_reflog(&text)
+}
+
+/// True while git has unmerged paths in the index (a conflict to resolve).
+pub fn unmerged_paths(root: &Path) -> bool {
+    process::git(root, &["diff", "--name-only", "--diff-filter=U"])
+        .map(|text| !text.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// A commit id is only handed to git when it is plain hex of 4..64 digits;
+/// short ids resolve, full ids work directly, nothing else reaches git.
+pub fn valid_commit_id(id: &str) -> bool {
+    (4..=64).contains(&id.len()) && id.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+/// Resolves `id` to a full commit id; `None` when it is not a hex id or names
+/// no commit.
+pub fn resolve_commit(root: &Path, id: &str) -> Option<String> {
+    if !valid_commit_id(id) {
+        return None;
+    }
+    let spec = format!("{id}^{{commit}}");
+    let text = process::git(root, &["rev-parse", "--verify", "--quiet", &spec]).ok()?;
+    let full = text.trim();
+    (!full.is_empty()).then(|| full.to_string())
+}
+
+/// Number of parents of HEAD (0 on an unborn or root commit, >1 on a merge).
+pub fn head_parent_count(root: &Path) -> usize {
+    let Ok(text) = process::git(root, &["rev-list", "--parents", "-n", "1", "HEAD"]) else {
+        return 0;
+    };
+    text.split_whitespace().count().saturating_sub(1)
+}
+
+/// True when `ancestor` is reachable from `descendant` (both are resolved ids).
+pub fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> bool {
+    process::succeeds(root, &["merge-base", "--is-ancestor", ancestor, descendant])
+}
+
+/// `git stash push`, optionally including untracked files and with a message.
+pub fn stash_push(root: &Path, message: Option<&str>, untracked: bool) -> Result<(), GitError> {
+    let mut args = vec!["stash", "push"];
+    if untracked {
+        args.push("--include-untracked");
+    }
+    if let Some(message) = message.filter(|message| !message.is_empty()) {
+        args.push("-m");
+        args.push(message);
+    }
+    process::git(root, &args).map(|_| ())
+}
+
+/// The stash ref for a stack position; `index` comes from the stash list.
+fn stash_ref(index: usize) -> String {
+    format!("stash@{{{index}}}")
+}
+
+pub fn stash_pop(root: &Path, index: usize) -> Result<(), GitError> {
+    let reference = stash_ref(index);
+    process::git(root, &["stash", "pop", &reference]).map(|_| ())
+}
+
+pub fn stash_apply(root: &Path, index: usize) -> Result<(), GitError> {
+    let reference = stash_ref(index);
+    process::git(root, &["stash", "apply", &reference]).map(|_| ())
+}
+
+pub fn stash_drop(root: &Path, index: usize) -> Result<(), GitError> {
+    let reference = stash_ref(index);
+    process::git(root, &["stash", "drop", &reference]).map(|_| ())
+}
+
+/// `git -c core.editor=true cherry-pick <commit>`: a conflicted pick exits
+/// non-zero (the caller looks for `CHERRY_PICK_HEAD` and unmerged paths), a
+/// clean one leaves a new commit.
+pub fn cherry_pick(root: &Path, id: &str) -> Result<(), GitError> {
+    process::git(root, &["-c", "core.editor=true", "cherry-pick", id]).map(|_| ())
+}
+
+pub fn cherry_pick_continue(root: &Path) -> Result<(), GitError> {
+    process::git(
+        root,
+        &["-c", "core.editor=true", "cherry-pick", "--continue"],
+    )
+    .map(|_| ())
+}
+
+pub fn cherry_pick_abort(root: &Path) -> Result<(), GitError> {
+    process::git(root, &["cherry-pick", "--abort"]).map(|_| ())
+}
+
+/// Undoes the last commit softly: HEAD moves back one, its changes stay
+/// staged and in the work tree.
+pub fn undo_last(root: &Path) -> Result<(), GitError> {
+    process::git(root, &["reset", "--soft", "HEAD~1"]).map(|_| ())
+}
+
+/// `git reset --<mode> <commit>`; `mode` is one of `soft`, `mixed`, `hard`.
+pub fn reset_to(root: &Path, id: &str, mode: &str) -> Result<(), GitError> {
+    let flag = format!("--{mode}");
+    process::git(root, &["reset", &flag, id]).map(|_| ())
+}
+
+/// Aborts a conflicted stash pop without touching the work tree: the stash
+/// entry stays in the list.
+pub fn stash_pop_abort(root: &Path) -> Result<(), GitError> {
+    process::git(root, &["reset", "--merge"]).map(|_| ())
 }
 
 /// Every local and remote branch, with how far the tracked ones are from their
@@ -1190,10 +1350,13 @@ mod tests {
 
     use super::{CommitFailure, commit as git_commit};
     use super::{
-        DefaultBranch, branch_window_exists, branches, changes, checkout, commits_not_on,
-        commits_since, create_branch, create_tag, default_branch, diff_for, fetch, fingerprint,
-        open, operation_in_progress, pull, push, recent_commits, remove_alias_in, set_alias_in,
-        stage, tags, unstage, version_tags,
+        DefaultBranch, branch_window_exists, branches, changes, checkout, cherry_pick,
+        cherry_pick_abort, cherry_pick_continue, commit_amend, commits_not_on, commits_since,
+        create_branch, create_tag, default_branch, diff_for, fetch, fingerprint, head_parent_count,
+        head_pushed, is_ancestor, open, operation_in_progress, pull, push, recent_commits, reflog,
+        remove_alias_in, reset_to, resolve_commit, set_alias_in, stage, stash_apply, stash_drop,
+        stash_pop, stash_pop_abort, stash_push, stashes, tags, undo_last, unmerged_paths, unstage,
+        valid_commit_id, version_tags, working_tree_clean,
     };
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::{self, git};
@@ -2166,5 +2329,262 @@ mod tests {
         let _ = std::fs::remove_dir_all(a);
         let _ = std::fs::remove_dir_all(b);
         let _ = std::fs::remove_dir_all(bare);
+    }
+
+    #[test]
+    fn working_tree_clean_counts_untracked_files() {
+        let dir = repository("clean");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        assert!(working_tree_clean(&dir));
+        std::fs::write(dir.join("new.txt"), "x").unwrap();
+        assert!(
+            !working_tree_clean(&dir),
+            "an untracked file makes the tree dirty"
+        );
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+        std::fs::write(dir.join("a.txt"), "changed").unwrap();
+        assert!(!working_tree_clean(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn head_pushed_needs_an_upstream_and_no_commits_ahead() {
+        let dir = repository("pushed");
+        let remote = scratch("pushed-remote");
+        git(&remote, &["init", "-q", "--bare"]).unwrap();
+        commit_named(&dir, "a.txt", "feat: base", "");
+        assert!(!head_pushed(&dir), "no upstream means unknown, not pushed");
+        git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]).unwrap();
+        git(&dir, &["push", "-q", "-u", "origin", "main"]).unwrap();
+        assert!(head_pushed(&dir), "upstream and ahead == 0");
+        commit_named(&dir, "b.txt", "feat: local", "");
+        assert!(!head_pushed(&dir), "one commit ahead");
+        git(&dir, &["push", "-q"]).unwrap();
+        // A remote commit behind us still leaves ahead == 0.
+        let other = clone_remote(&remote, "pushed-other");
+        commit_named(&other, "c.txt", "feat: other", "");
+        git(&other, &["push", "-q"]).unwrap();
+        let clone = clone_remote(&remote, "pushed-ahead");
+        commit_named(&clone, "d.txt", "feat: clone", "");
+        assert!(!head_pushed(&clone), "ahead of its upstream");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(other);
+        let _ = std::fs::remove_dir_all(clone);
+        let _ = std::fs::remove_dir_all(remote);
+    }
+
+    #[test]
+    fn stash_push_lists_pops_applies_and_drops() {
+        let dir = repository("stash");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        std::fs::write(dir.join("a.txt"), "changed").unwrap();
+        std::fs::write(dir.join("new.txt"), "new").unwrap();
+        stash_push(&dir, Some("  my wip  "), false).unwrap();
+        // `git stash push` has no trim: the server trims; here the message is
+        // already what git stores.
+        let list = stashes(&dir);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].index, 0);
+        assert_eq!(list[0].id.len(), 40);
+        assert!(list[0].message.contains("my wip"), "{:?}", list[0].message);
+        assert!(
+            dir.join("new.txt").exists(),
+            "untracked stays without --include-untracked"
+        );
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+        stash_apply(&dir, 0).unwrap();
+        assert_eq!(stashes(&dir).len(), 1, "apply keeps the entry");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "changed"
+        );
+        stash_drop(&dir, 0).unwrap();
+        assert!(stashes(&dir).is_empty());
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        stash_push(&dir, None, true).unwrap();
+        assert_eq!(stashes(&dir).len(), 1);
+        assert!(!dir.join("b.txt").exists(), "untracked is in the stash");
+        stash_pop(&dir, 0).unwrap();
+        assert!(stashes(&dir).is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reflog_is_newest_first_and_carries_the_action() {
+        let dir = repository("reflog");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        commit_named(&dir, "b.txt", "feat: second", "");
+        let entries = reflog(&dir);
+        assert!(entries.len() >= 2);
+        assert_eq!(entries[0].summary, "feat: second", "{:?}", entries[0]);
+        assert!(entries[0].action.contains("commit"), "{:?}", entries[0]);
+        assert_eq!(entries[0].id.len(), 40);
+        assert_eq!(entries[0].short_id.len(), 7);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ids_are_validated_as_hex_before_git_sees_them() {
+        assert!(valid_commit_id("abcd"));
+        assert!(valid_commit_id("0123456789abcdef"));
+        assert!(!valid_commit_id("abc"));
+        assert!(!valid_commit_id("HEAD~1"));
+        assert!(!valid_commit_id("--all"));
+        assert!(!valid_commit_id("xyz1"));
+        let dir = repository("ids");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        let head = git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(resolve_commit(&dir, &head), Some(head.clone()));
+        assert_eq!(
+            resolve_commit(&dir, &head[..7]),
+            Some(head.clone()),
+            "short ids resolve"
+        );
+        assert_eq!(resolve_commit(&dir, "deadbeef"), None);
+        assert_eq!(resolve_commit(&dir, "HEAD~0"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn undo_reset_and_ancestry_helpers_work_on_a_small_history() {
+        let dir = repository("undo");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        let base = git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        commit_named(&dir, "b.txt", "feat: second", "");
+        let second = git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(head_parent_count(&dir), 1);
+        assert!(is_ancestor(&dir, &base, "HEAD"));
+        assert!(!is_ancestor(&dir, &second, &base));
+        undo_last(&dir).unwrap();
+        assert_eq!(
+            git(&dir, &["rev-parse", "HEAD"]).unwrap().trim(),
+            base,
+            "HEAD moved back one"
+        );
+        assert!(
+            changes(&dir)
+                .iter()
+                .any(|file| file.path == "b.txt" && file.is_staged()),
+            "the undone commit stays staged"
+        );
+        assert_eq!(head_parent_count(&dir), 0, "base is a root commit");
+        reset_to(&dir, &base, "hard").unwrap();
+        reset_to(&dir, &base, "mixed").unwrap();
+        reset_to(&dir, &base, "soft").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn amend_replaces_head_and_cherry_pick_picks_a_commit() {
+        let dir = repository("amend");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        std::fs::write(dir.join("a.txt"), "more").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        let before = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        commit_amend(&dir, "feat: base amended").unwrap();
+        let after = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        assert_ne!(before, after, "a new commit id");
+        assert_eq!(
+            git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+            "feat: base amended"
+        );
+        assert_eq!(
+            git(&dir, &["rev-list", "--count", "HEAD"]).unwrap().trim(),
+            "1",
+            "still one commit"
+        );
+
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_named(&dir, "side.txt", "feat: side", "");
+        let side = git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        cherry_pick(&dir, &side).unwrap();
+        assert_eq!(
+            git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+            "feat: side"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_conflicted_cherry_pick_sets_the_marker_and_can_be_aborted() {
+        let dir = repository("pick-conflict");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "feat: side change"]).unwrap();
+        let side = git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "feat: main change"]).unwrap();
+        assert!(cherry_pick(&dir, &side).is_err(), "pick conflicts");
+        assert_eq!(operation_in_progress(&dir), Some("cherry-pick"));
+        assert!(unmerged_paths(&dir));
+        std::fs::write(dir.join("a.txt"), "resolved\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        assert!(!unmerged_paths(&dir));
+        cherry_pick_continue(&dir).unwrap();
+        assert_eq!(operation_in_progress(&dir), None);
+        assert_eq!(
+            git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),
+            "feat: side change"
+        );
+
+        // And an abort path on a fresh conflict.
+        git(&dir, &["checkout", "-q", "-b", "second", "HEAD~1"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "second\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "feat: second change"]).unwrap();
+        let second = git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        assert!(cherry_pick(&dir, &second).is_err());
+        assert_eq!(operation_in_progress(&dir), Some("cherry-pick"));
+        cherry_pick_abort(&dir).unwrap();
+        assert_eq!(operation_in_progress(&dir), None);
+        assert!(!unmerged_paths(&dir));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_conflicted_stash_pop_keeps_the_entry_and_reset_merge_aborts_it() {
+        let dir = repository("stash-conflict");
+        commit_named(&dir, "a.txt", "feat: base", "");
+        std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+        stash_push(&dir, Some("wip"), false).unwrap();
+        std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "feat: diverge"]).unwrap();
+        assert!(stash_pop(&dir, 0).is_err(), "pop conflicts");
+        assert!(unmerged_paths(&dir));
+        assert_eq!(stashes(&dir).len(), 1, "the entry stays");
+        stash_pop_abort(&dir).unwrap();
+        assert!(!unmerged_paths(&dir));
+        assert_eq!(stashes(&dir).len(), 1, "the entry still stays");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "committed\n"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
