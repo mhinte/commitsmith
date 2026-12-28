@@ -462,6 +462,103 @@ pub fn tags(root: &Path) -> Vec<String> {
     tags
 }
 
+/// Creates an annotated tag on HEAD. A duplicate tag is refused by git and
+/// comes back as `GitError::NonZeroExit`; callers check `tags` first for a
+/// friendly conflict.
+pub fn create_tag(root: &Path, name: &str, message: &str) -> Result<(), GitError> {
+    process::git(root, &["tag", "-a", name, "-m", message]).map(|_| ())
+}
+
+/// What the repository's default branch is for automatic tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultBranch {
+    /// No remote configured: every branch may carry an automatic tag.
+    Any,
+    /// A default branch was determined; only it may carry an automatic tag.
+    Named(String),
+    /// A remote exists but the default cannot be determined: auto-tagging is
+    /// refused rather than guessed.
+    Unknown,
+}
+
+/// Determines the default branch for automatic tags: no remote means `Any`;
+/// otherwise `origin/HEAD`, else a local `main`, else a remote `main`, else
+/// the only local branch, else `Unknown`.
+pub fn default_branch(root: &Path) -> DefaultBranch {
+    let remotes = process::git(root, &["remote"]).unwrap_or_default();
+    if remotes.trim().is_empty() {
+        return DefaultBranch::Any;
+    }
+    if let Ok(head) = process::git(
+        root,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    ) {
+        let head = head.trim();
+        if let Some(name) = head.strip_prefix("origin/").filter(|name| !name.is_empty()) {
+            return DefaultBranch::Named(name.to_string());
+        }
+    }
+    let local = process::git(
+        root,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .unwrap_or_default();
+    let names: Vec<&str> = local
+        .lines()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names.contains(&"main") {
+        return DefaultBranch::Named("main".to_string());
+    }
+    if process::succeeds(
+        root,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            "refs/remotes/origin/main",
+        ],
+    ) {
+        return DefaultBranch::Named("main".to_string());
+    }
+    if names.len() == 1 {
+        return DefaultBranch::Named(names[0].to_string());
+    }
+    DefaultBranch::Unknown
+}
+
+/// Whether a merge, rebase, cherry-pick, revert or bisect is in progress — a
+/// tag must not be set in the middle of one. Read through
+/// `git rev-parse --git-path`, so linked worktrees and separate git dirs resolve correctly.
+pub fn operation_in_progress(root: &Path) -> Option<&'static str> {
+    for (kind, marker) in [
+        ("merge", "MERGE_HEAD"),
+        ("rebase", "rebase-merge"),
+        ("rebase", "rebase-apply"),
+        ("cherry-pick", "CHERRY_PICK_HEAD"),
+        ("revert", "REVERT_HEAD"),
+        ("bisect", "BISECT_LOG"),
+    ] {
+        let Ok(dir) = process::git(root, &["rev-parse", "--git-path", marker]) else {
+            continue;
+        };
+        let mut path = PathBuf::from(dir.trim());
+        if path.is_relative() {
+            path = root.join(path);
+        }
+        if path.exists() {
+            return Some(kind);
+        }
+    }
+    None
+}
+
 /// Version tags that are ancestors of `HEAD`, optionally limited to one tag
 /// family: only what follows `prefix` has to parse as `v?MAJOR.MINOR.PATCH`,
 /// so `tool-a-v1.2.0` counts with `prefix = "tool-a-"` and `v1.2.0` with an
@@ -674,9 +771,10 @@ mod tests {
 
     use super::{CommitFailure, commit as git_commit};
     use super::{
-        branch_window_exists, branches, changes, checkout, commits_not_on, commits_since,
-        create_branch, diff_for, open, recent_commits, remove_alias_in, set_alias_in, stage, tags,
-        unstage, version_tags,
+        DefaultBranch, branch_window_exists, branches, changes, checkout, commits_not_on,
+        commits_since, create_branch, create_tag, default_branch, diff_for, open,
+        operation_in_progress, recent_commits, remove_alias_in, set_alias_in, stage, tags, unstage,
+        version_tags,
     };
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::git;
@@ -706,6 +804,114 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "x").unwrap();
         git(dir, &["add", "a.txt"]).unwrap();
         git(dir, &["commit", "-q", "-m", "feat: add a file"]).unwrap();
+    }
+
+    #[test]
+    fn create_tag_is_annotated_and_refuses_a_duplicate() {
+        let dir = repository("create-tag");
+        commit(&dir);
+        create_tag(&dir, "v0.1.0", "commitsmith 0.1.0").unwrap();
+        assert_eq!(
+            git(&dir, &["cat-file", "-t", "v0.1.0"]).unwrap().trim(),
+            "tag"
+        );
+        assert_eq!(
+            git(
+                &dir,
+                &[
+                    "for-each-ref",
+                    "--format=%(contents:subject)",
+                    "refs/tags/v0.1.0"
+                ]
+            )
+            .unwrap()
+            .trim(),
+            "commitsmith 0.1.0"
+        );
+        assert!(
+            create_tag(&dir, "v0.1.0", "again").is_err(),
+            "a duplicate tag is refused"
+        );
+    }
+
+    #[test]
+    fn default_branch_is_any_without_a_remote_and_unknown_when_it_cannot_decide() {
+        let dir = repository("default-branch");
+        commit(&dir);
+        assert_eq!(default_branch(&dir), DefaultBranch::Any);
+
+        git(
+            &dir,
+            &["remote", "add", "origin", "https://example.invalid/x.git"],
+        )
+        .unwrap();
+        assert_eq!(
+            default_branch(&dir),
+            DefaultBranch::Named("main".to_string()),
+            "local main wins without origin/HEAD"
+        );
+
+        git(&dir, &["checkout", "-q", "-b", "feat/x"]).unwrap();
+        assert_eq!(
+            default_branch(&dir),
+            DefaultBranch::Named("main".to_string()),
+            "a feature branch does not become the default"
+        );
+
+        // origin/HEAD names the default explicitly.
+        git(&dir, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]).unwrap();
+        git(
+            &dir,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            default_branch(&dir),
+            DefaultBranch::Named("trunk".to_string())
+        );
+
+        // A remote, no origin/HEAD, no main, several branches: do not guess.
+        let unknown = repository("default-unknown");
+        commit(&unknown);
+        git(&unknown, &["branch", "-m", "main", "trunk"]).unwrap();
+        git(&unknown, &["branch", "feat/a"]).unwrap();
+        git(&unknown, &["branch", "feat/b"]).unwrap();
+        git(
+            &unknown,
+            &["remote", "add", "origin", "https://example.invalid/x.git"],
+        )
+        .unwrap();
+        assert_eq!(default_branch(&unknown), DefaultBranch::Unknown);
+
+        // A sole local branch is the default.
+        let sole = repository("default-sole");
+        commit(&sole);
+        git(&sole, &["branch", "-m", "main", "trunk"]).unwrap();
+        git(
+            &sole,
+            &["remote", "add", "origin", "https://example.invalid/x.git"],
+        )
+        .unwrap();
+        assert_eq!(
+            default_branch(&sole),
+            DefaultBranch::Named("trunk".to_string())
+        );
+    }
+
+    #[test]
+    fn operation_in_progress_knows_cherry_pick_and_merge_markers() {
+        let dir = repository("operation");
+        commit(&dir);
+        assert_eq!(operation_in_progress(&dir), None);
+        std::fs::write(dir.join(".git/CHERRY_PICK_HEAD"), "deadbeef\n").unwrap();
+        assert_eq!(operation_in_progress(&dir), Some("cherry-pick"));
+        std::fs::remove_file(dir.join(".git/CHERRY_PICK_HEAD")).unwrap();
+        std::fs::write(dir.join(".git/MERGE_HEAD"), "deadbeef\n").unwrap();
+        assert_eq!(operation_in_progress(&dir), Some("merge"));
     }
 
     #[test]

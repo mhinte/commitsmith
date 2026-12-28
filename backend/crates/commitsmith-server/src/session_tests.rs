@@ -1084,3 +1084,153 @@ fn a_rename_folds_the_stats_of_both_numstat_rows() {
     assert!(b.add >= 2, "{:?}", b);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn tags_are_annotated_local_and_follow_the_commit_rules() {
+    let dir = repository("tags", "main");
+    std::fs::write(dir.join("feat.txt"), "x\n").unwrap();
+    git(&dir, &["add", "feat.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: add feature"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    let suggestion = session.snapshot().tag_suggestion.unwrap();
+    assert_eq!(suggestion.current, None);
+    assert_eq!(suggestion.next, "0.1.0");
+    assert_eq!(suggestion.bump, "minor");
+    assert!(!suggestion.exists);
+    assert!(
+        suggestion.on_default_branch,
+        "no remote: every branch counts"
+    );
+
+    // Automatic tag (name None) on the default branch.
+    let tagged = session.apply(Action::TagCreate { name: None }).unwrap();
+    assert_eq!(tagged.message.as_deref(), Some("tagged v0.1.0 locally"));
+    assert_eq!(tagged.created_tag.as_deref(), Some("v0.1.0"));
+    assert_eq!(
+        git(&dir, &["cat-file", "-t", "v0.1.0"]).unwrap().trim(),
+        "tag",
+        "annotated, not lightweight"
+    );
+    assert_eq!(
+        git(
+            &dir,
+            &[
+                "for-each-ref",
+                "--format=%(contents:subject)",
+                "refs/tags/v0.1.0"
+            ]
+        )
+        .unwrap()
+        .trim(),
+        "commitsmith 0.1.0"
+    );
+    let after = session.snapshot().tag_suggestion.unwrap();
+    assert_eq!(after.current.as_deref(), Some("0.1.0"));
+    assert_eq!(after.bump, "none");
+    assert!(after.exists);
+    let plan = session.snapshot().plan.unwrap();
+    assert_eq!(
+        plan.last_tag.as_deref(),
+        Some("v0.1.0"),
+        "the release plan follows the new tag"
+    );
+
+    // Automatic tagging has nothing to do now (bump none, tag exists).
+    let idle = failure(session.apply(Action::TagCreate { name: None }));
+    assert_eq!(idle.status(), 409);
+    assert!(idle.message().contains("nothing to tag"));
+
+    // A duplicate is a conflict, a non-version is a bad request.
+    let duplicate = failure(session.apply(Action::TagCreate {
+        name: Some("v0.1.0".to_string()),
+    }));
+    assert_eq!(duplicate.status(), 409);
+    assert!(duplicate.message().contains("already exists"));
+    let invalid = failure(session.apply(Action::TagCreate {
+        name: Some("nightly".to_string()),
+    }));
+    assert_eq!(invalid.status(), 400);
+    assert!(invalid.message().contains("not a version"));
+
+    // With a remote the fallback default branch is main: automatic tags are
+    // refused on a feature branch, the manual button still works.
+    git(
+        &dir,
+        &["remote", "add", "origin", "https://example.invalid/x.git"],
+    )
+    .unwrap();
+    git(&dir, &["checkout", "-q", "-b", "feat/x"]).unwrap();
+    std::fs::write(dir.join("more.txt"), "y\n").unwrap();
+    git(&dir, &["add", "more.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: more"]).unwrap();
+    session = Session::open_with(&dir, Config::conventional()).unwrap();
+    assert!(
+        !session.snapshot().tag_suggestion.unwrap().on_default_branch,
+        "feature branch with a remote"
+    );
+    let refused = failure(session.apply(Action::TagCreate { name: None }));
+    assert_eq!(refused.status(), 409);
+    assert!(
+        refused.message().contains("default branch"),
+        "{}",
+        refused.message()
+    );
+    let manual = session.apply(Action::TagCreate {
+        name: Some("0.2.0".to_string()),
+    });
+    assert!(
+        manual.is_ok(),
+        "manual tags work on every branch: {:?}",
+        manual.err().map(|failure| failure.message().to_string())
+    );
+
+    // A merge in progress forbids tagging, even manually.
+    let git_dir = git(&dir, &["rev-parse", "--git-dir"]).unwrap();
+    let marker = dir.join(git_dir.trim()).join("MERGE_HEAD");
+    std::fs::write(&marker, "deadbeef\n").unwrap();
+    let during = failure(session.apply(Action::TagCreate {
+        name: Some("v0.9.0".to_string()),
+    }));
+    assert_eq!(during.status(), 409);
+    assert!(during.message().contains("cannot tag during a merge"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn tags_follow_the_configured_prefix_and_compare_versions() {
+    let dir = repository("tag-prefix", "main");
+    std::fs::write(dir.join("feat.txt"), "x\n").unwrap();
+    git(&dir, &["add", "feat.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: add feature"]).unwrap();
+    let mut config = Config::conventional();
+    config.release_tag_prefix = "tool-a-".to_string();
+    let mut session = Session::open_with(&dir, config).unwrap();
+
+    let tagged = session.apply(Action::TagCreate {
+        name: Some("1.2.0".to_string()),
+    });
+    let tagged = tagged.expect("manual tag in the configured family");
+    assert_eq!(tagged.created_tag.as_deref(), Some("tool-a-v1.2.0"));
+    assert!(
+        git(&dir, &["tag", "--list"])
+            .unwrap()
+            .lines()
+            .any(|tag| tag.trim() == "tool-a-v1.2.0")
+    );
+    let suggestion = tagged.tag_suggestion.unwrap();
+    assert_eq!(suggestion.current.as_deref(), Some("1.2.0"));
+    assert_eq!(suggestion.bump, "none");
+
+    // The same version without the prefix is still the same version.
+    let duplicate = failure(session.apply(Action::TagCreate {
+        name: Some("v1.2.0".to_string()),
+    }));
+    assert_eq!(duplicate.status(), 409);
+    assert!(
+        duplicate.message().contains("already exists"),
+        "{}",
+        duplicate.message()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

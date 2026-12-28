@@ -19,6 +19,7 @@ import {
   closeCommitPreview,
   closeMenu,
   closeReleasePreview,
+  closeTagConfirm,
   closeTokenDialog,
   setRerender,
   state,
@@ -45,6 +46,9 @@ document.addEventListener("keydown", (event) => {
   } else if (state.releasePreview) {
     event.preventDefault();
     closeReleasePreview();
+  } else if (state.tagConfirm !== null) {
+    event.preventDefault();
+    closeTagConfirm();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();

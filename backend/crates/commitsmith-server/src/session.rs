@@ -79,6 +79,10 @@ pub struct Session {
     message: Option<String>,
     message_id: u64,
     warnings: Vec<String>,
+    tag_suggestion: Option<release::TagSuggestion>,
+    /// Cached with the suggestion; freshly computed on reload, not per snapshot.
+    on_default_branch: bool,
+    created_tag: Option<String>,
     history: Vec<PastCommit>,
     view: HistoryView,
     branches: BranchOverview,
@@ -120,6 +124,9 @@ impl Session {
             message: None,
             message_id: 0,
             warnings,
+            tag_suggestion: None,
+            on_default_branch: false,
+            created_tag: None,
             history: Vec::new(),
             view: HistoryView::default(),
             branches: BranchOverview::default(),
@@ -227,6 +234,18 @@ impl Session {
             message: self.message.clone(),
             message_id: self.message_id,
             warnings: self.warnings.clone(),
+            tag_suggestion: self
+                .tag_suggestion
+                .as_ref()
+                .map(|suggestion| api::TagSuggestionDto {
+                    current: suggestion.current.map(|version| version.to_string()),
+                    next: suggestion.next.to_string(),
+                    bump: suggestion.bump.as_str().to_string(),
+                    exists: suggestion.exists,
+                    on_default_branch: self.on_default_branch,
+                    prefix: self.config().release_tag_prefix.clone(),
+                }),
+            created_tag: self.created_tag.clone(),
         }
     }
 
@@ -450,6 +469,60 @@ impl Session {
                 self.note(format!("created and checked out `{name}`"));
                 Ok(())
             }
+            Action::TagCreate { name } => {
+                if let Some(kind) = git::operation_in_progress(&self.root) {
+                    return Err(Failure::conflict(format!(
+                        "cannot tag during a {kind} · finish or abort it first"
+                    )));
+                }
+                let version = match name {
+                    Some(raw) => release::SemVer::parse(&raw).ok_or_else(|| {
+                        Failure::bad_request(format!("`{raw}` is not a version · expected vX.Y.Z"))
+                    })?,
+                    None => {
+                        let suggestion = self
+                            .tag_suggestion
+                            .clone()
+                            .ok_or_else(|| Failure::conflict("no tag suggestion yet"))?;
+                        if suggestion.bump == release::Bump::None {
+                            return Err(Failure::conflict(
+                                "nothing to tag · no release-worthy commit since the last tag",
+                            ));
+                        }
+                        if suggestion.exists {
+                            return Err(Failure::conflict(format!(
+                                "tag v{} already exists",
+                                suggestion.next
+                            )));
+                        }
+                        if !self.on_default_branch {
+                            return Err(Failure::conflict(
+                                "automatic tags are only set on the default branch",
+                            ));
+                        }
+                        suggestion.next
+                    }
+                };
+                // Semantic duplicate check: `0.6.0` and `v0.6.0` are the same
+                // version, and so are prefixed tags of the configured family.
+                if git::tags(&self.root)
+                    .iter()
+                    .any(|existing| release::version_of_tag(existing) == Some(version))
+                {
+                    return Err(Failure::conflict(format!(
+                        "a tag for version {version} already exists"
+                    )));
+                }
+                let prefix = self.config().release_tag_prefix.clone();
+                let tag = format!("{prefix}v{version}");
+                git::create_tag(&self.root, &tag, &format!("commitsmith {version}"))
+                    .map_err(git_failure)?;
+                self.created_tag = Some(tag.clone());
+                self.reload_history();
+                self.rebuild_plan(self.view.basis, false);
+                self.note(format!("tagged {tag} locally"));
+                Ok(())
+            }
             Action::Stage { paths } => self.change_index(&paths, true),
             Action::Unstage { paths } => self.change_index(&paths, false),
             Action::Refresh => {
@@ -574,6 +647,26 @@ impl Session {
         if !kept {
             self.commit = None;
         }
+        self.reload_tag_suggestion();
+    }
+
+    /// Recomputes the next-tag suggestion from the commits since the highest
+    /// version tag on HEAD (independent of the release basis in the view).
+    fn reload_tag_suggestion(&mut self) {
+        let merged = git::version_tags(&self.root, &self.config().release_tag_prefix);
+        let latest = release::ReleasePlan::latest_tag(&merged);
+        let commits = git::commits_since(&self.root, latest.as_deref(), None);
+        let mut suggestion = release::next_tag(&merged, &commits);
+        // `exists` looks at every local tag, also one on another branch.
+        suggestion.exists = git::tags(&self.root)
+            .iter()
+            .any(|tag| release::version_of_tag(tag) == Some(suggestion.next));
+        self.tag_suggestion = Some(suggestion);
+        self.on_default_branch = match git::default_branch(&self.root) {
+            git::DefaultBranch::Any => true,
+            git::DefaultBranch::Named(default) => default == self.branch(),
+            git::DefaultBranch::Unknown => false,
+        };
     }
 
     /// Header and file list of `history[index]`; the diff starts empty.

@@ -12,7 +12,9 @@ import {
   act,
   diffOptions,
   openReleasePreview,
+  openTagConfirm,
   requestRender,
+  setAutoTag,
   setHistoryBasis,
   state,
 } from "../state/store";
@@ -151,6 +153,7 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
               h("pre", {}, plan.lines.join("\n")),
             )
           : h("div", { class: "empty" }, "keine Release-Notes"),
+        tagSection(snapshot),
       ]
     : [];
   const label = plan?.label ? ` · ${plan.label}` : "";
@@ -176,6 +179,95 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
       ),
     ),
     ...body,
+  );
+}
+
+/** `0.6.0`/`v0.6.0` → `v0.6.0`; anything else stays trimmed and fails later. */
+function normalizeTagVersion(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+  return match ? `v${match[1]}.${match[2]}.${match[3]}` : trimmed;
+}
+
+/** The tag block of the release card: suggestion, manual button, auto switch. */
+function tagSection(snapshot: Snapshot): HTMLElement | null {
+  const suggestion = snapshot.tag_suggestion;
+  if (!suggestion) {
+    return null;
+  }
+  const suggested = `v${suggestion.next}`;
+  const prefix = suggestion.prefix ?? "";
+  const draftKey = `${snapshot.repo?.path ?? ""}|${suggested}`;
+  const draft = state.tagDraftFor === draftKey ? state.tagDraft : suggested;
+  const version = normalizeTagVersion(draft) || suggested;
+  const versionOk = /^v\d+\.\d+\.\d+$/.test(version);
+  const tag = versionOk ? `${prefix}${version}` : version;
+  const current = suggestion.current ? `${prefix}v${suggestion.current}` : "kein Tag";
+  const headline =
+    suggestion.bump === "none"
+      ? `${current} — keine neuen Release-Commits`
+      : `${current} → ${tag} (${suggestion.bump})`;
+  const disabled =
+    draft.trim() === "" || !versionOk || (suggestion.exists && version === suggested);
+  return h(
+    "div",
+    { class: "release-tags" },
+    h("div", { class: "row" }, h("span", { class: "hint" }, headline)),
+    h(
+      "div",
+      { class: "row" },
+      h("input", {
+        type: "text",
+        class: "tag-input",
+        "data-focus": "tag:name",
+        "aria-label": "Tag-Name (Version)",
+        placeholder: suggested,
+        value: draft,
+        title: "SemVer mit oder ohne v — z. B. v1.2.3",
+        oninput: (event: Event) => {
+          const value = (event.target as HTMLInputElement).value;
+          state.tagDraftFor = draftKey;
+          state.tagDraft = value;
+        },
+      }),
+      h(
+        "button",
+        {
+          "data-focus": "tag:set",
+          disabled,
+          onclick: () => openTagConfirm(version, tag),
+        },
+        `Tag ${tag} setzen`,
+      ),
+    ),
+    h(
+      "label",
+      { class: "row tag-auto" },
+      h("input", {
+        type: "checkbox",
+        "data-focus": "tag:auto",
+        checked: state.autoTag,
+        onchange: (event: Event) => {
+          setAutoTag((event.target as HTMLInputElement).checked);
+        },
+      }),
+      h("span", {}, "Automatisch nach Commit taggen"),
+      h(
+        "span",
+        { class: "hint" },
+        suggestion.on_default_branch
+          ? "nur lokal, nur bump-würdige Commits"
+          : "nur auf dem Standard-Branch — hier nur manuell",
+      ),
+    ),
+    snapshot.created_tag
+      ? h(
+          "div",
+          { class: "hint" },
+          `Tag ${snapshot.created_tag} lokal gesetzt — veröffentlichen mit `,
+          h("code", {}, `git push origin ${snapshot.created_tag}`),
+        )
+      : null,
   );
 }
 

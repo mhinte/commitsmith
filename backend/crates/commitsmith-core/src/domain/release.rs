@@ -64,6 +64,39 @@ impl fmt::Display for SemVer {
     }
 }
 
+/// What the next release tag should be, from the commits since the highest
+/// version tag on HEAD (`tags` are those version tags).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagSuggestion {
+    /// `None` while there is no version tag yet.
+    pub current: Option<SemVer>,
+    pub next: SemVer,
+    pub bump: Bump,
+    /// A tag with `next`'s version already exists locally.
+    pub exists: bool,
+}
+
+/// Suggests the next tag version. Without any tag the first version is 0.1.0,
+/// whatever the commits are (like the release plan); otherwise the current
+/// version is bumped by what the commits demand.
+pub fn next_tag(tags: &[String], commits: &[PastCommit]) -> TagSuggestion {
+    let latest = ReleasePlan::latest_tag(tags);
+    let current = latest.as_deref().and_then(version_of_tag);
+    let bump = bump_for(commits);
+    let next = if latest.is_none() {
+        SemVer::START
+    } else {
+        current.unwrap_or(SemVer::START).bump(bump)
+    };
+    let exists = tags.iter().any(|tag| version_of_tag(tag) == Some(next));
+    TagSuggestion {
+        current,
+        next,
+        bump,
+        exists,
+    }
+}
+
 /// What the commits since the last tag demand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bump {
@@ -394,6 +427,44 @@ mod tests {
         let plan = ReleasePlan::build(Some("tool-b-v1.4.0"), vec![commit("feat", None, "x", "")]);
         assert_eq!(plan.current.to_string(), "1.4.0");
         assert_eq!(plan.next.to_string(), "1.5.0");
+    }
+
+    #[test]
+    fn next_tag_suggests_from_the_commits_since_the_last_version_tag() {
+        let none: Vec<String> = Vec::new();
+        let suggested = next_tag(&none, &[commit("feat", None, "x", "")]);
+        assert_eq!(suggested.current, None);
+        assert_eq!(suggested.next, SemVer::START);
+        assert_eq!(suggested.bump, Bump::Minor);
+        assert!(!suggested.exists);
+
+        let tags = vec!["v0.5.0".to_string(), "nightly".to_string()];
+        let fix = next_tag(&tags, &[commit("fix", None, "x", "")]);
+        assert_eq!(fix.current, Some(SemVer::new(0, 5, 0)));
+        assert_eq!(fix.next, SemVer::new(0, 5, 1));
+        assert_eq!(fix.bump, Bump::Patch);
+        assert!(!fix.exists);
+
+        let feat = next_tag(&tags, &[commit("feat", None, "x", "")]);
+        assert_eq!(feat.next, SemVer::new(0, 6, 0));
+        let mut breaking = commit("chore", None, "drop", "");
+        breaking.breaking = true;
+        let major = next_tag(&tags, &[breaking]);
+        assert_eq!(major.bump, Bump::Major);
+        assert_eq!(
+            major.next,
+            SemVer::new(0, 6, 0),
+            "pre-1.0 a breaking change moves the minor number"
+        );
+
+        let chore = next_tag(&tags, &[commit("chore", None, "x", "")]);
+        assert_eq!(chore.bump, Bump::None);
+        assert_eq!(chore.next, SemVer::new(0, 5, 0));
+        assert!(chore.exists, "the version already carries a tag");
+
+        let existing = vec!["v0.6.0".to_string()];
+        let taken = next_tag(&existing, &[commit("chore", None, "x", "")]);
+        assert!(taken.exists);
     }
 
     #[test]

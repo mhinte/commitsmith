@@ -73,6 +73,15 @@ export interface PlanDto {
   can_export: boolean;
 }
 
+export interface TagSuggestionDto {
+  current: string | null;
+  next: string;
+  bump: "major" | "minor" | "patch" | "none";
+  exists: boolean;
+  on_default_branch: boolean;
+  prefix: string;
+}
+
 export interface BranchDto {
   name: string;
   head: boolean;
@@ -181,6 +190,8 @@ export interface Snapshot {
   message: string | null;
   message_id: number;
   warnings: string[];
+  tag_suggestion: TagSuggestionDto | null;
+  created_tag: string | null;
 }
 
 export type Action =
@@ -203,6 +214,7 @@ export type Action =
   | { action: "export" }
   | { action: "checkout"; name: string }
   | { action: "create_branch"; name: string }
+  | { action: "tag_create"; name: string | null }
   | { action: "stage"; paths: string[] }
   | { action: "unstage"; paths: string[] }
   | {
