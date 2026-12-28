@@ -1,0 +1,201 @@
+/* Diff viewer: file header, toolbar, hunks (inline and side by side). */
+
+.diff-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.diff-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.diff-path {
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.diff-stat,
+.file-stat {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.diff-stat.add,
+.file-stat .add {
+  color: var(--ok);
+}
+
+.diff-stat.del,
+.file-stat .del {
+  color: var(--danger);
+}
+
+.diff-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.diff-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.diff-context {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.diff-body {
+  max-height: 70vh;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--diff-size);
+  line-height: 1.45;
+}
+
+.diff-hunk {
+  padding: 2px var(--space-2);
+  background: var(--diff-hunk-bg);
+  color: var(--text-muted);
+  white-space: pre;
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: 5ch 5ch 2ch 1fr;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.diff-row.meta {
+  grid-template-columns: 1fr;
+  padding: 0 var(--space-2);
+  background: var(--diff-meta-bg);
+  color: var(--text-faint);
+}
+
+.diff-row.add {
+  background: var(--diff-add-bg);
+}
+
+.diff-row.del {
+  background: var(--diff-del-bg);
+}
+
+.diff-row.add .ln.new {
+  background: var(--diff-add-gutter);
+}
+
+.diff-row.del .ln.old {
+  background: var(--diff-del-gutter);
+}
+
+.diff-row.side {
+  /* Content wider than half the pane widens its column, and .diff-body scrolls
+     sideways instead of cutting the line off. */
+  grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr);
+  width: 100%;
+}
+
+.diff-cell {
+  display: grid;
+  grid-template-columns: 5ch 2ch max-content;
+  min-width: 0;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.diff-cell + .diff-cell {
+  border-left: 1px solid var(--border);
+}
+
+.diff-cell.add {
+  background: var(--diff-add-bg);
+}
+
+.diff-cell.del {
+  background: var(--diff-del-bg);
+}
+
+.diff-cell.add .ln {
+  background: var(--diff-add-gutter);
+  color: var(--diff-gutter-text);
+}
+
+.diff-cell.del .ln {
+  background: var(--diff-del-gutter);
+  color: var(--diff-gutter-text);
+}
+
+.diff-row.add .ln.new {
+  color: var(--diff-gutter-text);
+}
+
+.diff-row.del .ln.old {
+  color: var(--diff-gutter-text);
+}
+
+.diff-cell.empty {
+  background: var(--diff-meta-bg);
+}
+
+.ln {
+  padding-right: 4px;
+  text-align: right;
+  color: var(--text-faint);
+  user-select: none;
+}
+
+.sign {
+  text-align: center;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.diff-text {
+  padding-right: var(--space-2);
+  tab-size: 4;
+  white-space: pre;
+}
+
+.diff-notice {
+  padding: 6px var(--space-2);
+  background: var(--diff-meta-bg);
+  color: var(--warn);
+}
+
+.notice {
+  margin: var(--space-2) 0;
+  padding: 6px 10px;
+  background: var(--diff-meta-bg);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+}
+
+.commit-body {
+  max-height: 220px;
+  margin: var(--space-2) 0;
+}
+
+.commit-files {
+  margin-top: var(--space-2);
+}
+
+.commit-diff {
+  margin-top: var(--space-3);
+}

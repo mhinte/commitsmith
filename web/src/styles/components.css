@@ -280,6 +280,17 @@ pre {
 /* Sibling of .menu-layer, so `absolute` resolves against .menu (the trigger).
    The items are short; left-aligned keeps the popup inside the viewport even
    for the right-most trigger. */
+.menu-popup.up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+/* Near the right edge the popup grows to the left of the trigger. */
+.menu-popup.right {
+  left: auto;
+  right: 0;
+}
+
 .menu-popup {
   position: absolute;
   z-index: 31;

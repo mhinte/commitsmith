@@ -17,6 +17,26 @@ if (!root) {
 }
 const app = root;
 
+/**
+ * A menu near the bottom edge opens upwards: after mounting, compare the
+ * popup's box with the viewport and flip it with a class when it would hang
+ * below. (The popup is positioned against its trigger, so this is a class on
+ * the popup, not inline styles — the CSP forbids those.)
+ */
+function fitOpenMenus(): void {
+  for (const popup of app.querySelectorAll<HTMLElement>(".menu.open .menu-popup")) {
+    popup.classList.remove("up", "right");
+    let rect = popup.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) {
+      popup.classList.add("right");
+      rect = popup.getBoundingClientRect();
+    }
+    if (rect.bottom > window.innerHeight - 8 && rect.top >= rect.height) {
+      popup.classList.add("up");
+    }
+  }
+}
+
 export function render(): void {
   // Rebuilding the view replaces every input; remember which one had the
   // keyboard and where its caret was, and put both back afterwards.
@@ -24,12 +44,18 @@ export function render(): void {
   const focusKey = focusedKey(active);
   const selection = caretOf(active);
   const dialogOpen = state.picker !== null || state.tokenDialog;
+  // Scroll positions of the marked containers survive the rebuild; without
+  // this every toggle in a long diff jumps back to the top.
+  const scrolls = new Map<string, number>();
+  for (const element of app.querySelectorAll<HTMLElement>("[data-scroll]")) {
+    scrolls.set(element.dataset.scroll ?? "", element.scrollTop);
+  }
   clear(app);
 
   const page = h("div", { class: "page" });
   page.append(topbar());
 
-  const main = h("main", { class: "main" });
+  const main = h("main", { class: "main", "data-scroll": "main" });
   if (state.error) {
     main.append(h("div", { class: "banner error", role: "alert" }, state.error));
   }
@@ -71,6 +97,17 @@ export function render(): void {
   if (focusKey && !dialogOpen) {
     restoreFocus(app, focusKey, selection);
   }
+  for (const element of main.querySelectorAll<HTMLElement>("[data-scroll]")) {
+    const top = scrolls.get(element.dataset.scroll ?? "");
+    if (top !== undefined) {
+      element.scrollTop = top;
+    }
+  }
+  const mainTop = scrolls.get("main");
+  if (mainTop !== undefined) {
+    main.scrollTop = mainTop;
+  }
+  fitOpenMenus();
 
   if (state.picker) {
     app.append(pickerView());

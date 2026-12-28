@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use commitsmith_core::infrastructure::config::Config;
+use commitsmith_core::infrastructure::git::numstat;
 use commitsmith_core::infrastructure::process::git;
 
 use super::{AllowList, Failure, Session, SessionManager};
@@ -341,6 +342,8 @@ fn the_snapshot_lists_branches_and_files_and_stage_unstage_switch_the_state() {
         .apply(Action::Diff {
             path: "a.txt".to_string(),
             staged: false,
+            context: None,
+            ignore_whitespace: false,
         })
         .unwrap();
     let diff = snapshot.diff.expect("a diff is loaded");
@@ -349,6 +352,8 @@ fn the_snapshot_lists_branches_and_files_and_stage_unstage_switch_the_state() {
     let refused = failure(session.apply(Action::Diff {
         path: "a.txt".to_string(),
         staged: true,
+        context: None,
+        ignore_whitespace: false,
     }));
     assert_eq!(refused.status(), 400);
     assert!(refused.message().contains("no staged change"));
@@ -373,6 +378,8 @@ fn the_snapshot_lists_branches_and_files_and_stage_unstage_switch_the_state() {
         .apply(Action::Diff {
             path: "b.txt".to_string(),
             staged: true,
+            context: None,
+            ignore_whitespace: false,
         })
         .unwrap();
     let diff = snapshot.diff.expect("a diff is loaded");
@@ -417,6 +424,8 @@ fn the_snapshot_lists_branches_and_files_and_stage_unstage_switch_the_state() {
     let refused = failure(session.apply(Action::Diff {
         path: "nope.txt".to_string(),
         staged: false,
+        context: None,
+        ignore_whitespace: false,
     }));
     assert_eq!(refused.status(), 400);
     assert!(refused.message().contains("no changed file"));
@@ -715,5 +724,284 @@ fn history_select_basis_and_export_work() {
     let text = std::fs::read_to_string(dir.join(name)).unwrap();
     assert!(text.starts_with("## 0.2.0 - "), "{text}");
     assert!(text.contains("add a thing"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn diff_uses_context_and_whitespace_switches_and_shows_untracked_content() {
+    let dir = repository("diff-options", "main");
+    let base: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(dir.join("a.txt"), &base).unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: lines"]).unwrap();
+    std::fs::write(dir.join("a.txt"), base.replace("line 6\n", "line six\n")).unwrap();
+    std::fs::write(dir.join("u.txt"), "u1\nu2\n").unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.snapshot();
+    let a = snapshot.files.iter().find(|f| f.path == "a.txt").unwrap();
+    assert_eq!((a.add, a.del), (1, 1), "numstat against HEAD");
+    let u = snapshot.files.iter().find(|f| f.path == "u.txt").unwrap();
+    assert_eq!((u.add, u.del), (2, 0), "untracked lines are counted");
+
+    let snapshot = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: false,
+            context: Some(1),
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let small = snapshot.diff.expect("diff loaded");
+    assert!(small.text.contains("-line 6"), "{}", small.text);
+    assert!(!small.truncated);
+    let snapshot = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: false,
+            context: Some(9),
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let big = snapshot.diff.unwrap();
+    assert!(
+        big.text.lines().count() > small.text.lines().count(),
+        "more context shows more lines"
+    );
+
+    // Whitespace-only change: present by default, gone with ignore_whitespace.
+    std::fs::write(dir.join("a.txt"), base.replace("line 3\n", "line 3 \n")).unwrap();
+    session.apply(Action::Refresh).unwrap();
+    let plain = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap()
+        .diff
+        .unwrap();
+    assert!(plain.text.contains("line 3"), "{}", plain.text);
+    let ignored = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: true,
+        })
+        .unwrap()
+        .diff
+        .unwrap();
+    assert!(ignored.text.trim().is_empty(), "{}", ignored.text);
+
+    // An untracked file arrives as a new-file diff with every line added.
+    let untracked = session
+        .apply(Action::Diff {
+            path: "u.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap()
+        .diff
+        .unwrap();
+    assert!(
+        untracked.text.contains("--- /dev/null"),
+        "{}",
+        untracked.text
+    );
+    assert!(untracked.text.contains("+u1"), "{}", untracked.text);
+    assert!(untracked.text.contains("+u2"), "{}", untracked.text);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn history_select_loads_files_and_history_diff_loads_one_file() {
+    let dir = repository("history-detail", "main");
+    std::fs::write(dir.join("b.txt"), "y\nz\n").unwrap();
+    git(&dir, &["add", "b.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: add two lines"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let entries = session.snapshot().history.entries.clone();
+    let newest = entries[0].id.clone();
+    let older = entries[1].id.clone();
+
+    let snapshot = session
+        .apply(Action::HistorySelect { id: newest.clone() })
+        .unwrap();
+    let commit = snapshot.commit.expect("commit detail loaded");
+    assert_eq!(commit.id, newest);
+    assert!(!commit.merge);
+    assert!(commit.diff.is_none());
+    let b = commit
+        .files
+        .iter()
+        .find(|f| f.path == "b.txt")
+        .expect("b.txt listed");
+    assert_eq!((b.add, b.del), (2, 0), "numstat of the commit");
+
+    let snapshot = session
+        .apply(Action::HistoryDiff {
+            id: newest.clone(),
+            path: "b.txt".to_string(),
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = snapshot.commit.unwrap().diff.expect("diff loaded");
+    assert_eq!(diff.path, "b.txt");
+    assert!(!diff.staged);
+    assert!(diff.text.contains("+y"), "{}", diff.text);
+    assert!(diff.text.contains("+z"), "{}", diff.text);
+    let refused = failure(session.apply(Action::HistoryDiff {
+        id: newest.clone(),
+        path: "nope.txt".to_string(),
+        context: None,
+        ignore_whitespace: false,
+    }));
+    assert_eq!(refused.status(), 400);
+    assert!(
+        session.snapshot().commit.unwrap().diff.is_some(),
+        "a refusal keeps the diff"
+    );
+
+    // Selecting another commit replaces the detail and drops the diff.
+    let snapshot = session
+        .apply(Action::HistorySelect { id: older.clone() })
+        .unwrap();
+    assert_eq!(snapshot.commit.as_ref().unwrap().id, older);
+    assert!(snapshot.commit.unwrap().diff.is_none());
+
+    // Refresh keeps the detail while the id is still listed.
+    let snapshot = session.apply(Action::Refresh).unwrap();
+    assert_eq!(
+        snapshot.commit.as_ref().map(|c| c.id.as_str()),
+        Some(older.as_str())
+    );
+
+    // A basis change clears it.
+    let snapshot = session
+        .apply(Action::HistoryBasis {
+            basis: BasisDto::Recent,
+        })
+        .unwrap();
+    assert!(snapshot.commit.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_merge_commit_lists_first_parent_files_and_answers_a_merge_notice() {
+    let dir = repository("history-merge", "main");
+    git(&dir, &["checkout", "-q", "-b", "feature"]).unwrap();
+    std::fs::write(dir.join("f.txt"), "f\n").unwrap();
+    git(&dir, &["add", "f.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: feature file"]).unwrap();
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("m.txt"), "m\n").unwrap();
+    git(&dir, &["add", "m.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main file"]).unwrap();
+    git(
+        &dir,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "feature",
+            "-m",
+            "chore: merge feature",
+        ],
+    )
+    .unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let entries = session.snapshot().history.entries.clone();
+    let merge = entries
+        .iter()
+        .find(|entry| entry.summary.contains("merge feature"))
+        .expect("merge commit listed")
+        .id
+        .clone();
+    let snapshot = session
+        .apply(Action::HistorySelect { id: merge.clone() })
+        .unwrap();
+    let commit = snapshot.commit.unwrap();
+    assert!(commit.merge);
+    let files: Vec<&str> = commit.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(files.contains(&"f.txt"), "{files:?}");
+    assert!(
+        !files.contains(&"m.txt"),
+        "first parent has m.txt already: {files:?}"
+    );
+    let snapshot = session
+        .apply(Action::HistoryDiff {
+            id: merge,
+            path: "f.txt".to_string(),
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = snapshot.commit.unwrap().diff.unwrap();
+    assert_eq!(diff.text, "diff --cc f.txt\n");
+    assert!(!diff.truncated);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_huge_untracked_file_is_truncated_and_flagged() {
+    let dir = repository("diff-truncated", "main");
+    std::fs::write(dir.join("big.txt"), "x\n".repeat(20_005)).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::Diff {
+            path: "big.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = snapshot.diff.expect("diff loaded");
+    assert!(diff.truncated, "the flag survives the session wiring");
+    assert!(
+        diff.text.lines().count() <= 20_000,
+        "cut to the line limit: {}",
+        diff.text.lines().count()
+    );
+    assert!(
+        diff.text.starts_with("diff --git a/big.txt"),
+        "{}",
+        &diff.text[..40.min(diff.text.len())]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_rename_folds_the_stats_of_both_numstat_rows() {
+    let dir = repository("rename-stats", "main");
+    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: base"]).unwrap();
+    git(&dir, &["mv", "a.txt", "b.txt"]).unwrap();
+    std::fs::write(dir.join("b.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    git(&dir, &["add", "b.txt"]).unwrap();
+    let snapshot = Session::open_with(&dir, Config::conventional())
+        .unwrap()
+        .snapshot();
+    let b = snapshot
+        .files
+        .iter()
+        .find(|file| file.path == "b.txt")
+        .expect("renamed file listed");
+    let rows = numstat(&dir);
+    let expected_add: u32 = rows
+        .iter()
+        .filter(|row| row.path == "b.txt" || row.path == "a.txt")
+        .map(|row| row.add)
+        .sum();
+    let expected_del: u32 = rows
+        .iter()
+        .filter(|row| row.path == "b.txt" || row.path == "a.txt")
+        .map(|row| row.del)
+        .sum();
+    assert_eq!((b.add, b.del), (expected_add, expected_del), "{rows:?}");
+    assert!(b.add >= 2, "{:?}", b);
     let _ = std::fs::remove_dir_all(dir);
 }

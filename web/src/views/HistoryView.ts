@@ -5,11 +5,12 @@
 import { arrowsMoveRows, h } from "../dom";
 import type { Basis, HistoryEntryDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
+import { diffView } from "../features/diff/view";
 import { filterEntries } from "../features/history/search";
 import { entryLabel } from "../format";
-import { act, requestRender, state } from "../state/store";
+import { act, diffOptions, requestRender, setHistoryBasis, state } from "../state/store";
 
-function entryDetail(entry: HistoryEntryDto | null): HTMLElement {
+function entryDetail(snapshot: Snapshot, entry: HistoryEntryDto | null): HTMLElement {
   if (!entry) {
     return panel("Commit", h("div", { class: "empty" }, "keinen Commit ausgewählt"));
   }
@@ -18,22 +19,87 @@ function entryDetail(entry: HistoryEntryDto | null): HTMLElement {
     : entry.summary;
   const fact = (label: string, value: string) =>
     h("div", { class: "fact" }, h("span", { class: "fact-label" }, label), h("span", { class: "fact-value" }, value));
-  return panel(
-    `Commit · ${entry.short_id}`,
+  const detail = snapshot.commit?.id === entry.id ? snapshot.commit : null;
+  const children: (HTMLElement | null)[] = [
     h("div", { class: "commit-header" }, header),
     fact("Datum", entry.date),
     fact("Autor", entry.author),
-    entry.mark
-      ? h(
-          "div",
-          { class: "mark" },
-          h("span", { class: `chip sev-${entry.mark.severity}` }, entry.mark.severity),
-          ...entry.mark.issues.map((issue) =>
-            h("div", { class: `sev-${issue.severity} mono` }, `${issue.field}: ${issue.message}`),
+  ];
+  if (entry.mark) {
+    children.push(
+      h(
+        "div",
+        { class: "mark" },
+        h("span", { class: `chip sev-${entry.mark.severity}` }, entry.mark.severity),
+        ...entry.mark.issues.map((issue) =>
+          h("div", { class: `sev-${issue.severity} mono` }, `${issue.field}: ${issue.message}`),
+        ),
+      ),
+    );
+  }
+  if (detail) {
+    if (detail.body.trim()) {
+      children.push(h("pre", { class: "commit-body" }, detail.body));
+    }
+    if (detail.merge) {
+      children.push(h("div", { class: "notice" }, "Merge-Commit — kein Diff"));
+    }
+    const files = h("div", {
+      class: "list commit-files",
+      role: "listbox",
+      "aria-label": "Dateien des Commits",
+      onkeydown: arrowsMoveRows,
+    });
+    for (const file of detail.files) {
+      const selected = detail.diff?.path === file.path;
+      files.append(
+        h(
+          "button",
+          {
+            class: `list-row${selected ? " selected" : ""}`,
+            role: "option",
+            "aria-selected": selected ? "true" : "false",
+            "data-list-row": true,
+            "data-focus": `history-file:${file.path}`,
+            title: `Diff laden: ${file.origin ? `${file.origin} → ` : ""}${file.path}`,
+            onclick: () => {
+              state.diffCollapsed = false;
+              void act({
+                action: "history_diff",
+                id: detail.id,
+                path: file.path,
+                ...diffOptions(),
+              });
+            },
+          },
+          h("span", { class: "grow mono" }, file.origin ? `${file.origin} → ${file.path}` : file.path),
+          h(
+            "span",
+            { class: "file-stat", title: `${file.add} hinzugefügt, ${file.del} entfernt` },
+            h("span", { class: "add" }, `+${file.add}`),
+            h("span", { class: "del" }, `−${file.del}`),
           ),
-        )
-      : null,
-  );
+        ),
+      );
+    }
+    if (detail.files.length === 0) {
+      files.append(h("div", { class: "empty" }, "keine Dateien"));
+    }
+    children.push(files);
+    if (detail.diff) {
+      const origin = detail.files.find((file) => file.path === detail.diff?.path)?.origin ?? null;
+      children.push(
+        h(
+          "div",
+          { class: "diff-panel commit-diff" },
+          h("h2", {}, `Diff · ${detail.diff.path}`),
+          state.busy > 0 ? h("div", { class: "loading-bar" }, "lade …") : null,
+          diffView({ diff: detail.diff, origin }),
+        ),
+      );
+    }
+  }
+  return panel(`Commit · ${entry.short_id}`, ...children);
 }
 
 function releaseCard(snapshot: Snapshot): HTMLElement {
@@ -58,7 +124,7 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
                 class: `mini${basis === active ? " primary" : ""}`,
                 "data-focus": `history-basis:${basis}`,
                 onclick: () => {
-                  void act({ action: "history_basis", basis });
+                  setHistoryBasis(basis);
                 },
               },
               label,
@@ -128,6 +194,7 @@ export function historyView(snapshot: Snapshot): HTMLElement {
     class: "list history-list",
     role: "listbox",
     "aria-label": "Commits",
+    "data-scroll": "history-list",
     onkeydown: arrowsMoveRows,
   });
   for (const entry of filtered) {
@@ -143,6 +210,7 @@ export function historyView(snapshot: Snapshot): HTMLElement {
           "data-list-row": true,
           "data-focus": `history:${entry.id}`,
           onclick: () => {
+            state.diffCollapsed = false;
             void act({ action: "history_select", id: entry.id });
           },
         },
@@ -166,6 +234,6 @@ export function historyView(snapshot: Snapshot): HTMLElement {
     "div",
     { class: "split history-split" },
     panel(`History (${filtered.length} von ${snapshot.history.total})`, search, list),
-    h("div", { class: "history-side" }, entryDetail(selected), releaseCard(snapshot)),
+    h("div", { class: "history-side", "data-scroll": "history-side" }, entryDetail(snapshot, selected), releaseCard(snapshot)),
   );
 }

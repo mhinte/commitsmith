@@ -42,6 +42,11 @@ pub struct ChangedFile {
     pub index: Option<FileState>,
     /// State in the work tree (unstaged), if any.
     pub worktree: Option<FileState>,
+    /// Lines added, from `git diff HEAD --numstat` (untracked: lines counted;
+    /// binary: 0/0).
+    pub add: u32,
+    /// Lines deleted, same source as `add`.
+    pub del: u32,
 }
 
 impl ChangedFile {
@@ -55,6 +60,8 @@ impl ChangedFile {
             origin: None,
             index,
             worktree,
+            add: 0,
+            del: 0,
         }
     }
 

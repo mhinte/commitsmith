@@ -96,12 +96,37 @@ export interface FileDto {
   index: FileState | null;
   worktree: FileState | null;
   staged: StagedState;
+  add: number;
+  del: number;
 }
 
 export interface DiffDto {
   path: string;
   staged: boolean;
   text: string;
+  truncated: boolean;
+}
+
+export interface CommitFileDto {
+  path: string;
+  origin: string | null;
+  add: number;
+  del: number;
+}
+
+export interface CommitDetailDto {
+  id: string;
+  short_id: string;
+  summary: string;
+  kind: string | null;
+  scope: string | null;
+  date: string;
+  author: string;
+  body: string;
+  breaking: boolean;
+  merge: boolean;
+  files: CommitFileDto[];
+  diff: DiffDto | null;
 }
 
 export interface RepoDto {
@@ -149,6 +174,7 @@ export interface Snapshot {
   branches: BranchDto[];
   files: FileDto[];
   diff: DiffDto | null;
+  commit: CommitDetailDto | null;
   message: string | null;
 }
 
@@ -162,12 +188,25 @@ export type Action =
   | { action: "write" }
   | { action: "history_basis"; basis: Basis }
   | { action: "history_select"; id: string }
+  | {
+      action: "history_diff";
+      id: string;
+      path: string;
+      context?: number | null;
+      ignore_whitespace?: boolean;
+    }
   | { action: "export" }
   | { action: "checkout"; name: string }
   | { action: "create_branch"; name: string }
   | { action: "stage"; paths: string[] }
   | { action: "unstage"; paths: string[] }
-  | { action: "diff"; path: string; staged: boolean }
+  | {
+      action: "diff";
+      path: string;
+      staged: boolean;
+      context?: number | null;
+      ignore_whitespace?: boolean;
+    }
   | { action: "refresh" };
 
 const TOKEN_KEY = "commitsmith.token" as const;

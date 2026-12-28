@@ -907,3 +907,106 @@ async fn the_repository_dialog_browses_inside_its_roots_and_opens_a_picked_repo(
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&outside);
 }
+
+#[tokio::test]
+async fn diff_options_stats_and_history_diff_work_over_http() {
+    let dir = repository("diff-http");
+    let base: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(dir.join("a.txt"), &base).unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: lines"]).unwrap();
+    std::fs::write(dir.join("a.txt"), base.replace("line 5\n", "line five\n")).unwrap();
+    std::fs::write(dir.join("new.txt"), "hello\n").unwrap();
+    let router = app(&[dir.display().to_string()]);
+    let open = serde_json::json!({"repo": dir.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let files = json["files"].as_array().unwrap();
+    let a = files.iter().find(|f| f["path"] == "a.txt").unwrap();
+    assert_eq!(
+        (a["add"].as_u64(), a["del"].as_u64()),
+        (Some(1), Some(1)),
+        "{json}"
+    );
+    let new = files.iter().find(|f| f["path"] == "new.txt").unwrap();
+    assert_eq!(new["add"].as_u64(), Some(1));
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(
+            r#"{"action":"diff","path":"a.txt","staged":false,"context":1,"ignore_whitespace":false}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["diff"]["path"], "a.txt");
+    assert_eq!(json["diff"]["truncated"], false);
+    let text = json["diff"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("-line 5") && text.contains("+line five"),
+        "{text}"
+    );
+
+    // The untracked file arrives as a new-file diff.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"diff","path":"new.txt","staged":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["diff"]["text"].as_str().unwrap().contains("+hello"));
+
+    // History detail: select loads the files, history_diff loads one file.
+    let id = json["history"]["entries"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let body = serde_json::json!({"action": "history_select", "id": id}).to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let commit = &json["commit"];
+    assert_eq!(commit["id"].as_str(), Some(id.as_str()));
+    assert!(commit["diff"].is_null());
+    assert!(
+        commit["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "a.txt" && f["add"] == 10 && f["del"] == 1),
+        "{json}"
+    );
+    let body = serde_json::json!({"action": "history_diff", "id": id, "path": "a.txt"}).to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let text = json["commit"]["diff"]["text"].as_str().unwrap();
+    assert!(text.contains("+line 5"), "{text}");
+
+    // A file over the line limit comes back cut and flagged.
+    std::fs::write(dir.join("big.txt"), "x\n".repeat(20_005)).unwrap();
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"refresh"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"diff","path":"big.txt","staged":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["diff"]["truncated"], true);
+    assert!(
+        json["diff"]["text"].as_str().unwrap().lines().count() <= 20_000,
+        "cut to the limit"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

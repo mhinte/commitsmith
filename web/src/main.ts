@@ -6,6 +6,7 @@ import "./styles/base.css";
 import "./styles/layout.css";
 import "./styles/components.css";
 import "./styles/views/commit.css";
+import "./styles/views/diff.css";
 import "./styles/views/branches.css";
 import "./styles/views/history.css";
 import "./styles/views/picker.css";
