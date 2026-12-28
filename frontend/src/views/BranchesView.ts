@@ -6,7 +6,14 @@ import { arrowsMoveRows, h } from "../dom";
 import type { BranchDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
 import { entryLabel, syncBadge } from "../format";
-import { act, requestRender, state } from "../state/store";
+import {
+  act,
+  askRemotePush,
+  remoteFetch,
+  remotePull,
+  requestRender,
+  state,
+} from "../state/store";
 
 function branchRow(branch: BranchDto, selected: boolean): HTMLElement {
   const sync = syncBadge(branch);
@@ -53,12 +60,72 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
       : [];
 
   const sync = syncBadge(selected);
+  const verify = state.remoteBusy || state.remotePush !== null;
+  const branchAction = selected.head && !verify;
+  const remoteTitle = (action: string) =>
+    selected.head
+      ? `aktuellen Branch ${action}`
+      : `${action} wirkt nur auf den ausgecheckten Branch`;
+  const remote = [
+    h("h2", { class: "subhead" }, "Remote"),
+    h(
+      "div",
+      { class: "hint" },
+      selected.upstream
+        ? `Upstream: ${selected.upstream}${sync ? ` · ${sync}` : ""}`
+        : "kein Upstream — Push legt origin als Upstream an",
+    ),
+    h(
+      "div",
+      { class: "row branch-actions" },
+      h(
+        "button",
+        {
+          "data-focus": "branch:fetch",
+          disabled: verify,
+          title: "Remote-Stände holen und Verweise aufräumen (git fetch --prune)",
+          onclick: () => {
+            void remoteFetch();
+          },
+        },
+        "Fetch",
+      ),
+      h(
+        "button",
+        {
+          "data-focus": "branch:pull",
+          disabled: !branchAction,
+          title: selected.head
+            ? "aktuellen Branch fast-forwarden (git pull --ff-only)"
+            : remoteTitle("Pull"),
+          onclick: () => {
+            void remotePull();
+          },
+        },
+        "Pull",
+      ),
+      h(
+        "button",
+        {
+          "data-focus": "branch:push",
+          disabled: !branchAction,
+          title: selected.head
+            ? `aktuellen Branch pushen (${selected.upstream ?? "origin"}, kein Force)`
+            : remoteTitle("Push"),
+          onclick: askRemotePush,
+        },
+        "Push",
+      ),
+      state.remoteBusy ? h("span", { class: "hint", role: "status" }, "läuft …") : null,
+    ),
+  ];
   return panel(
     `Details · ${selected.name}`,
     fact("Kopf", selected.head ? "ja" : "nein"),
     fact("Remote", selected.remote ? "ja" : "nein"),
     fact("Upstream", selected.upstream ?? "—"),
     fact("Sync", sync ?? "—"),
+    ...remote,
     ...recent,
     h(
       "div",

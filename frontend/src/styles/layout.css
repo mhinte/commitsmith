@@ -40,6 +40,11 @@
   letter-spacing: -0.01em;
 }
 
+.version-badge {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .repo-select {
   min-width: 220px;
   max-width: 340px;

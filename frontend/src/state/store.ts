@@ -9,12 +9,21 @@ import {
   tokenValue,
   type Action,
   type Basis,
+  type GitConfigDto,
+  type RemoteResponse,
   type RepoEntryDto,
   type SettingsDto,
   type Snapshot,
 } from "../api";
 import type { PickerState } from "../features/browser/pickerState";
 import { buildPatch, newDraft, type SettingsDraft } from "../features/settings/draft";
+import {
+  buildGitPatch,
+  newGitDraft,
+  setGitDraftText as editGitDraft,
+  type GitDraft,
+  type GitIdentityField,
+} from "../features/settings/gitConfig";
 import {
   DEFAULT_DIFF_PREFS,
   moreContext,
@@ -104,6 +113,20 @@ export interface State {
   settingsNotice: string | null;
   /** Bumped per settings fetch, so an older answer cannot win. */
   settingsSeq: number;
+  /** Server version (from snapshot, settings or repo list; snapshot wins). */
+  version: string;
+  /** The Git identity block of the settings page, independent of the draft. */
+  gitConfig: GitConfigDto | null;
+  gitDraft: GitDraft | null;
+  gitLoading: boolean;
+  gitError: string | null;
+  gitNotice: string | null;
+  /** Bumped per git-config fetch, so an older answer cannot win. */
+  gitSeq: number;
+  /** A remote operation (fetch/pull/push) is running. */
+  remoteBusy: boolean;
+  /** The manual push confirmation: branch and upstream captured when asked. */
+  remotePush: { branch: string; upstream: string | null } | null;
   /** Path of the repository waiting for the remove confirmation. */
   removeConfirm: string | null;
 }
@@ -153,6 +176,15 @@ export const state: State = {
   settingsError: null,
   settingsNotice: null,
   settingsSeq: 0,
+  version: "",
+  gitConfig: null,
+  gitDraft: null,
+  gitLoading: false,
+  gitError: null,
+  gitNotice: null,
+  gitSeq: 0,
+  remoteBusy: false,
+  remotePush: null,
   removeConfirm: null,
 };
 
@@ -177,8 +209,25 @@ function enqueue(task: () => Promise<void>): Promise<void> {
 
 let lastMessageId = 0;
 
+// The version comes with every answer; snapshot > settings > repos.
+const VERSION_RANK = { repos: 1, settings: 2, snapshot: 3 } as const;
+type VersionSource = keyof typeof VERSION_RANK;
+let versionSource: VersionSource | null = null;
+
+function rememberVersion(source: VersionSource, version: string | undefined): void {
+  if (!version) {
+    return;
+  }
+  if (versionSource !== null && VERSION_RANK[source] < VERSION_RANK[versionSource]) {
+    return;
+  }
+  versionSource = source;
+  state.version = version;
+}
+
 /** A fresh session starts its own message numbering (0, then 1, 2, ...). */
 function observeSnapshot(snapshot: Snapshot, freshSession: boolean): void {
+  rememberVersion("snapshot", snapshot.version);
   if (freshSession) {
     clearAllDrafts();
     // Config warnings stay as a banner for the whole session; a reload brings
@@ -356,11 +405,14 @@ async function refreshRepoList(): Promise<void> {
     const repos = await api.repos();
     state.repos = repos.repos;
     state.reposMessage = repos.message;
+    rememberVersion("repos", repos.version);
     if (state.view === "settings") {
       try {
         // A new repo may bring its own project file: values, editable flags
         // and overrides belong to the newly opened repository.
         adoptSettings(await api.settings(), false);
+        // The effective Git identity may change too (local override of the repo).
+        void loadGitConfig();
       } catch {
         // The open itself succeeded; keep the old page until it is reloaded.
       }
@@ -405,6 +457,7 @@ async function bootNow(): Promise<void> {
     const repos = await api.repos();
     state.repos = repos.repos;
     state.reposMessage = repos.message;
+    rememberVersion("repos", repos.version);
     state.needsToken = false;
   } catch (error) {
     recordError(error);
@@ -443,6 +496,7 @@ async function bootNow(): Promise<void> {
 function adoptSettings(settings: SettingsDto, keepDraft: boolean): void {
   state.settings = settings;
   state.repos = settings.repos;
+  rememberVersion("settings", settings.version);
   if (keepDraft && state.settingsDraft) {
     state.settingsDraft = {
       ...state.settingsDraft,
@@ -464,6 +518,8 @@ export function openSettings(): void {
 
 export function loadSettings(): Promise<void> {
   return enqueue(async () => {
+    // The Git block is independent of the config draft but reloads with the page.
+    void loadGitConfig();
     state.settingsSeq += 1;
     const seq = state.settingsSeq;
     state.settingsLoading = true;
@@ -605,6 +661,186 @@ export function confirmRemoveRepo(): void {
     }
     requestRender();
   });
+}
+
+// --- Git identity block -----------------------------------------------------
+
+function adoptGitConfig(config: GitConfigDto, keepDraft = false): void {
+  state.gitConfig = config;
+  if (keepDraft && state.gitDraft && gitDraftHasEdits()) {
+    state.gitDraft = {
+      ...state.gitDraft,
+      baseName: config.name ?? "",
+      baseEmail: config.email ?? "",
+    };
+  } else {
+    state.gitDraft = newGitDraft(config);
+  }
+}
+
+/** Loads the effective identity and the local overrides (works without a session). */
+export function loadGitConfig(): Promise<void> {
+  return enqueue(async () => {
+    state.gitSeq += 1;
+    const seq = state.gitSeq;
+    state.gitLoading = true;
+    state.gitError = null;
+    requestRender();
+    try {
+      const config = await api.gitConfig();
+      if (seq !== state.gitSeq) {
+        return;
+      }
+      adoptGitConfig(config, true);
+      state.needsToken = false;
+    } catch (error) {
+      if (seq !== state.gitSeq) {
+        return;
+      }
+      state.gitError = messageOf(error);
+      if (error instanceof ApiError && error.status === 401) {
+        state.needsToken = true;
+      }
+    } finally {
+      if (seq === state.gitSeq) {
+        state.gitLoading = false;
+      }
+      requestRender();
+    }
+  });
+}
+
+export function setGitField(field: GitIdentityField, value: string): void {
+  if (!state.gitDraft) {
+    return;
+  }
+  editGitDraft(state.gitDraft, field, value);
+  state.gitError = null;
+  state.gitNotice = null;
+  requestRender();
+}
+
+/** Writes only changed keys to the global config; local overrides stay. */
+export function saveGitConfig(): Promise<void> {
+  return enqueue(async () => {
+    const draft = state.gitDraft;
+    if (!draft) {
+      return;
+    }
+    const { patch, problems } = buildGitPatch(draft);
+    if (problems.length > 0) {
+      state.gitError = problems.join("\n");
+      state.gitNotice = null;
+      requestRender();
+      return;
+    }
+    if (Object.keys(patch).length === 0) {
+      state.gitError = null;
+      state.gitNotice = "Keine Änderungen.";
+      requestRender();
+      return;
+    }
+    state.busy += 1;
+    state.gitError = null;
+    state.gitNotice = null;
+    requestRender();
+    try {
+      const response = await api.saveGitConfig(patch);
+      adoptGitConfig(response.git_config);
+      state.needsToken = false;
+      const overridden =
+        (patch.name !== undefined && response.git_config.name_source === "local") ||
+        (patch.email !== undefined && response.git_config.email_source === "local");
+      state.gitNotice = overridden
+        ? "Global gespeichert — lokal überschrieben, Commits nutzen weiter den lokalen Wert."
+        : "Git-Config gespeichert.";
+      if (response.snapshot) {
+        state.snapshot = response.snapshot;
+        state.chosenRepo = response.snapshot.repo?.path ?? state.chosenRepo;
+        observeSnapshot(response.snapshot, false);
+      }
+    } catch (error) {
+      state.gitError = messageOf(error);
+      if (error instanceof ApiError && error.status === 401) {
+        state.needsToken = true;
+      }
+    } finally {
+      state.busy -= 1;
+    }
+    requestRender();
+  });
+}
+
+export function gitDraftHasEdits(): boolean {
+  if (!state.gitDraft) {
+    return false;
+  }
+  const { patch, problems } = buildGitPatch(state.gitDraft);
+  return problems.length > 0 || Object.keys(patch).length > 0;
+}
+
+// --- Fetch / Pull / Push (Branches view) ------------------------------------
+
+function remoteOperation(
+  run: () => Promise<RemoteResponse>,
+  fallback: string,
+): Promise<void> {
+  return enqueue(async () => {
+    state.remoteBusy = true;
+    state.busy += 1;
+    requestRender();
+    try {
+      const response = await run();
+      state.snapshot = response.snapshot;
+      state.chosenRepo = response.snapshot.repo?.path ?? state.chosenRepo;
+      // Same observe path as actions: message_id/toast logic stays intact and
+      // the composer draft is kept (freshSession = false).
+      observeSnapshot(response.snapshot, false);
+      state.error = null;
+      state.needsToken = false;
+      toast((response.message ?? "").trim() || fallback, "note");
+    } catch (error) {
+      recordError(error);
+    } finally {
+      state.remoteBusy = false;
+      state.busy -= 1;
+    }
+    requestRender();
+  });
+}
+
+export function remoteFetch(): Promise<void> {
+  return remoteOperation(() => api.remoteFetch(), "Fetch abgeschlossen.");
+}
+
+export function remotePull(): Promise<void> {
+  return remoteOperation(() => api.remotePull(), "Pull abgeschlossen.");
+}
+
+/** The push button only opens the confirmation; branch/upstream are captured. */
+export function askRemotePush(): void {
+  const snapshot = state.snapshot;
+  const head = snapshot?.branches.find((branch) => branch.head) ?? null;
+  const branch = snapshot?.repo?.branch ?? head?.name ?? "";
+  state.menu = null;
+  state.pendingFocus = null;
+  state.remotePush = { branch, upstream: head?.upstream ?? null };
+  requestRender();
+}
+
+export function cancelRemotePush(): void {
+  state.remotePush = null;
+  state.pendingFocus = "branch:push";
+  requestRender();
+}
+
+export function confirmRemotePush(): void {
+  if (!state.remotePush) {
+    return;
+  }
+  state.remotePush = null;
+  state.pendingFocus = "branch:push";
+  void remoteOperation(() => api.remotePush(), "Push abgeschlossen.");
 }
 
 export function setTheme(mode: ThemeMode): void {

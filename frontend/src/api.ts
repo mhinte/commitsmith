@@ -15,6 +15,7 @@ export interface IssueDto {
 export interface TypeDto {
   name: string;
   description: string;
+  emoji: string | null;
 }
 
 export interface ConfigDto {
@@ -23,6 +24,8 @@ export interface ConfigDto {
   max_subject: number;
   recommended_subject: number;
   reference: string;
+  ticket_prefix: string;
+  emoji: boolean;
   co_author: boolean;
 }
 
@@ -158,6 +161,7 @@ export interface RepoEntryDto {
 export interface ReposDto {
   repos: RepoEntryDto[];
   message: string | null;
+  version: string;
 }
 
 /** The effective settings (defaults + user config + project config). */
@@ -193,6 +197,37 @@ export interface SettingsDto {
   repos: RepoEntryDto[];
   repos_locked: boolean;
   repos_lock_reason: string | null;
+  version: string;
+}
+
+export type GitConfigSource = "local" | "global" | "unset";
+
+/** Effective git identity: local wins over global when a repo is open. */
+export interface GitConfigDto {
+  name: string | null;
+  email: string | null;
+  name_source: GitConfigSource;
+  email_source: GitConfigSource;
+  local_name: string;
+  local_email: string;
+  global_path: string;
+}
+
+/** Answer of POST /api/git-config. */
+export interface GitConfigResponse {
+  git_config: GitConfigDto;
+  snapshot: Snapshot | null;
+}
+
+export interface GitConfigPatch {
+  name?: string;
+  email?: string;
+}
+
+/** Answer of POST /api/remote/fetch|pull|push. */
+export interface RemoteResponse {
+  snapshot: Snapshot;
+  message: string;
 }
 
 /** Answer of POST /api/settings and POST /api/repos/remove. */
@@ -217,6 +252,7 @@ export interface BrowseDto {
 
 export interface Snapshot {
   revision: number;
+  version: string;
   repo: RepoDto | null;
   config: ConfigDto;
   form: FormDto;
@@ -344,6 +380,17 @@ export const api = {
     request<SettingsResponse>("POST", "/api/settings", { patch }),
   removeRepo: (path: string) =>
     request<SettingsResponse>("POST", "/api/repos/remove", { path }),
+  gitConfig: () => request<GitConfigDto>("GET", "/api/git-config"),
+  saveGitConfig: (patch: GitConfigPatch) =>
+    request<GitConfigResponse>("POST", "/api/git-config", { patch }),
+  remoteFetch: (remote?: string) =>
+    request<RemoteResponse>(
+      "POST",
+      "/api/remote/fetch",
+      remote ? { remote } : {},
+    ),
+  remotePull: () => request<RemoteResponse>("POST", "/api/remote/pull", {}),
+  remotePush: () => request<RemoteResponse>("POST", "/api/remote/push", {}),
 };
 
 export function messageOf(error: unknown): string {

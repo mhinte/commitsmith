@@ -8,6 +8,7 @@ import { tokenDialogView } from "./features/token/tokenDialog";
 import { commitPreviewDialog } from "./features/commit/previewDialog";
 import { releasePreviewDialog } from "./features/release/previewDialog";
 import { removeRepoDialog } from "./features/settings/removeDialog";
+import { remotePushDialog } from "./features/branches/pushConfirmDialog";
 import { tagConfirmDialog } from "./features/tags/confirmDialog";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
@@ -54,6 +55,7 @@ export function render(): void {
     state.commitPreview ||
     state.releasePreview ||
     state.tagConfirm !== null ||
+    state.remotePush !== null ||
     state.removeConfirm !== null;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
@@ -172,6 +174,13 @@ export function render(): void {
   } else if (state.tagConfirm !== null) {
     app.append(tagConfirmDialog());
     const close = app.querySelector<HTMLElement>('[data-focus="tag-confirm:close"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (close && !inside) {
+      close.focus({ preventScroll: true });
+    }
+  } else if (state.remotePush !== null) {
+    app.append(remotePushDialog());
+    const close = app.querySelector<HTMLElement>('[data-focus="remote-push:close"]');
     const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
     if (close && !inside) {
       close.focus({ preventScroll: true });

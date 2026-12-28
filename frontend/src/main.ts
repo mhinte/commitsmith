@@ -18,6 +18,7 @@ import {
   applySystemTheme,
   boot,
   cancelRemoveRepo,
+  cancelRemotePush,
   closeCommitPreview,
   closeMenu,
   closeReleasePreview,
@@ -52,6 +53,9 @@ document.addEventListener("keydown", (event) => {
   } else if (state.tagConfirm !== null) {
     event.preventDefault();
     closeTagConfirm();
+  } else if (state.remotePush !== null) {
+    event.preventDefault();
+    cancelRemotePush();
   } else if (state.removeConfirm !== null) {
     event.preventDefault();
     cancelRemoveRepo();

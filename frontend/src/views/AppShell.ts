@@ -6,7 +6,7 @@ import { h } from "../dom";
 import { logoMark } from "../assets/mark";
 import { menu, type MenuItem } from "../components/menu";
 import { openPicker } from "../features/browser/picker";
-import { syncBadge } from "../format";
+import { syncBadge, versionLabel } from "../format";
 import {
   act,
   closeMenu,
@@ -141,7 +141,19 @@ export function topbar(): HTMLElement {
   return h(
     "header",
     { class: "topbar" },
-    h("div", { class: "brand" }, logoMark(24, "brand-mark"), h("span", { class: "brand-name" }, "commitsmith")),
+    h(
+      "div",
+      { class: "brand" },
+      logoMark(24, "brand-mark"),
+      h("span", { class: "brand-name" }, "commitsmith"),
+      state.version
+        ? h(
+            "span",
+            { class: "badge version-badge", title: `Version ${versionLabel(state.version)}` },
+            versionLabel(state.version),
+          )
+        : null,
+    ),
     repoSelect(),
     branchInfo(),
     h(

@@ -1,6 +1,7 @@
 //! The server is a client of the core, never a second copy of the TUI: no
 //! terminal crates in its manifest, and the core stays free of the server's
-//! HTTP stack. The server also never pushes, pulls or fetches.
+//! HTTP stack. Remote operations live in the core's git module; the server may
+//! call them, but never builds raw git argument lists of its own.
 
 use std::path::{Path, PathBuf};
 
@@ -64,11 +65,13 @@ fn the_core_manifest_stays_free_of_the_http_stack() {
 }
 
 #[test]
-fn the_server_never_pushes_pulls_or_fetches() {
+fn the_server_reaches_remotes_only_through_core_git_operations() {
     for path in sources() {
         let text = std::fs::read_to_string(&path).unwrap();
         // Tests may name what the parser refuses (`"action": "push"`); only the
-        // production code must stay free of them.
+        // production code must stay free of them. Route paths such as
+        // `/remote/push` and core calls (`git::push`) do not match these bare
+        // quoted operation names.
         let production = text.split("\n#[cfg(test)]").next().unwrap_or(&text);
         for banned in [
             "\"push\"",

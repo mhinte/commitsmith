@@ -9,6 +9,7 @@ use commitsmith_core::domain::commit::Commit;
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::validate::{Issue, Severity};
 use commitsmith_core::domain::workspace::{BranchOverview, ChangedFile, FileState};
+use commitsmith_core::infrastructure::git_config::GitConfig;
 use serde::{Deserialize, Serialize};
 
 /// What every error answer carries: `{"error": "..."}`.
@@ -208,6 +209,7 @@ pub struct RepoDto {
 pub struct TypeDto {
     pub name: String,
     pub description: String,
+    pub emoji: Option<String>,
 }
 
 /// The parts of the configuration a client needs.
@@ -219,6 +221,8 @@ pub struct ConfigDto {
     pub recommended_subject: usize,
     pub reference: String,
     pub co_author: bool,
+    pub emoji: bool,
+    pub ticket_prefix: String,
 }
 
 /// The six fields of the message being written.
@@ -332,6 +336,7 @@ pub struct TagSuggestionDto {
 pub struct ReposDto {
     pub repos: Vec<RepoEntryDto>,
     pub message: Option<String>,
+    pub version: String,
 }
 
 /// The effective configuration as the settings page edits it. Optional values
@@ -390,6 +395,7 @@ pub struct SettingsDto {
     pub repos: Vec<RepoEntryDto>,
     pub repos_locked: bool,
     pub repos_lock_reason: Option<String>,
+    pub version: String,
 }
 
 /// The patch body of `POST /api/settings`: only present keys are applied.
@@ -426,6 +432,70 @@ pub struct SettingsRequest {
 pub struct SettingsResponse {
     pub settings: SettingsDto,
     pub snapshot: Option<Snapshot>,
+}
+
+/// Effective Git identity and where each half comes from. `*_source` is
+/// `local`, `global` or `unset`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitConfigDto {
+    pub name: String,
+    pub email: String,
+    pub name_source: String,
+    pub email_source: String,
+    pub local_name: String,
+    pub local_email: String,
+    pub global_path: String,
+}
+
+impl From<&GitConfig> for GitConfigDto {
+    fn from(config: &GitConfig) -> Self {
+        Self {
+            name: config.name.clone(),
+            email: config.email.clone(),
+            name_source: config.name_source.clone(),
+            email_source: config.email_source.clone(),
+            local_name: config.local_name.clone(),
+            local_email: config.local_email.clone(),
+            global_path: config.global_path.clone(),
+        }
+    }
+}
+
+/// The keys `POST /api/git-config` may change; only present keys are written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitConfigPatchDto {
+    pub name: Option<String>,
+    pub email: Option<String>,
+}
+
+/// The body of `POST /api/git-config`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitConfigRequest {
+    pub patch: GitConfigPatchDto,
+}
+
+/// The answer of `POST /api/git-config`: the fresh identity and the open
+/// snapshot, when there is a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitConfigResponse {
+    pub git_config: GitConfigDto,
+    pub snapshot: Option<Snapshot>,
+}
+
+/// The body of `POST /api/remote/fetch`: an optional configured remote name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FetchRequest {
+    pub remote: Option<String>,
+}
+
+/// The answer of a successful remote action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteResponse {
+    pub snapshot: Snapshot,
+    pub message: String,
 }
 
 /// One directory in the repository dialog's listing.
@@ -564,6 +634,7 @@ pub struct CommitDetailDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub revision: u64,
+    pub version: String,
     pub repo: Option<RepoDto>,
     pub config: ConfigDto,
     pub form: FormDto,
@@ -794,6 +865,7 @@ mod tests {
     fn a_snapshot_round_trips_and_uses_snake_case_keys() {
         let snapshot = Snapshot {
             revision: 3,
+            version: env!("CARGO_PKG_VERSION").to_string(),
             repo: Some(RepoDto {
                 name: "demo".to_string(),
                 path: "/tmp/demo".to_string(),
@@ -803,12 +875,15 @@ mod tests {
                 types: vec![TypeDto {
                     name: "feat".to_string(),
                     description: "new functionality".to_string(),
+                    emoji: Some("✨".to_string()),
                 }],
                 scopes: vec!["api".to_string()],
                 max_subject: 72,
                 recommended_subject: 50,
                 reference: "Refs".to_string(),
                 co_author: false,
+                emoji: true,
+                ticket_prefix: "TICKET".to_string(),
             },
             form: FormDto {
                 kind: "feat".to_string(),
@@ -902,6 +977,7 @@ mod tests {
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
             "revision",
+            "version",
             "repo",
             "config",
             "form",
@@ -922,6 +998,10 @@ mod tests {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
         assert_eq!(value["message_id"], 1);
+        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(value["config"]["emoji"], true);
+        assert_eq!(value["config"]["ticket_prefix"], "TICKET");
+        assert_eq!(value["config"]["types"][0]["emoji"], "✨");
         assert_eq!(value["warnings"], serde_json::json!([]));
         assert_eq!(value["tag_suggestion"]["next"], "0.6.0");
         assert_eq!(value["tag_suggestion"]["bump"], "minor");
