@@ -77,6 +77,8 @@ pub struct Session {
     composer: Composer,
     revision: u64,
     message: Option<String>,
+    message_id: u64,
+    message_kind: api::MessageKind,
     history: Vec<PastCommit>,
     view: HistoryView,
     branches: BranchOverview,
@@ -116,6 +118,12 @@ impl Session {
             composer,
             revision: 0,
             message: warnings.first().cloned(),
+            message_id: u64::from(!warnings.is_empty()),
+            message_kind: if warnings.is_empty() {
+                api::MessageKind::Note
+            } else {
+                api::MessageKind::Warning
+            },
             history: Vec::new(),
             view: HistoryView::default(),
             branches: BranchOverview::default(),
@@ -218,7 +226,17 @@ impl Session {
             diff: self.diff.clone(),
             commit: self.commit.clone(),
             message: self.message.clone(),
+            message_id: self.message_id,
+            message_kind: self.message.as_ref().map(|_| self.message_kind),
         }
+    }
+
+    /// Records a report of an action: the next `message_id` makes the web UI
+    /// show it once as a toast.
+    fn note(&mut self, text: String) {
+        self.message_id += 1;
+        self.message_kind = api::MessageKind::Note;
+        self.message = Some(text);
     }
 
     /// Applies one action. A writing action raises `revision` exactly once; an
@@ -276,14 +294,14 @@ impl Session {
             }
             Action::Write => {
                 let message = self.finish_message()?;
-                self.message = Some(message);
+                self.note(message);
                 Ok(())
             }
             Action::Commit => {
                 let message = self.finish_message()?;
                 match git::commit(&self.root, &message) {
                     Ok(said) => {
-                        self.message = Some(said.combined().trim().to_string());
+                        self.note(said.combined().trim().to_string());
                         if let Some(info) = git::open(&self.root) {
                             // A commit does not reseed the draft; the next
                             // refresh does it if HEAD really moved.
@@ -399,7 +417,7 @@ impl Session {
                 let text = release::render_section(&plan, Some(&clock::today()));
                 match std::fs::write(self.root.join(&name), text) {
                     Ok(()) => {
-                        self.message = Some(format!("wrote {name}"));
+                        self.note(format!("wrote {name}"));
                         Ok(())
                     }
                     Err(error) => Err(Failure::internal(format!("cannot write {name}: {error}"))),
@@ -425,7 +443,7 @@ impl Session {
                 git::checkout(&self.root, &target).map_err(git_failure)?;
                 self.after_branch_change();
                 self.commit = None;
-                self.message = Some(format!("checked out `{target}`"));
+                self.note(format!("checked out `{target}`"));
                 Ok(())
             }
             Action::CreateBranch { name } => {
@@ -436,7 +454,7 @@ impl Session {
                 git::create_branch(&self.root, name).map_err(git_failure)?;
                 self.after_branch_change();
                 self.commit = None;
-                self.message = Some(format!("created and checked out `{name}`"));
+                self.note(format!("created and checked out `{name}`"));
                 Ok(())
             }
             Action::Stage { paths } => self.change_index(&paths, true),
@@ -628,7 +646,7 @@ impl Session {
             }
         }
         if note {
-            self.message = Some(plan.headline());
+            self.note(plan.headline());
         }
         self.view.plan = Some(plan);
     }

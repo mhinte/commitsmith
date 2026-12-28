@@ -109,7 +109,6 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
     ["tag", "seit Tag"],
     ["branch", "Branch"],
     ["recent", "letzte 20"],
-    ["next", "weiter"],
   ];
   const active = plan?.basis?.kind ?? null;
   const body = state.releaseOpen
@@ -144,7 +143,7 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
               h("div", { class: "hint" }, plan.headline),
               h("pre", {}, plan.lines.join("\n")),
             )
-          : h("div", { class: "empty" }, "kein Plan"),
+          : h("div", { class: "empty" }, "keine Release-Notes"),
       ]
     : [];
   const label = plan?.label ? ` · ${plan.label}` : "";
@@ -154,7 +153,7 @@ function releaseCard(snapshot: Snapshot): HTMLElement {
     h(
       "div",
       { class: "card-head" },
-      h("h2", {}, `Release-Plan${label}`),
+      h("h2", {}, `Release-Notes${label}`),
       h(
         "button",
         {

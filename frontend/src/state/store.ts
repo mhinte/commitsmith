@@ -13,6 +13,7 @@ import {
   type DiffPrefs,
 } from "../features/diff/prefs";
 import type { FileScope } from "../features/files/fileList";
+import { toast } from "../features/toasts/toasts";
 import { loadRaw, saveRaw, type StoredKey } from "./persist";
 import {
   applyTheme,
@@ -46,6 +47,10 @@ export interface State {
   /** Focus target for after the next render (menu closed, dialog dismissed). */
   pendingFocus: string | null;
   commitDetails: boolean;
+  /** The client-side preview dialog of the commit message is open. */
+  commitPreview: boolean;
+  /** A config warning that stays as a dismissible banner until closed. */
+  warning: string | null;
   fileFilter: string;
   fileScope: FileScope;
   selectedBranch: string | null;
@@ -83,6 +88,8 @@ export const state: State = {
   menu: null,
   pendingFocus: null,
   commitDetails: false,
+  commitPreview: false,
+  warning: null,
   fileFilter: "",
   fileScope: "all",
   selectedBranch: null,
@@ -118,8 +125,45 @@ function enqueue(task: () => Promise<void>): Promise<void> {
   return chain;
 }
 
+let lastMessageId = 0;
+let lastWarningId = 0;
+
+/** A fresh session starts its own message numbering (0, then 1, 2, ...). */
+function observeSnapshot(snapshot: Snapshot, freshSession: boolean): void {
+  if (freshSession) {
+    lastWarningId = 0;
+    state.warning = null;
+    // A message that was already there when the page opened is not news:
+    // it was toasted (or shown) when it happened, not on every reload.
+    lastMessageId = snapshot.message_id;
+  }
+  if (!snapshot.message) {
+    return;
+  }
+  if (snapshot.message_kind === "warning") {
+    // Config warnings stay visible as a banner; they are not toasts.
+    if (snapshot.message_id !== lastWarningId) {
+      lastWarningId = snapshot.message_id;
+      state.warning = snapshot.message;
+    }
+    return;
+  }
+  // A note is toasted once: only a new message_id counts.
+  if (snapshot.message_id > lastMessageId) {
+    lastMessageId = snapshot.message_id;
+    toast(snapshot.message, "note");
+  }
+}
+
+export function closeCommitPreview(): void {
+  state.commitPreview = false;
+  state.pendingFocus = "commit:preview";
+  requestRender();
+}
+
 function recordError(error: unknown): void {
   state.error = messageOf(error);
+  toast(state.error, "problem");
   if (error instanceof ApiError && error.status === 401) {
     state.needsToken = true;
   }
@@ -131,6 +175,7 @@ export function act(action: Action): Promise<void> {
     requestRender();
     try {
       state.snapshot = await api.action(action);
+      observeSnapshot(state.snapshot, false);
       state.error = null;
       state.needsToken = false;
     } catch (error) {
@@ -145,6 +190,7 @@ export function act(action: Action): Promise<void> {
 async function openRepoNow(path: string): Promise<void> {
   try {
     state.snapshot = await api.open(path);
+    observeSnapshot(state.snapshot, true);
     saveRaw(LAST_REPO_KEY, path);
     state.chosenRepo = path;
     state.error = null;
@@ -181,6 +227,7 @@ async function bootNow(): Promise<void> {
   }
   try {
     state.snapshot = await api.snapshot();
+    observeSnapshot(state.snapshot, true);
     state.chosenRepo = state.snapshot.repo?.path ?? null;
     state.needsToken = false;
     if (state.snapshot.repo) {

@@ -206,6 +206,12 @@ fn write_returns_the_message_and_refuses_an_error_without_changing_anything() {
         "the subject set one step, write the next"
     );
     assert_eq!(snapshot.message.as_deref(), Some("feat: add a thing"));
+    assert_eq!(snapshot.message_id, 1);
+    assert_eq!(
+        snapshot.message_kind,
+        Some(crate::api::MessageKind::Note),
+        "a written message is a note, not a config warning"
+    );
     assert!(git(&dir, &["log", "--oneline"]).is_ok());
     assert_eq!(
         git(&dir, &["log", "-1", "--format=%s"]).unwrap().trim(),

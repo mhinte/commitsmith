@@ -176,6 +176,8 @@ export interface Snapshot {
   diff: DiffDto | null;
   commit: CommitDetailDto | null;
   message: string | null;
+  message_id: number;
+  message_kind: "note" | "warning" | null;
 }
 
 export type Action =

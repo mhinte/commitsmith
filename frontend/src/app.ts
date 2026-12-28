@@ -5,6 +5,7 @@ import { clear, focusedKey, h, caretOf, findByFocusKey, restoreFocus } from "./d
 import { panel } from "./components/panel";
 import { pickerView } from "./features/browser/picker";
 import { tokenDialogView } from "./features/token/tokenDialog";
+import { commitPreviewDialog } from "./features/commit/previewDialog";
 import { state } from "./state/store";
 import { sidebar, topbar } from "./views/AppShell";
 import { branchesView } from "./views/BranchesView";
@@ -43,7 +44,7 @@ export function render(): void {
   const active = document.activeElement;
   const focusKey = focusedKey(active);
   const selection = caretOf(active);
-  const dialogOpen = state.picker !== null || state.tokenDialog;
+  const dialogOpen = state.picker !== null || state.tokenDialog || state.commitPreview;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -59,8 +60,28 @@ export function render(): void {
   page.append(topbar());
 
   const main = h("main", { class: "main" });
-  if (state.error) {
-    main.append(h("div", { class: "banner error", role: "alert" }, state.error));
+  if (state.warning) {
+    // A config warning stays until closed, unlike the toasts.
+    main.append(
+      h(
+        "div",
+        { class: "banner warning", role: "status" },
+        h("span", { class: "grow" }, state.warning),
+        h(
+          "button",
+          {
+            class: "mini",
+            "aria-label": "Hinweis schließen",
+            title: "Hinweis schließen",
+            onclick: () => {
+              state.warning = null;
+              render();
+            },
+          },
+          "×",
+        ),
+      ),
+    );
   }
   if (!state.snapshot) {
     const message =
@@ -80,9 +101,6 @@ export function render(): void {
     );
   } else {
     const snapshot = state.snapshot;
-    if (snapshot.message) {
-      main.append(panel("Meldung", h("pre", {}, snapshot.message)));
-    }
     if (state.view === "commit") {
       main.append(commitView(snapshot));
     } else if (state.view === "branches") {
@@ -123,6 +141,13 @@ export function render(): void {
     const field = app.querySelector<HTMLElement>('[data-focus="token"]');
     if (field) {
       field.focus({ preventScroll: true });
+    }
+  } else if (state.commitPreview) {
+    app.append(commitPreviewDialog());
+    const close = app.querySelector<HTMLElement>('[data-focus="commit-preview:close"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (close && !inside) {
+      close.focus({ preventScroll: true });
     }
   } else if (state.pendingFocus) {
     const target = findByFocusKey(app, state.pendingFocus);

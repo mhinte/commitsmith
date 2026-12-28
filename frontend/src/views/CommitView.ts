@@ -122,7 +122,18 @@ function commitBar(snapshot: Snapshot): HTMLElement {
     snapshot.issues.length > 0
       ? h("button", { "data-focus": "commit:repair", onclick: () => void act({ action: "repair" }) }, "Reparieren")
       : null,
-    h("button", { "data-focus": "commit:write", onclick: () => void act({ action: "write" }) }, "Nur schreiben"),
+    h(
+      "button",
+      {
+        "data-focus": "commit:preview",
+        title: "Vorschau der Nachricht — es wird nichts geschrieben",
+        onclick: () => {
+          state.commitPreview = true;
+          requestRender();
+        },
+      },
+      "Vorschau",
+    ),
     h(
       "button",
       { class: "primary", "data-focus": "commit:commit", onclick: () => void act({ action: "commit" }) },
