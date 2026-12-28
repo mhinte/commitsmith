@@ -217,7 +217,7 @@ function commitsPanel(settings: SettingsDto, draft: SettingsDraft): HTMLElement 
     textRow(settings, draft, "ticket_prefix", "ticket_prefix", { hint: "z. B. TICKET-" }),
     textRow(settings, draft, "reference", "reference", { hint: "z. B. Refs" }),
     textRow(settings, draft, "branch_template", "branch_template", {
-      hint: "z. B. {type}/{ticket}/{slug}",
+      hint: "z. B. {type}/{ticket}/{slug} · wirkt mit dem Branch-Wizard (R6)",
     }),
     scopesRow(settings, draft),
     checkRow(settings, draft, "emoji", "emoji", "Emoji vor dem Typ"),
@@ -316,9 +316,10 @@ function gitPanel(): HTMLElement {
   const config = state.gitConfig;
   const draft = state.gitDraft;
   if (!config || !draft) {
+    const loading = state.gitLoading || (!state.gitError && state.gitSeq === 0);
     return panel(
       "Git",
-      state.gitLoading
+      loading
         ? h("div", { class: "hint" }, "lade …")
         : h("div", { class: "hint" }, "Git-Identität konnte nicht geladen werden."),
       state.gitError

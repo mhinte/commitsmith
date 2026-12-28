@@ -665,9 +665,17 @@ export function confirmRemoveRepo(): void {
 
 // --- Git identity block -----------------------------------------------------
 
-function adoptGitConfig(config: GitConfigDto): void {
+function adoptGitConfig(config: GitConfigDto, keepDraft = false): void {
   state.gitConfig = config;
-  state.gitDraft = newGitDraft(config);
+  if (keepDraft && state.gitDraft && gitDraftHasEdits()) {
+    state.gitDraft = {
+      ...state.gitDraft,
+      baseName: config.name ?? "",
+      baseEmail: config.email ?? "",
+    };
+  } else {
+    state.gitDraft = newGitDraft(config);
+  }
 }
 
 /** Loads the effective identity and the local overrides (works without a session). */
@@ -683,7 +691,7 @@ export function loadGitConfig(): Promise<void> {
       if (seq !== state.gitSeq) {
         return;
       }
-      adoptGitConfig(config);
+      adoptGitConfig(config, true);
       state.needsToken = false;
     } catch (error) {
       if (seq !== state.gitSeq) {
@@ -740,7 +748,12 @@ export function saveGitConfig(): Promise<void> {
       const response = await api.saveGitConfig(patch);
       adoptGitConfig(response.git_config);
       state.needsToken = false;
-      state.gitNotice = "Git-Config gespeichert.";
+      const overridden =
+        (patch.name !== undefined && response.git_config.name_source === "local") ||
+        (patch.email !== undefined && response.git_config.email_source === "local");
+      state.gitNotice = overridden
+        ? "Global gespeichert — lokal überschrieben, Commits nutzen weiter den lokalen Wert."
+        : "Git-Config gespeichert.";
       if (response.snapshot) {
         state.snapshot = response.snapshot;
         state.chosenRepo = response.snapshot.repo?.path ?? state.chosenRepo;

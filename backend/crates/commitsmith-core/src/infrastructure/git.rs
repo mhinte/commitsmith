@@ -620,7 +620,70 @@ fn current_branch(root: &Path) -> Result<String, GitError> {
             "HEAD is detached; check out a branch first",
         ));
     }
+    check_branch_name(root, &branch)?;
     Ok(branch)
+}
+
+/// A branch name is passed to git as an argument: refuse leading dashes,
+/// whitespace/control characters and invalid ref names instead of letting
+/// git parse them as options.
+fn check_branch_name(root: &Path, branch: &str) -> Result<(), GitError> {
+    let unsafe_name = branch.is_empty()
+        || branch.starts_with('-')
+        || branch
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || branch.contains("..")
+        || !process::succeeds(root, &["check-ref-format", "--branch", branch]);
+    if unsafe_name {
+        return Err(GitError::invalid_state(format!(
+            "unsafe branch name `{branch}`"
+        )));
+    }
+    Ok(())
+}
+
+fn check_remote_name(remote: &str) -> Result<(), GitError> {
+    let valid = !remote.is_empty()
+        && !remote.starts_with('-')
+        && remote
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '/'));
+    if !valid {
+        return Err(GitError::invalid_state(format!(
+            "unsafe remote name `{remote}`"
+        )));
+    }
+    Ok(())
+}
+
+/// The configured upstream of `branch` (`branch.<name>.remote` and `.merge`),
+/// independent of whether the remote-tracking ref has been fetched yet.
+fn upstream_tracking(root: &Path, branch: &str) -> Result<Option<(String, String)>, GitError> {
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    let remote = process::git(root, &["config", "--get", &remote_key]).unwrap_or_default();
+    let merge = process::git(root, &["config", "--get", &merge_key]).unwrap_or_default();
+    let remote = remote.trim();
+    let merge = merge.trim();
+    if remote.is_empty() || merge.is_empty() || remote == "." {
+        return Ok(None);
+    }
+    check_remote_name(remote)?;
+    let branch_name = merge
+        .strip_prefix("refs/heads/")
+        .ok_or_else(|| GitError::invalid_state(format!("unsupported upstream ref `{merge}`")))?;
+    let valid_ref = !branch_name.starts_with('-')
+        && !branch_name
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        && process::succeeds(root, &["check-ref-format", merge]);
+    if !valid_ref {
+        return Err(GitError::invalid_state(format!(
+            "unsafe upstream branch `{branch_name}`"
+        )));
+    }
+    Ok(Some((remote.to_string(), branch_name.to_string())))
 }
 
 /// The remote the current branch tracks, when it has one.
@@ -630,20 +693,38 @@ fn upstream_remote(root: &Path) -> Option<String> {
     if branch.is_empty() {
         return None;
     }
-    let key = format!("branch.{branch}.remote");
-    let remote = process::git(root, &["config", "--get", &key]).ok()?;
-    let remote = remote.trim().to_string();
-    if remote.is_empty() || remote == "." {
-        None
-    } else {
-        Some(remote)
-    }
+    upstream_tracking(root, branch)
+        .ok()
+        .flatten()
+        .map(|(remote, _)| remote)
+        .filter(|remote| check_remote_name(remote).is_ok())
 }
 
 fn remote_exists(root: &Path, remote: &str) -> bool {
-    process::git(root, &["remote"])
-        .map(|text| text.lines().any(|line| line.trim() == remote))
-        .unwrap_or(false)
+    check_remote_name(remote).is_ok()
+        && process::git(root, &["remote"])
+            .map(|text| text.lines().any(|line| line.trim() == remote))
+            .unwrap_or(false)
+}
+
+/// Environment for remote commands: no interactive prompts, no askpass
+/// helper, English messages for the state/network classification below.
+fn remote_env() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("LC_ALL", "C"),
+        ("GIT_ASKPASS", "commitsmith-no-askpass"),
+        ("SSH_ASKPASS", "commitsmith-no-askpass"),
+    ]
+}
+
+fn run_remote(root: &Path, args: &[&str]) -> Result<std::process::Output, GitError> {
+    process::run_timeout(
+        Some(root),
+        args,
+        &remote_env(),
+        std::time::Duration::from_secs(60),
+    )
 }
 
 fn refuse_operation(root: &Path, operation: &str) -> Result<(), GitError> {
@@ -738,16 +819,13 @@ pub fn fetch(root: &Path, remote: Option<&str>) -> Result<String, GitError> {
         Some(name) => name.to_string(),
         None => upstream_remote(root).unwrap_or_else(|| "origin".to_string()),
     };
+    check_remote_name(&remote)?;
     if !remote_exists(root, &remote) {
         return Err(GitError::invalid_state(format!(
             "remote `{remote}` is not configured"
         )));
     }
-    let output = process::run(
-        Some(root),
-        &["fetch", "--prune", &remote],
-        &[("GIT_TERMINAL_PROMPT", "0")],
-    )?;
+    let output = run_remote(root, &["fetch", "--prune", "--", &remote])?;
     let said = combined_output(&output);
     if output.status.success() {
         Ok(if said.is_empty() {
@@ -760,11 +838,23 @@ pub fn fetch(root: &Path, remote: Option<&str>) -> Result<String, GitError> {
     }
 }
 
-/// Fast-forwards the current branch from its upstream. Refuses a dirty working
-/// tree, a running git operation and a diverged branch (no merge, no rebase).
+/// Fast-forwards the current branch from its configured upstream. Refuses a
+/// dirty working tree, a running git operation and a diverged branch (no merge,
+/// no rebase). The remote and branch are passed explicitly, so config defaults
+/// such as `pull.rebase` or a matching refspec cannot change the operation.
 pub fn pull(root: &Path) -> Result<String, GitError> {
     refuse_operation(root, "pull")?;
-    let _branch = current_branch(root)?;
+    let branch = current_branch(root)?;
+    let Some((remote, remote_branch)) = upstream_tracking(root, &branch)? else {
+        return Err(GitError::invalid_state(format!(
+            "no upstream configured for `{branch}`"
+        )));
+    };
+    if !remote_exists(root, &remote) {
+        return Err(GitError::invalid_state(format!(
+            "remote `{remote}` is not configured"
+        )));
+    }
     let dirty = process::git(root, &["status", "--porcelain"])
         .map(|text| !text.trim().is_empty())
         .unwrap_or(false);
@@ -773,10 +863,16 @@ pub fn pull(root: &Path) -> Result<String, GitError> {
             "the working tree has uncommitted changes; commit or stash them first",
         ));
     }
-    let output = process::run(
-        Some(root),
-        &["pull", "--ff-only", "--no-edit"],
-        &[("GIT_TERMINAL_PROMPT", "0")],
+    let output = run_remote(
+        root,
+        &[
+            "pull",
+            "--ff-only",
+            "--no-edit",
+            "--",
+            &remote,
+            &remote_branch,
+        ],
     )?;
     let said = combined_output(&output);
     if output.status.success() {
@@ -790,29 +886,37 @@ pub fn pull(root: &Path) -> Result<String, GitError> {
     }
 }
 
-/// Pushes the current branch: with an upstream `git push`, without one
-/// `git push -u origin <branch>`. Never forces.
+/// Pushes the current branch to its configured upstream with an explicit
+/// non-force refspec. Without an upstream it pushes to `origin` and sets it
+/// with `-u`. Config refspecs (`remote.<name>.push`, `push.default`) cannot
+/// widen or force the push because the refspec is given on the command line.
 pub fn push(root: &Path) -> Result<String, GitError> {
     refuse_operation(root, "push")?;
     let branch = current_branch(root)?;
-    let has_upstream = process::succeeds(
-        root,
-        &["rev-parse", "--abbrev-ref", "--quiet", "@{upstream}"],
-    );
-    let output = if has_upstream {
-        process::run(Some(root), &["push"], &[("GIT_TERMINAL_PROMPT", "0")])?
-    } else {
-        if !remote_exists(root, "origin") {
-            return Err(GitError::invalid_state(
-                "no upstream and no `origin` remote to push to",
-            ));
+    let (remote, remote_branch, set_upstream) = match upstream_tracking(root, &branch)? {
+        Some((remote, remote_branch)) => (remote, remote_branch, false),
+        None => {
+            if !remote_exists(root, "origin") {
+                return Err(GitError::invalid_state(
+                    "no upstream and no `origin` remote to push to",
+                ));
+            }
+            ("origin".to_string(), branch.clone(), true)
         }
-        process::run(
-            Some(root),
-            &["push", "-u", "origin", &branch],
-            &[("GIT_TERMINAL_PROMPT", "0")],
-        )?
     };
+    if !remote_exists(root, &remote) {
+        return Err(GitError::invalid_state(format!(
+            "remote `{remote}` is not configured"
+        )));
+    }
+    let refspec = format!("refs/heads/{branch}:refs/heads/{remote_branch}");
+    let mut args: Vec<&str> = vec!["push"];
+    if set_upstream {
+        args.push("-u");
+    }
+    args.push("--no-follow-tags");
+    args.extend(["--", &remote, &refspec]);
+    let output = run_remote(root, &args)?;
     let said = combined_output(&output);
     if output.status.success() {
         Ok(if said.is_empty() {
@@ -1931,6 +2035,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(loner);
         let _ = std::fs::remove_dir_all(a);
         let _ = std::fs::remove_dir_all(b);
+        let _ = std::fs::remove_dir_all(bare);
+    }
+
+    #[test]
+    fn fetch_refuses_unsafe_remote_names_before_git_sees_them() {
+        let bare = bare_remote("unsafe-remote-bare");
+        let a = seeded_clone(&bare, "unsafe-remote-a");
+        for name in ["--upload-pack=echo", "-o", "bad name", "remote:evil"] {
+            let error = fetch(&a, Some(name)).unwrap_err();
+            let said = format!("{error:?}");
+            assert!(said.contains("unsafe remote"), "{name}: {said}");
+        }
         let _ = std::fs::remove_dir_all(bare);
     }
 

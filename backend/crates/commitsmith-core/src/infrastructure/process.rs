@@ -10,8 +10,10 @@
 //! it said, and map the failure onto the [`GitError`] the surfaces already render.
 //! Nothing in this module knows what a commit or a branch is.
 
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::domain::errors::GitError;
 
@@ -35,6 +37,78 @@ pub fn run(dir: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> Result<Ou
     command
         .output()
         .map_err(|error| GitError::io(format!("git {}", args.first().unwrap_or(&"")), error))
+}
+
+/// Run `git` like [`run`], but kill it after `timeout`. Used for remote
+/// operations, where a slow or unreachable server must not wedge the caller.
+pub fn run_timeout(
+    dir: Option<&Path>,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<Output, GitError> {
+    let mut command = Command::new("git");
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    command.args(args);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| GitError::io(format!("git {}", args.first().unwrap_or(&"")), error))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut handle) = stdout {
+            let _ = handle.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut handle) = stderr {
+            let _ = handle.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(GitError::io(
+                    format!("git {}", args.first().unwrap_or(&"")),
+                    error,
+                ));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    match status {
+        Some(status) => Ok(Output {
+            status,
+            stdout,
+            stderr,
+        }),
+        None => Err(GitError::remote(
+            format!("git {}", args.first().unwrap_or(&"")),
+            format!("timed out after {} seconds", timeout.as_secs()),
+        )),
+    }
 }
 
 /// Run `git` and hand back stdout, or a [`GitError`] carrying what git said.
