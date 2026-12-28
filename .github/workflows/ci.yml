@@ -37,6 +37,8 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: backend
 
       - name: Formatting
         run: cargo fmt --all -- --check
