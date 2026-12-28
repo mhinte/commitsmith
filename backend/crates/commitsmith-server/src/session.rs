@@ -78,7 +78,7 @@ pub struct Session {
     revision: u64,
     message: Option<String>,
     message_id: u64,
-    message_kind: api::MessageKind,
+    warnings: Vec<String>,
     history: Vec<PastCommit>,
     view: HistoryView,
     branches: BranchOverview,
@@ -117,13 +117,9 @@ impl Session {
             name,
             composer,
             revision: 0,
-            message: warnings.first().cloned(),
-            message_id: u64::from(!warnings.is_empty()),
-            message_kind: if warnings.is_empty() {
-                api::MessageKind::Note
-            } else {
-                api::MessageKind::Warning
-            },
+            message: None,
+            message_id: 0,
+            warnings,
             history: Vec::new(),
             view: HistoryView::default(),
             branches: BranchOverview::default(),
@@ -227,15 +223,14 @@ impl Session {
             commit: self.commit.clone(),
             message: self.message.clone(),
             message_id: self.message_id,
-            message_kind: self.message.as_ref().map(|_| self.message_kind),
+            warnings: self.warnings.clone(),
         }
     }
 
     /// Records a report of an action: the next `message_id` makes the web UI
-    /// show it once as a toast.
+    /// show it once as a toast. Config warnings stay in `warnings`.
     fn note(&mut self, text: String) {
         self.message_id += 1;
-        self.message_kind = api::MessageKind::Note;
         self.message = Some(text);
     }
 

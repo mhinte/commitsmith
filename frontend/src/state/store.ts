@@ -126,26 +126,19 @@ function enqueue(task: () => Promise<void>): Promise<void> {
 }
 
 let lastMessageId = 0;
-let lastWarningId = 0;
 
 /** A fresh session starts its own message numbering (0, then 1, 2, ...). */
 function observeSnapshot(snapshot: Snapshot, freshSession: boolean): void {
   if (freshSession) {
-    lastWarningId = 0;
-    state.warning = null;
+    // Config warnings stay as a banner for the whole session; a reload brings
+    // them back because the snapshot still lists them. Actions never hide them.
+    const warnings = snapshot.warnings ?? [];
+    state.warning = warnings.length > 0 ? warnings.join("\n") : null;
     // A message that was already there when the page opened is not news:
-    // it was toasted (or shown) when it happened, not on every reload.
+    // it was toasted when it happened, not on every reload.
     lastMessageId = snapshot.message_id;
   }
   if (!snapshot.message) {
-    return;
-  }
-  if (snapshot.message_kind === "warning") {
-    // Config warnings stay visible as a banner; they are not toasts.
-    if (snapshot.message_id !== lastWarningId) {
-      lastWarningId = snapshot.message_id;
-      state.warning = snapshot.message;
-    }
     return;
   }
   // A note is toasted once: only a new message_id counts.
@@ -153,6 +146,14 @@ function observeSnapshot(snapshot: Snapshot, freshSession: boolean): void {
     lastMessageId = snapshot.message_id;
     toast(snapshot.message, "note");
   }
+}
+
+export function openCommitPreview(): void {
+  // Like the other dialogs: an open menu must not stay above the backdrop.
+  state.menu = null;
+  state.pendingFocus = null;
+  state.commitPreview = true;
+  requestRender();
 }
 
 export function closeCommitPreview(): void {

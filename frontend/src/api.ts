@@ -177,7 +177,7 @@ export interface Snapshot {
   commit: CommitDetailDto | null;
   message: string | null;
   message_id: number;
-  message_kind: "note" | "warning" | null;
+  warnings: string[];
 }
 
 export type Action =

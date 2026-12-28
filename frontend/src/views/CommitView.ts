@@ -8,7 +8,7 @@ import { panel } from "../components/panel";
 import { diffView } from "../features/diff/view";
 import { fileStatusLetter, filterFiles, splitPath, type FileScope } from "../features/files/fileList";
 import { previewText } from "../format";
-import { act, diffOptions, requestRender, state } from "../state/store";
+import { act, diffOptions, openCommitPreview, requestRender, state } from "../state/store";
 
 function commitBar(snapshot: Snapshot): HTMLElement {
   const form = snapshot.form;
@@ -127,10 +127,7 @@ function commitBar(snapshot: Snapshot): HTMLElement {
       {
         "data-focus": "commit:preview",
         title: "Vorschau der Nachricht — es wird nichts geschrieben",
-        onclick: () => {
-          state.commitPreview = true;
-          requestRender();
-        },
+        onclick: openCommitPreview,
       },
       "Vorschau",
     ),

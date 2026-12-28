@@ -53,11 +53,12 @@ export function toast(text: string, kind: ToastKind = "note"): void {
   }
   for (const [id, entry] of entries) {
     if (entry.text === text && entry.kind === kind) {
+      // While hovered the timer is paused; a repeat must not start it again.
       if (entry.timer !== null) {
         window.clearTimeout(entry.timer);
+        entry.remaining = DURATION[kind];
+        arm(id);
       }
-      entry.remaining = DURATION[kind];
-      arm(id);
       return;
     }
   }

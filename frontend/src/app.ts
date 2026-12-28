@@ -118,7 +118,7 @@ export function render(): void {
   if (focusKey && !dialogOpen) {
     restoreFocus(app, focusKey, selection);
   }
-  for (const element of main.querySelectorAll<HTMLElement>("[data-scroll]")) {
+  for (const element of app.querySelectorAll<HTMLElement>("[data-scroll]")) {
     const top = scrolls.get(element.dataset.scroll ?? "");
     if (top !== undefined) {
       element.scrollTop = top;
