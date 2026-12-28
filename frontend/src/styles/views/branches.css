@@ -58,3 +58,61 @@
   color: var(--danger);
   border-color: var(--danger);
 }
+
+/* Stash card: push form above, entries with apply/pop/drop below. */
+
+.branches-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.stash-form {
+  margin-bottom: var(--space-2);
+}
+
+.stash-controls {
+  margin-bottom: var(--space-2);
+}
+
+.stash-untracked {
+  gap: var(--space-1);
+  margin: 0;
+  cursor: pointer;
+}
+
+.stash-untracked input[type="checkbox"] {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+
+.stash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+
+.stash-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.stash-row > *:not(.stash-message) {
+  flex: none;
+}
+
+.stash-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}

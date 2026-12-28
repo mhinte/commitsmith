@@ -5,14 +5,19 @@
 import { arrowsMoveRows, h } from "../dom";
 import type { BranchDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
+import { stashPushEnabled } from "../features/git/helpers";
 import { entryLabel, syncBadge } from "../format";
 import {
   act,
   askRemotePush,
+  askStashDrop,
   openBranchWizard,
+  pushStash,
   remoteFetch,
   remotePull,
   requestRender,
+  setStashMessage,
+  setStashUntracked,
   state,
 } from "../state/store";
 
@@ -148,6 +153,126 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
   );
 }
 
+function stashCard(snapshot: Snapshot): HTMLElement {
+  const stashes = snapshot.stashes ?? [];
+  const conflict = snapshot.conflict != null;
+  const busy = state.busy > 0;
+  const canPush = stashPushEnabled(snapshot.files.length, conflict, busy);
+
+  const messageInput = h("input", {
+    type: "text",
+    name: "stash-message",
+    "data-focus": "stash:message",
+    "aria-label": "Stash-Nachricht",
+    placeholder: "Nachricht (optional) …",
+    value: state.stashMessage,
+    oninput: (event: Event) => {
+      setStashMessage((event.target as HTMLInputElement).value);
+    },
+  });
+
+  const untracked = h("input", {
+    type: "checkbox",
+    name: "stash-untracked",
+    "data-focus": "stash:untracked",
+    checked: state.stashUntracked,
+    onchange: (event: Event) => {
+      setStashUntracked((event.target as HTMLInputElement).checked);
+    },
+  });
+
+  const list = h("div", { class: "list stash-list", "aria-label": "Stashes" });
+  for (const stash of stashes) {
+    list.append(
+      h(
+        "div",
+        { class: "stash-row" },
+        h("span", { class: "badge mono" }, `stash@{${stash.index}}`),
+        h(
+          "span",
+          { class: "grow mono stash-message", title: stash.message },
+          stash.message || "(ohne Nachricht)",
+        ),
+        h(
+          "button",
+          {
+            class: "mini",
+            "data-focus": `stash:apply:${stash.index}`,
+            disabled: conflict || busy,
+            title: "Stash anwenden — der Eintrag bleibt",
+            onclick: () => {
+              void act({ action: "stash_apply", index: stash.index });
+            },
+          },
+          "Anwenden",
+        ),
+        h(
+          "button",
+          {
+            class: "mini",
+            "data-focus": `stash:pop:${stash.index}`,
+            disabled: conflict || busy,
+            title: "Stash anwenden und den Eintrag entfernen",
+            onclick: () => {
+              void act({ action: "stash_pop", index: stash.index });
+            },
+          },
+          "Pop",
+        ),
+        h(
+          "button",
+          {
+            class: "mini discard-action",
+            "data-focus": `stash:drop:${stash.index}`,
+            disabled: busy,
+            title: "Stash-Eintrag verwerfen",
+            onclick: () => askStashDrop(stash),
+          },
+          "Verwerfen",
+        ),
+      ),
+    );
+  }
+  if (stashes.length === 0) {
+    list.append(h("div", { class: "empty" }, "keine Stashes"));
+  }
+
+  const hint = conflict
+    ? "Konflikt aktiv — Stash anwenden/pop ist gesperrt"
+    : snapshot.files.length === 0
+      ? "keine Änderungen zum Stashen"
+      : "";
+
+  return panel(
+    `Stash (${stashes.length})`,
+    h("div", { class: "stash-form" }, messageInput),
+    h(
+      "div",
+      { class: "row stash-controls" },
+      h(
+        "label",
+        { class: "row stash-untracked" },
+        untracked,
+        h("span", {}, "unversionierte einschließen"),
+      ),
+      h("span", { class: "grow" }),
+      h(
+        "button",
+        {
+          class: "primary",
+          "data-focus": "stash:push",
+          disabled: !canPush,
+          title: hint || "Änderungen in den Stash legen",
+          onclick: pushStash,
+        },
+        "Stashen",
+      ),
+    ),
+    hint ? h("div", { class: "hint" }, hint) : null,
+    list,
+  );
+}
+
 export function branchesView(snapshot: Snapshot): HTMLElement {
   const head = snapshot.branches.find((branch) => branch.head) ?? null;
   const selected =
@@ -196,6 +321,6 @@ export function branchesView(snapshot: Snapshot): HTMLElement {
     "div",
     { class: "split branches-split" },
     panel("Branches", list, createRow),
-    details(snapshot, selected),
+    h("div", { class: "branches-side" }, details(snapshot, selected), stashCard(snapshot)),
   );
 }

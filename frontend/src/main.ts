@@ -17,13 +17,18 @@ import { closePicker, pickerOpen } from "./features/browser/picker";
 import {
   applySystemTheme,
   boot,
+  cancelAmendReplace,
+  cancelCherryPick,
   cancelDiscard,
   cancelRemoveRepo,
   cancelRemotePush,
+  cancelStashDrop,
+  cancelUndo,
   closeBranchWizard,
   closeCommitPreview,
   closeMenu,
   closeReleasePreview,
+  closeResetDialog,
   closeTagConfirm,
   closeTokenDialog,
   setRerender,
@@ -67,6 +72,21 @@ document.addEventListener("keydown", (event) => {
   } else if (state.branchWizard !== null) {
     event.preventDefault();
     closeBranchWizard();
+  } else if (state.amendConfirm) {
+    event.preventDefault();
+    cancelAmendReplace();
+  } else if (state.stashConfirm !== null) {
+    event.preventDefault();
+    cancelStashDrop();
+  } else if (state.cherryConfirm !== null) {
+    event.preventDefault();
+    cancelCherryPick();
+  } else if (state.undoConfirm) {
+    event.preventDefault();
+    cancelUndo();
+  } else if (state.resetDialog !== null) {
+    event.preventDefault();
+    closeResetDialog();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();
