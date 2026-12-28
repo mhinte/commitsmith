@@ -27,6 +27,8 @@ export interface ConfigDto {
   ticket_prefix: string;
   emoji: boolean;
   co_author: boolean;
+  author: string;
+  branch_template: string;
 }
 
 export interface FormDto {
@@ -92,6 +94,12 @@ export interface BranchDto {
   upstream: string | null;
   ahead: number | null;
   behind: number | null;
+}
+
+/** The live name preview of the branch wizard, built server-side. */
+export interface BranchPreviewDto {
+  name: string | null;
+  error: string | null;
 }
 
 export type FileState =
@@ -269,6 +277,7 @@ export interface Snapshot {
   warnings: string[];
   tag_suggestion: TagSuggestionDto | null;
   created_tag: string | null;
+  branch_preview: BranchPreviewDto | null;
 }
 
 export type Action =
@@ -291,9 +300,16 @@ export type Action =
   | { action: "export" }
   | { action: "checkout"; name: string }
   | { action: "create_branch"; name: string }
+  | {
+      action: "suggest_branch";
+      kind: string;
+      ticket: string | null;
+      description: string;
+    }
   | { action: "tag_create"; name: string | null }
   | { action: "stage"; paths: string[] }
   | { action: "unstage"; paths: string[] }
+  | { action: "revert"; paths: string[] }
   | {
       action: "diff";
       path: string;

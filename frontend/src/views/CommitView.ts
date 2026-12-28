@@ -6,9 +6,15 @@ import type { FileDto, Snapshot } from "../api";
 import { fieldRow, textField } from "../components/field";
 import { panel } from "../components/panel";
 import { diffView } from "../features/diff/view";
-import { fileStatusLetter, filterFiles, splitPath, type FileScope } from "../features/files/fileList";
+import {
+  discardablePaths,
+  fileStatusLetter,
+  filterFiles,
+  splitPath,
+  type FileScope,
+} from "../features/files/fileList";
 import { previewText, footerHint, typeLabel } from "../format";
-import { act, diffOptions, openCommitPreview, requestRender, state } from "../state/store";
+import { act, askDiscard, diffOptions, openCommitPreview, requestRender, state } from "../state/store";
 
 function commitBar(snapshot: Snapshot): HTMLElement {
   const form = snapshot.form;
@@ -233,6 +239,18 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
           "Unstage",
         )
       : null,
+    file.worktree !== null
+      ? h(
+          "button",
+          {
+            class: "mini discard-action",
+            "data-focus": `file:discard:${file.path}`,
+            title: "Änderungen im Arbeitsbaum verwerfen (Index bleibt)",
+            onclick: () => askDiscard([file.path]),
+          },
+          "Verwerfen",
+        )
+      : null,
   );
 }
 
@@ -240,6 +258,7 @@ function filesPanel(snapshot: Snapshot): HTMLElement {
   const counts = { all: snapshot.files.length };
   const filtered = filterFiles(snapshot.files, state.fileScope, state.fileFilter);
   const allPaths = snapshot.files.flatMap((file) => (file.origin ? [file.origin, file.path] : [file.path]));
+  const discardPaths = discardablePaths(snapshot.files);
 
   const filterInput = h("input", {
     type: "search",
@@ -300,6 +319,17 @@ function filesPanel(snapshot: Snapshot): HTMLElement {
         onclick: () => void act({ action: "unstage", paths: allPaths }),
       },
       "Alles entstagen",
+    ),
+    h(
+      "button",
+      {
+        class: "mini discard-action",
+        "data-focus": "files:discard-all",
+        disabled: discardPaths.length === 0,
+        title: "alle Änderungen im Arbeitsbaum verwerfen (Index bleibt)",
+        onclick: () => askDiscard(discardPaths, true),
+      },
+      "Alle verwerfen",
     ),
   );
 

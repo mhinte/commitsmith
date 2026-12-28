@@ -17,8 +17,10 @@ import { closePicker, pickerOpen } from "./features/browser/picker";
 import {
   applySystemTheme,
   boot,
+  cancelDiscard,
   cancelRemoveRepo,
   cancelRemotePush,
+  closeBranchWizard,
   closeCommitPreview,
   closeMenu,
   closeReleasePreview,
@@ -59,6 +61,12 @@ document.addEventListener("keydown", (event) => {
   } else if (state.removeConfirm !== null) {
     event.preventDefault();
     cancelRemoveRepo();
+  } else if (state.discardConfirm !== null) {
+    event.preventDefault();
+    cancelDiscard();
+  } else if (state.branchWizard !== null) {
+    event.preventDefault();
+    closeBranchWizard();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();

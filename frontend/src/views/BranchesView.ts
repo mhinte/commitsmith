@@ -1,5 +1,5 @@
 // Branches: list on the left (local group first, remote group below) with the
-// create row; the right panel shows the facts of the selected branch. Clicking
+// wizard entry; the right panel shows the facts of the selected branch. Clicking
 // a row only selects it — checking out is an explicit button in the details.
 
 import { arrowsMoveRows, h } from "../dom";
@@ -9,6 +9,7 @@ import { entryLabel, syncBadge } from "../format";
 import {
   act,
   askRemotePush,
+  openBranchWizard,
   remoteFetch,
   remotePull,
   requestRender,
@@ -176,28 +177,19 @@ export function branchesView(snapshot: Snapshot): HTMLElement {
     list.append(h("div", { class: "empty" }, "keine Branches"));
   }
 
-  const createInput = h("input", {
-    type: "text",
-    "data-focus": "create-branch",
-    placeholder: "neuer Branch, z. B. feat/TICKET-1/add-a-thing",
-    onkeydown: (event: KeyboardEvent) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        create();
-      }
-    },
-  });
-  const create = () => {
-    const name = createInput.value.trim();
-    if (name) {
-      void act({ action: "create_branch", name });
-    }
-  };
   const createRow = h(
     "div",
     { class: "row create-row" },
-    createInput,
-    h("button", { "data-focus": "branch:create", onclick: create }, "Anlegen"),
+    h(
+      "button",
+      {
+        class: "primary",
+        "data-focus": "branch:wizard",
+        title: "Branch aus Typ, Ticket und Beschreibung anlegen",
+        onclick: openBranchWizard,
+      },
+      "Neuer Branch…",
+    ),
   );
 
   return h(
