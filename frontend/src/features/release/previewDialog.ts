@@ -4,7 +4,7 @@
 
 import { h } from "../../dom";
 import { modal } from "../../components/modal";
-import { act, closeReleasePreview, state } from "../../state/store";
+import { closeReleasePreview, exportReleaseNote, state } from "../../state/store";
 
 export function releasePreviewDialog(): HTMLElement {
   const plan = state.snapshot?.plan ?? null;
@@ -12,10 +12,8 @@ export function releasePreviewDialog(): HTMLElement {
   const targetHint = plan?.exists
     ? `${target} existiert bereits und wird überschrieben.`
     : `${target} existiert noch nicht.`;
-  const write = () => {
-    closeReleasePreview();
-    void act({ action: "export" });
-  };
+  const emptyHint =
+    plan && !plan.can_export ? "Nichts Neues in diesem Fenster — der Export würde nichts schreiben." : null;
   return modal({
     id: "release-preview",
     title: "Vorschau der Release-Notes",
@@ -29,6 +27,7 @@ export function releasePreviewDialog(): HTMLElement {
             plan.lines.join("\n"),
           )
         : h("div", { class: "empty" }, "keine Release-Notes"),
+      emptyHint ? h("div", { class: "hint" }, emptyHint) : null,
       h(
         "div",
         { class: "hint" },
@@ -40,13 +39,18 @@ export function releasePreviewDialog(): HTMLElement {
         h("span", { class: "grow" }),
         h(
           "button",
-          { "data-focus": "release-preview:close", onclick: closeReleasePreview },
+          { "data-focus": "release-preview:dismiss", onclick: closeReleasePreview },
           "Schließen",
         ),
-        plan
+        plan && plan.can_export
           ? h(
               "button",
-              { class: "primary", "data-focus": "release-preview:write", onclick: write },
+              {
+                class: "primary",
+                "data-focus": "release-preview:write",
+                disabled: state.busy > 0,
+                onclick: exportReleaseNote,
+              },
               "Als Datei schreiben",
             )
           : null,

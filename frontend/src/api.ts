@@ -70,6 +70,7 @@ export interface PlanDto {
   lines: string[];
   file_name: string;
   exists: boolean;
+  can_export: boolean;
 }
 
 export interface BranchDto {

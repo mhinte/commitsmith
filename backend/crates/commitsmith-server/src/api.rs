@@ -302,6 +302,9 @@ pub struct PlanDto {
     pub file_name: String,
     /// The target file already exists: an export overwrites it.
     pub exists: bool,
+    /// False when the window has no commits: the export would refuse with 409,
+    /// so the client hides the write button.
+    pub can_export: bool,
 }
 
 /// The answer of `GET /api/repos`: the entries and, for an empty allowlist,
@@ -722,6 +725,7 @@ mod tests {
                 lines: vec!["## 0.3.0 - 2026-12-26".to_string()],
                 file_name: "Release-Notes.md".to_string(),
                 exists: false,
+                can_export: true,
             }),
             branches: vec![BranchDto {
                 name: "main".to_string(),
@@ -800,6 +804,7 @@ mod tests {
         assert_eq!(value["plan"]["label"], "last 20 commits");
         assert_eq!(value["plan"]["file_name"], "Release-Notes.md");
         assert_eq!(value["plan"]["exists"], false);
+        assert_eq!(value["plan"]["can_export"], true);
         assert_eq!(value["branches"][0]["head"], true);
         assert_eq!(value["branches"][0]["ahead"], 0);
         assert_eq!(value["files"][0]["staged"], "partial");

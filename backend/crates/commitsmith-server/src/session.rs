@@ -189,6 +189,7 @@ impl Session {
                 .collect(),
             file_name: release::note_name().to_string(),
             exists: self.root.join(release::note_name()).is_file(),
+            can_export: !plan.commits.is_empty(),
         });
         Snapshot {
             revision: self.revision,

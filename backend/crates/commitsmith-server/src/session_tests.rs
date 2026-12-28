@@ -767,6 +767,42 @@ fn history_select_basis_and_export_work() {
     let text = std::fs::read_to_string(dir.join(name)).unwrap();
     assert!(text.starts_with("## 0.2.0 - "), "{text}");
     assert!(text.contains("add a thing"), "{text}");
+
+    // A second export overwrites the same file, and no window-named file appears.
+    std::fs::write(dir.join("Release-Notes.md"), "old marker\n").unwrap();
+    let again = session.apply(Action::Export).unwrap();
+    assert_eq!(again.message.as_deref(), Some("wrote Release-Notes.md"));
+    let overwritten = std::fs::read_to_string(dir.join("Release-Notes.md")).unwrap();
+    assert!(!overwritten.contains("old marker"), "{overwritten}");
+    assert!(overwritten.starts_with("## 0.2.0 - "), "{overwritten}");
+    let window_files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("RELEASE-NOTES-"))
+        .collect();
+    assert!(
+        window_files.is_empty(),
+        "no window-derived note files: {window_files:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_existing_release_notes_file_is_reported_before_the_export() {
+    let dir = repository("release-existing", "main");
+    std::fs::write(dir.join("Release-Notes.md"), "old\n").unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.snapshot();
+    let plan = snapshot.plan.as_ref().unwrap();
+    assert!(plan.exists, "the pre-existing target is reported");
+    assert!(plan.can_export, "the window has commits");
+
+    let after = session.apply(Action::Export).unwrap();
+    assert_eq!(after.message.as_deref(), Some("wrote Release-Notes.md"));
+    let text = std::fs::read_to_string(dir.join("Release-Notes.md")).unwrap();
+    assert!(text.starts_with("## "), "{text}");
+    assert!(after.plan.as_ref().unwrap().exists);
     let _ = std::fs::remove_dir_all(dir);
 }
 

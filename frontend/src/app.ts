@@ -120,15 +120,6 @@ export function render(): void {
   if (focusKey && !dialogOpen) {
     restoreFocus(app, focusKey, selection);
   }
-  for (const element of app.querySelectorAll<HTMLElement>("[data-scroll]")) {
-    const top = scrolls.get(element.dataset.scroll ?? "");
-    if (top !== undefined) {
-      element.scrollTop = top;
-    }
-  }
-  window.scrollTo(0, pageScroll);
-  fitOpenMenus();
-
   if (state.picker) {
     app.append(pickerView());
     // The dialog takes the keyboard: its path field unless focus already sits
@@ -170,4 +161,13 @@ export function render(): void {
       items[0]?.focus({ preventScroll: true });
     }
   }
+  window.scrollTo(0, pageScroll);
+  // After the dialogs are appended: their scroll boxes exist only now.
+  for (const element of app.querySelectorAll<HTMLElement>("[data-scroll]")) {
+    const top = scrolls.get(element.dataset.scroll ?? "");
+    if (top !== undefined) {
+      element.scrollTop = top;
+    }
+  }
+  fitOpenMenus();
 }

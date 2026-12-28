@@ -165,17 +165,52 @@ export function closeCommitPreview(): void {
   requestRender();
 }
 
-export function openReleasePreview(): void {
-  state.menu = null;
-  state.pendingFocus = null;
-  state.releasePreview = true;
-  requestRender();
+/** Opens the release preview after a fresh snapshot, so `exists` is current. */
+export function openReleasePreview(): Promise<void> {
+  return enqueue(async () => {
+    state.busy += 1;
+    requestRender();
+    try {
+      state.snapshot = await api.snapshot();
+      state.error = null;
+      state.needsToken = false;
+      state.menu = null;
+      state.pendingFocus = null;
+      state.releasePreview = true;
+    } catch (error) {
+      recordError(error);
+    } finally {
+      state.busy -= 1;
+    }
+    requestRender();
+  });
 }
 
 export function closeReleasePreview(): void {
   state.releasePreview = false;
   state.pendingFocus = "release:preview";
   requestRender();
+}
+
+/** Writes the note; the dialog stays open when the server refuses. */
+export function exportReleaseNote(): void {
+  void enqueue(async () => {
+    state.busy += 1;
+    requestRender();
+    try {
+      state.snapshot = await api.action({ action: "export" });
+      observeSnapshot(state.snapshot, false);
+      state.error = null;
+      state.needsToken = false;
+      state.releasePreview = false;
+      state.pendingFocus = "release:preview";
+    } catch (error) {
+      recordError(error);
+    } finally {
+      state.busy -= 1;
+    }
+    requestRender();
+  });
 }
 
 function recordError(error: unknown): void {
