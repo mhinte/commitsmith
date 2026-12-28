@@ -38,3 +38,23 @@ export function entryLabel(entry: HistoryEntryDto): string {
   const kind = entry.kind ? (entry.scope ? `${entry.kind}(${entry.scope})` : entry.kind) : "plain";
   return `${entry.short_id}  ${kind}  ${entry.summary}`;
 }
+
+/** Topbar/settings badge: `0.8.1` and `v0.8.1` both become `v0.8.1`. */
+export function versionLabel(version: string): string {
+  const trimmed = version.trim();
+  if (!trimmed) {
+    return "";
+  }
+  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+}
+
+/** Type option: emoji before the name only when enabled and present. */
+export function typeLabel(name: string, emoji: string | null, enabled: boolean): string {
+  return enabled && emoji ? `${emoji} ${name}` : name;
+}
+
+/** Footer example: `z. B. <reference> <ticket_prefix>12`. */
+export function footerHint(reference: string, ticketPrefix: string): string {
+  const parts = [reference.trim(), `${ticketPrefix}12`].filter(Boolean);
+  return `z. B. ${parts.join(" ")}`;
+}

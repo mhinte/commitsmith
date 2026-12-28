@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BranchDto, FormDto, HistoryEntryDto } from "./api";
-import { entryLabel, previewText, syncBadge } from "./format";
+import { entryLabel, footerHint, previewText, syncBadge, typeLabel, versionLabel } from "./format";
 
 const form = (patch: Partial<FormDto> = {}): FormDto => ({
   kind: "feat",
@@ -82,5 +82,45 @@ describe("entryLabel", () => {
 
   it("includes the scope", () => {
     expect(entryLabel(entry({ kind: "fix", scope: "ui" }))).toBe("aaaaaaa  fix(ui)  s");
+  });
+});
+
+describe("versionLabel", () => {
+  it("prefixes a bare version", () => {
+    expect(versionLabel("0.8.1")).toBe("v0.8.1");
+  });
+
+  it("keeps an existing v", () => {
+    expect(versionLabel("v0.8.1")).toBe("v0.8.1");
+  });
+
+  it("is empty for an empty answer", () => {
+    expect(versionLabel("  ")).toBe("");
+  });
+});
+
+describe("typeLabel", () => {
+  it("shows the emoji when enabled and present", () => {
+    expect(typeLabel("feat", "✨", true)).toBe("✨ feat");
+  });
+
+  it("hides the emoji when disabled or missing", () => {
+    expect(typeLabel("feat", "✨", false)).toBe("feat");
+    expect(typeLabel("feat", null, true)).toBe("feat");
+    expect(typeLabel("feat", "", true)).toBe("feat");
+  });
+});
+
+describe("footerHint", () => {
+  it("uses reference and ticket prefix", () => {
+    expect(footerHint("Closes", "TICKET-")).toBe("z. B. Closes TICKET-12");
+  });
+
+  it("drops an empty reference", () => {
+    expect(footerHint("", "ABC-")).toBe("z. B. ABC-12");
+  });
+
+  it("keeps the number when the prefix is empty", () => {
+    expect(footerHint("Refs", "")).toBe("z. B. Refs 12");
   });
 });
