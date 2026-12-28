@@ -120,23 +120,39 @@ pub fn router_with_access(
         let watcher_manager = manager.clone();
         let watcher_events = events.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_millis(900));
+            let mut ticker = tokio::time::interval(Duration::from_millis(1500));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_root: Option<String> = None;
             loop {
                 ticker.tick().await;
-                let changed = {
-                    let Ok(mut guard) = watcher_manager.lock() else {
-                        continue;
+                // git runs on the blocking pool: the async runtime must not be
+                // stalled by a status scan while holding the session lock.
+                let manager_task = watcher_manager.clone();
+                let changed = tokio::task::spawn_blocking(move || {
+                    let Ok(mut guard) = manager_task.lock() else {
+                        return false;
                     };
                     guard.session_mut().is_some_and(|session| session.reload())
+                })
+                .await
+                .unwrap_or(false);
+                let (root, revision) = {
+                    let Ok(guard) = watcher_manager.lock() else {
+                        continue;
+                    };
+                    match guard.session() {
+                        Some(session) => (
+                            Some(session.root().display().to_string()),
+                            Some(session.revision()),
+                        ),
+                        None => (None, None),
+                    }
                 };
-                if changed {
-                    let revision = watcher_manager
-                        .lock()
-                        .ok()
-                        .and_then(|guard| guard.session().map(|session| session.revision()))
-                        .unwrap_or(0);
-                    let _ = watcher_events.send(revision);
+                // A new or closed session also counts as a change for the
+                // clients, even when its revision starts at 0 again.
+                if changed || root != last_root {
+                    last_root = root;
+                    let _ = watcher_events.send(revision.unwrap_or(0));
                 }
             }
         });

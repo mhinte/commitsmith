@@ -454,32 +454,34 @@ fn log(root: &Path, range: &[&str], limit: Option<usize>) -> Vec<PastCommit> {
 /// decide whether anything changed outside the app.
 pub fn fingerprint(root: &Path) -> String {
     let head = process::git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+    // HEAD id alone misses a checkout between two branches at the same commit.
+    let head_ref = process::git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .unwrap_or_else(|_| "detached".to_string());
     let status = process::git(root, &["status", "--porcelain=v1"]).unwrap_or_default();
+    // All refs: branch heads (also for other branches), tags and remote refs,
+    // because the snapshot renders the branch list, plan and ahead/behind.
     let refs = process::git(
         root,
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/heads",
-        ],
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs"],
     )
     .unwrap_or_default();
     // Porcelain status does not change when an already modified file is edited
     // again. Its size and modification time do, so a content change is seen.
+    // `-z` keeps paths raw (no quoting of umlauts/quotes).
     let mut names: Vec<String> = Vec::new();
     let listings: [&[&str]; 3] = [
-        &["diff", "--name-only"],
-        &["diff", "--cached", "--name-only"],
-        &["ls-files", "--others", "--exclude-standard"],
+        &["diff", "--name-only", "-z"],
+        &["diff", "--cached", "--name-only", "-z"],
+        &["ls-files", "--others", "--exclude-standard", "-z"],
     ];
     for args in listings {
         let listing = process::git(root, args).unwrap_or_default();
-        for line in listing
-            .lines()
+        for name in listing
+            .split('\0')
             .map(str::trim)
-            .filter(|line| !line.is_empty())
+            .filter(|name| !name.is_empty())
         {
-            names.push(line.to_string());
+            names.push(name.to_string());
         }
     }
     names.sort();
@@ -495,7 +497,7 @@ pub fn fingerprint(root: &Path) -> String {
             files.push_str(&format!("{name}:{}:{modified}\n", meta.len()));
         }
     }
-    format!("{head}\n{status}\n{refs}\n{files}")
+    format!("{head}\n{head_ref}\n{status}\n{refs}\n{files}")
 }
 
 /// Every tag, sorted by name — the semver order is `ReleasePlan::latest_tag`'s
@@ -821,7 +823,7 @@ mod tests {
     use super::{CommitFailure, commit as git_commit};
     use super::{
         DefaultBranch, branch_window_exists, branches, changes, checkout, commits_not_on,
-        commits_since, create_branch, create_tag, default_branch, diff_for, open,
+        commits_since, create_branch, create_tag, default_branch, diff_for, fingerprint, open,
         operation_in_progress, recent_commits, remove_alias_in, set_alias_in, stage, tags, unstage,
         version_tags,
     };
@@ -949,6 +951,29 @@ mod tests {
             default_branch(&sole),
             DefaultBranch::Named("trunk".to_string())
         );
+    }
+
+    #[test]
+    fn fingerprint_sees_branch_switches_tags_and_unicode_paths() {
+        let dir = repository("fingerprint");
+        commit(&dir);
+        let start = fingerprint(&dir);
+
+        git(&dir, &["branch", "other"]).unwrap();
+        git(&dir, &["checkout", "-q", "other"]).unwrap();
+        let on_other = fingerprint(&dir);
+        assert_ne!(start, on_other, "HEAD ref changed at the same commit");
+
+        git(&dir, &["tag", "v9.9.9"]).unwrap();
+        let tagged = fingerprint(&dir);
+        assert_ne!(on_other, tagged, "a new tag is a change");
+
+        std::fs::write(dir.join("ä.txt"), "aa").unwrap();
+        let first = fingerprint(&dir);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(dir.join("ä.txt"), "bb").unwrap();
+        let second = fingerprint(&dir);
+        assert_ne!(first, second, "a same-size edit of an umlaut path counts");
     }
 
     #[test]

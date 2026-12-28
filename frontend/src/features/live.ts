@@ -4,12 +4,14 @@
 // nobody is typing in a field; otherwise it stays pending and runs afterwards.
 
 import { ApiError, api, onTokenChanged, tokenValue, type Snapshot } from "../api";
-import { enqueueReload, requestRender, state, type Connection } from "../state/store";
+import { enqueueReload, observeExternal, requestRender, state, type Connection } from "../state/store";
 
 let controller: AbortController | null = null;
 let reconnectTimer: number | null = null;
 let pollTimer: number | null = null;
 let failures = 0;
+let pollFailures = 0;
+let eventSeq = 0;
 let applying = false;
 let started = false;
 
@@ -33,6 +35,7 @@ function canApply(): boolean {
 }
 
 function markPending(): void {
+  eventSeq += 1;
   state.pendingReload = true;
   void applyPending();
 }
@@ -42,6 +45,7 @@ async function applyPending(): Promise<void> {
     return;
   }
   applying = true;
+  const seq = eventSeq;
   try {
     await enqueueReload(async () => {
       if (!state.pendingReload) {
@@ -52,23 +56,35 @@ async function applyPending(): Promise<void> {
         fresh = await api.snapshot();
       } catch (error) {
         if (error instanceof ApiError && (error.status === 409 || error.status === 401)) {
-          // 409 is "no repository open", not a failure to report.
-          state.pendingReload = false;
+          // 409 is "no repository open": another tab closed the session, so the
+          // old snapshot goes away instead of staying on screen as if alive.
+          if (seq === eventSeq) {
+            state.pendingReload = false;
+          }
           if (error.status === 401) {
             state.needsToken = true;
+          } else if (state.snapshot !== null) {
+            state.snapshot = null;
+            requestRender();
           }
         }
         return;
       }
+      // A newer event arrived while this fetch was running: keep it pending
+      // and let the next pass fetch the newer state.
+      if (seq !== eventSeq) {
+        return;
+      }
       const current = state.snapshot;
-      if (current && fresh.revision <= current.revision) {
+      const repoChanged = (current?.repo?.path ?? null) !== (fresh.repo?.path ?? null);
+      if (!repoChanged && current && fresh.revision <= current.revision) {
         state.pendingReload = false;
         return;
       }
-      const openDiff = current?.diff ?? null;
+      const openDiff = repoChanged ? null : (current?.diff ?? null);
+      observeExternal(fresh, repoChanged);
       state.snapshot = fresh;
       state.pendingReload = false;
-      state.error = null;
       state.needsToken = false;
       // An open diff is re-read with the same switches after an external change.
       if (openDiff && fresh.files.some((file) => file.path === openDiff.path)) {
@@ -88,6 +104,9 @@ async function applyPending(): Promise<void> {
   } finally {
     applying = false;
     requestRender();
+    if (state.pendingReload) {
+      void applyPending();
+    }
   }
 }
 
@@ -114,15 +133,31 @@ function startPolling(): void {
 async function poll(): Promise<void> {
   try {
     const snapshot = await api.snapshot();
-    if ((state.snapshot?.revision ?? -1) < snapshot.revision) {
+    pollFailures = 0;
+    if (pollTimer !== null) {
+      setConnection("polling");
+    }
+    const current = state.snapshot;
+    const repoChanged = (current?.repo?.path ?? null) !== (snapshot.repo?.path ?? null);
+    if (repoChanged || (current?.revision ?? -1) < snapshot.revision) {
       markPending();
     }
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       state.needsToken = true;
+      setConnection("offline");
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
       requestRender();
+      return;
     }
-    // 409 (no repo) and transient errors are not shown; the next tick retries.
+    pollFailures += 1;
+    if (pollFailures >= 2) {
+      // The indicator must not claim "Polling" while every request fails.
+      setConnection("offline");
+    }
   }
 }
 
@@ -159,6 +194,9 @@ async function connect(): Promise<void> {
       pollTimer = null;
     }
     setConnection("live");
+    // No replay on the bus: after a (re)connect fetch the snapshot once so
+    // changes missed before subscribing or while the stream was down count.
+    markPending();
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -188,7 +226,9 @@ async function connect(): Promise<void> {
         try {
           const parsed = JSON.parse(data) as { revision?: unknown };
           const revision = Number(parsed.revision);
-          if (Number.isFinite(revision) && revision > (state.snapshot?.revision ?? 0)) {
+          if (Number.isFinite(revision)) {
+            // Do not compare revisions here: a new session starts at 0/1, and
+            // only applyPending knows whether the repo changed.
             markPending();
           }
         } catch {

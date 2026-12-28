@@ -1123,6 +1123,34 @@ fn reload_picks_up_external_changes_without_touching_the_draft() {
 }
 
 #[test]
+fn reload_follows_an_external_branch_switch_without_reseeding() {
+    let dir = repository("reload-branch", "main");
+    git(&dir, &["branch", "other"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    subject(&mut session, "branch draft");
+    git(&dir, &["checkout", "-q", "other"]).unwrap();
+    assert!(session.reload());
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.repo.as_ref().unwrap().branch, "other");
+    assert_eq!(snapshot.form.subject, "branch draft");
+    // The composer follows the branch too: switching back is not refused.
+    let back = session.apply(Action::Checkout {
+        name: "main".to_string(),
+    });
+    assert!(
+        back.is_ok(),
+        "checkout back after an external switch: {:?}",
+        back.err().map(|failure| failure.message().to_string())
+    );
+    assert_eq!(
+        session.snapshot().repo.as_ref().unwrap().branch,
+        "main",
+        "checkout updated the repo row"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn tags_are_annotated_local_and_follow_the_commit_rules() {
     let dir = repository("tags", "main");
     std::fs::write(dir.join("feat.txt"), "x\n").unwrap();

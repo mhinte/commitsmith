@@ -15,6 +15,7 @@ import {
 import type { FileScope } from "../features/files/fileList";
 import { toast } from "../features/toasts/toasts";
 import { loadRaw, saveRaw, type StoredKey } from "./persist";
+import { clearAllDrafts } from "./draft";
 import {
   applyTheme,
   applyThemeColor,
@@ -151,6 +152,7 @@ let lastMessageId = 0;
 /** A fresh session starts its own message numbering (0, then 1, 2, ...). */
 function observeSnapshot(snapshot: Snapshot, freshSession: boolean): void {
   if (freshSession) {
+    clearAllDrafts();
     // Config warnings stay as a banner for the whole session; a reload brings
     // them back because the snapshot still lists them. Actions never hide them.
     const warnings = snapshot.warnings ?? [];
@@ -271,6 +273,10 @@ function shouldAutoTag(snapshot: Snapshot): boolean {
   );
 }
 
+export function observeExternal(snapshot: Snapshot, freshSession: boolean): void {
+  observeSnapshot(snapshot, freshSession);
+}
+
 /** Runs a reload in the same queue as actions, so it never overlaps them. */
 export function enqueueReload(task: () => Promise<void>): Promise<void> {
   return enqueue(task);
@@ -291,6 +297,9 @@ export function act(action: Action): Promise<void> {
     try {
       const committed = action.action === "commit";
       state.snapshot = await api.action(action);
+      if (action.action === "commit" || action.action === "reuse" || action.action === "repair") {
+        clearAllDrafts();
+      }
       observeSnapshot(state.snapshot, false);
       state.error = null;
       state.needsToken = false;

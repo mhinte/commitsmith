@@ -157,7 +157,10 @@ impl Session {
         }
         self.fingerprint = fingerprint;
         if let Some(info) = git::open(&self.root) {
-            self.observed_branch = info.branch;
+            self.observed_branch = info.branch.clone();
+            // Keeps the draft; only the branch (and its derived default-branch
+            // and checkout checks) follows git.
+            self.composer.note_branch(&info.branch);
         }
         self.reload_history();
         self.rebuild_plan(self.view.basis, false);
@@ -348,6 +351,7 @@ impl Session {
                         if let Some(info) = git::open(&self.root) {
                             // A commit does not reseed the draft; the next
                             // refresh does it if HEAD really moved.
+                            self.observed_branch = info.branch.clone();
                             self.composer.note_branch(&info.branch);
                         }
                         self.reload_history();
