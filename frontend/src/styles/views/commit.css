@@ -138,6 +138,7 @@
   padding-left: 18px;
   max-height: 30vh;
   overflow: auto;
+  overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
 

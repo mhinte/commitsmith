@@ -17,7 +17,7 @@ export function branchWizardDialog(): HTMLElement {
   const wizard = state.branchWizard ?? emptyBranchWizard();
   const config = state.snapshot?.config;
   const prefix = config?.ticket_prefix.trim() ?? "";
-  const ticketPlaceholder = prefix ? `${prefix.replace(/-$/, "")}-1234` : "1234";
+  const ticketPlaceholder = `${prefix ? `${prefix.replace(/-$/, "")}-1234` : "1234"}…`;
   const kindDescription =
     BRANCH_KINDS.find((kind) => kind.value === wizard.kind)?.description ?? "";
 
@@ -25,6 +25,7 @@ export function branchWizardDialog(): HTMLElement {
     "select",
     {
       id: "branch-wizard-kind",
+      name: "branch-kind",
       "data-focus": "branch-wizard:kind",
       onchange: (event: Event) => {
         setBranchWizardField("kind", (event.target as HTMLSelectElement).value);
@@ -38,6 +39,7 @@ export function branchWizardDialog(): HTMLElement {
 
   const ticketInput = h("input", {
     id: "branch-wizard-ticket",
+    name: "branch-ticket",
     type: "text",
     autocomplete: "off",
     spellcheck: "false",
@@ -51,11 +53,12 @@ export function branchWizardDialog(): HTMLElement {
 
   const descriptionInput = h("input", {
     id: "branch-wizard-description",
+    name: "branch-description",
     type: "text",
     autocomplete: "off",
     spellcheck: "false",
     "data-focus": "branch-wizard:description",
-    placeholder: "z. B. Export als CSV",
+    placeholder: "z. B. Export als CSV…",
     value: wizard.description,
     oninput: (event: Event) => {
       setBranchWizardField("description", (event.target as HTMLInputElement).value);

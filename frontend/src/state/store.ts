@@ -899,14 +899,36 @@ export function confirmDiscard(): void {
 
 // --- Branch wizard ----------------------------------------------------------
 
+/** Bumped per wizard open/field change; stale preview responses are dropped. */
+let wizardSeq = 0;
+
+function clearWizardPreview(): void {
+  if (state.snapshot) {
+    state.snapshot.branch_preview = null;
+  }
+}
+
+function requestPreview(wizard: BranchWizardState, seq: number): void {
+  clearWizardPreview();
+  requestRender();
+  void act(suggestBranchAction(wizard)).then(() => {
+    if (seq !== wizardSeq || state.error) {
+      // A newer input, a failed request or no session: never offer a name
+      // that was computed for different fields.
+      clearWizardPreview();
+      requestRender();
+    }
+  });
+}
+
 export function openBranchWizard(): void {
   state.menu = null;
   state.pendingFocus = null;
   const wizard = emptyBranchWizard();
   state.branchWizard = wizard;
-  requestRender();
+  wizardSeq += 1;
   // An earlier open may have left a preview behind; an empty description clears it.
-  void act(suggestBranchAction(wizard));
+  requestPreview(wizard, wizardSeq);
 }
 
 export function closeBranchWizard(): void {
@@ -922,15 +944,15 @@ export function setBranchWizardField(field: BranchWizardField, value: string): v
   }
   const updated = { ...wizard, [field]: value };
   state.branchWizard = updated;
-  requestRender();
-  void act(suggestBranchAction(updated));
+  wizardSeq += 1;
+  requestPreview(updated, wizardSeq);
 }
 
 /** Creates the previewed branch and resets the wizard. */
 export function confirmBranchWizard(): void {
   const wizard = state.branchWizard;
   const name = state.snapshot?.branch_preview?.name ?? null;
-  if (!wizard || !name) {
+  if (!wizard || !name || state.error) {
     return;
   }
   state.branchWizard = null;

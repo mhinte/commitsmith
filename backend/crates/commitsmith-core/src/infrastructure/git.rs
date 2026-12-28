@@ -412,7 +412,7 @@ pub fn has_head(root: &Path) -> bool {
 pub fn safe_change_path(path: &str) -> bool {
     use std::path::Component;
 
-    if path.is_empty() {
+    if path.is_empty() || path.ends_with('/') || path.ends_with('\\') {
         return false;
     }
     let mut any = false;
@@ -447,13 +447,13 @@ pub fn discard(root: &Path, file: &ChangedFile) -> Result<bool, GitError> {
             .map_err(|error| GitError::io(format!("removing {}", file.path), error))?;
         return Ok(true);
     }
-    process::git(root, &["restore", "--", &file.path])?;
+    process::git(root, &["--literal-pathspecs", "restore", "--", &file.path])?;
     Ok(true)
 }
 
 /// Stages the given paths (`add -A`: both sides of a move, deletions too).
 pub fn stage(root: &Path, paths: &[String]) -> Result<(), GitError> {
-    let mut args = vec!["add", "-A", "--"];
+    let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
     args.extend(paths.iter().map(String::as_str));
     process::git(root, &args).map(|_| ())
 }
@@ -466,9 +466,9 @@ pub fn stage(root: &Path, paths: &[String]) -> Result<(), GitError> {
 /// `rm --cached` takes the path out of the index.
 pub fn unstage(root: &Path, paths: &[String]) -> Result<(), GitError> {
     let mut args: Vec<&str> = if has_head(root) {
-        vec!["reset", "-q"]
+        vec!["--literal-pathspecs", "reset", "-q"]
     } else {
-        vec!["rm", "--cached", "-r", "-q"]
+        vec!["--literal-pathspecs", "rm", "--cached", "-r", "-q"]
     };
     args.push("--");
     args.extend(paths.iter().map(String::as_str));

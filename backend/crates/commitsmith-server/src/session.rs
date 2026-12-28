@@ -706,6 +706,11 @@ impl Session {
         if paths.is_empty() {
             return Err(Failure::bad_request("no paths given"));
         }
+        if let Some(kind) = git::operation_in_progress(&self.root) {
+            return Err(Failure::conflict(format!(
+                "cannot discard during a {kind} · finish or abort it first"
+            )));
+        }
         for path in paths {
             if !git::safe_change_path(path) {
                 return Err(Failure::bad_request(format!(
@@ -723,7 +728,13 @@ impl Session {
                 continue;
             }
             seen.push(path.as_str());
-            let Some(file) = changes.iter().find(|file| file.path == *path) else {
+            // A staged-deleted and recreated file has two rows with the same
+            // path; the worktree row is the one this action belongs to.
+            let file = changes
+                .iter()
+                .find(|file| file.path == *path && file.worktree.is_some())
+                .or_else(|| changes.iter().find(|file| file.path == *path));
+            let Some(file) = file else {
                 if single {
                     return Err(Failure::not_found(format!("no changed file `{path}`")));
                 }

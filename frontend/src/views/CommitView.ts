@@ -245,6 +245,7 @@ function fileRow(file: FileDto, selected: boolean): HTMLElement {
           {
             class: "mini discard-action",
             "data-focus": `file:discard:${file.path}`,
+            "aria-label": `${file.path} verwerfen`,
             title: "Änderungen im Arbeitsbaum verwerfen (Index bleibt)",
             onclick: () => askDiscard([file.path]),
           },

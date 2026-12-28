@@ -159,6 +159,11 @@ pub fn parse_status(output: &str) -> Vec<ChangedFile> {
         let index = bytes[0] as char;
         let worktree = bytes[1] as char;
         let path = &record[3..];
+        // Nested repositories and unreadable directories show up with a
+        // trailing slash; they are not files a discard can touch.
+        if path.is_empty() || path.ends_with('/') {
+            continue;
+        }
         // `??` is untracked: nothing in the index, and the file is new in the
         // worktree. Treating it as staged made `Space` unstage it, which failed
         // with "pathspec did not match".
@@ -316,6 +321,13 @@ mod tests {
         let files = parse_status(" M b.txt\0 M a.txt\0?? c.txt\0");
         let names: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(names, ["a.txt", "b.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn status_skips_directory_entries_with_a_trailing_slash() {
+        let files = parse_status("?? sub/\0?? real.txt\0");
+        let names: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(names, vec!["real.txt"]);
     }
 
     #[test]
