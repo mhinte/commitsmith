@@ -188,9 +188,11 @@ function reposPanel(settings: SettingsDto): HTMLElement {
 function identityPanel(settings: SettingsDto, draft: SettingsDraft): HTMLElement {
   return panel(
     "Identität",
-    textRow(settings, draft, "author", "author", { hint: "Name für den Commit-Autor" }),
-    textRow(settings, draft, "user", "user", { hint: "Benutzername, falls abweichend" }),
-    textRow(settings, draft, "prefix", "prefix", { hint: "Präfix für Commit-Nachrichten" }),
+    textRow(settings, draft, "author", "Autor-Kürzel", {
+      hint: "Kürzel für Branch-Namen, z. B. mmu (a-z, 0-9, Punkt, Bindestrich)",
+    }),
+    textRow(settings, draft, "user", "Name", { hint: "Voller Name, z. B. für den Co-Autor" }),
+    textRow(settings, draft, "prefix", "Präfix", { hint: "Präfix für Commit-Nachrichten" }),
   );
 }
 
