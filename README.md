@@ -1,54 +1,44 @@
 # commitsmith
 
-Terminal UI for writing and linting Conventional Commits. V2 in progress — see
-`docs/superpowers/specs/` and `docs/analysis/`.
+Writing and linting Conventional Commits in a local web UI: `commitsmith-server`
+serves the API and the PWA; the browser is the application.
 
 ## Aufbau
 
-Cargo-Workspace mit drei Crates und der Weboberfläche:
+Zwei Teile plus die Doku:
 
-- `crates/commitsmith-core` — Domain (Regeln), Git-Adapter und die terminalfreien
-  Application-Teile (Formularzustand, gemeinsamer `Composer` mit den Regeln für
-  Type/Footer, Repair und Abschluss, Listen, Fensterlogik, Effekte). Kennt weder
-  `ratatui` noch `crossterm` noch `clap`; ein Architekturtest wacht darüber.
-- `crates/commitsmith-tui` — die Tasten-Grammatik (`app`), die Darstellung (`ui`), die
-  CLI und das Binary `commitsmith` (Composer + `check`).
-- `crates/commitsmith-server` — die lokale HTTP-API over demselben Kern
-  (`127.0.0.1:8787`, siehe unten) und die Auslieferung der PWA.
-- `web/` — die PWA (Vite + TypeScript, ohne Framework).
+- `backend/` — Cargo-Workspace mit zwei Crates:
+  - `backend/crates/commitsmith-core` — Domain (Regeln), Git-Adapter und die
+    terminalfreien Application-Teile (Formularzustand, `Composer` mit den Regeln
+    für Type/Footer, Repair und Abschluss, Listen, Fensterlogik, Effekte).
+    Kennt weder ein HTTP-Framework noch `clap`; Architekturtests wachen darüber.
+  - `backend/crates/commitsmith-server` — die lokale HTTP-API
+    (`127.0.0.1:8787`, siehe unten), das Binary `commitsmith-server` und die
+    Auslieferung der PWA.
+- `frontend/` — die PWA (Vite + TypeScript, ohne Framework).
 
-Hintergrund zum Schnitt: `docs/analysis/2026-12-26-commitsmith-server-client.md`.
+Die frühere TUI (`commitsmith`-Binary, `check`, `hooks`, `alias`, `update`) ist
+entfernt; die Weboberfläche ersetzt sie. Hintergrund zum Schnitt:
+`docs/analysis/2026-12-26-commitsmith-server-client.md`.
 
 ## Bauen
 
 ```
+cd backend
 cargo build
 cargo test
-cargo run -- --help
-cargo run -- check --message "feat(api): add a thing"
-```
-
-## Git-Alias
-
-`git smith` startet das laufende Binary, ohne PATH-Eintrag und ohne
-Administratorrechte — der Alias steht in der eigenen globalen Git-Konfiguration:
-
-```
-commitsmith alias            # git smith -> <Pfad zum Binary>
-commitsmith alias cs         # eigener Name
-commitsmith alias --remove   # wieder entfernen
 ```
 
 ## Server
 
-`commitsmith-server` bietet denselben Composer, Lint/Commit und die
-History/Release-Ansicht als lokale HTTP-API an — für die PWA und per `curl`
-nutzbar. Er bindet standardmäßig `127.0.0.1:8787`; für LAN-Betrieb gibt es
-`--host` mit Token-Pflicht (siehe „Betrieb im LAN“). TLS terminiert ein Reverse
-Proxy davor; push/pull/fetch kann der Server nicht, und er benutzt denselben
-Kern wie die TUI.
+`commitsmith-server` bietet den Composer, Lint/Commit und die History/Release-
+Ansicht als lokale HTTP-API an — für die PWA und per `curl` nutzbar. Er bindet
+standardmäßig `127.0.0.1:8787`; für LAN-Betrieb gibt es `--host` mit
+Token-Pflicht (siehe „Betrieb im LAN“). TLS terminiert ein Reverse Proxy davor;
+push/pull/fetch kann der Server nicht.
 
 ```
+cd backend
 cargo run -p commitsmith-server -- --port 8787 --repo ~/repos/demo
 # oder ohne --repo: Repos aus der Allowlist wählen
 cargo run -p commitsmith-server -- --repos "~/repos/a,~/repos/b"
@@ -86,7 +76,7 @@ Aktionen: `set_field` (`field`: `kind`/`scope`/`subject`/`body`/`footer`/`breaki
 `value`), `pick_type`, `pick_scope`, `reuse` (`id`), `repair`, `commit`, `write`,
 `history_basis` (`basis`: `auto`/`tag`/`branch`/`recent`/`next`), `history_select`
 (`id`), `export`, `checkout` (`name`), `create_branch` (`name`), `stage`/`unstage`
-(`paths`; bei Umbenennungen beide Pfade `origin` und `path` wie in der TUI),
+(`paths`; bei Umbenennungen beide Pfade `origin` und `path`),
 `diff` (`path`, `staged`), `refresh` (liest Branch, Dateien, History und Plan
 neu — für Änderungen außerhalb des Servers). Der Snapshot enthält `revision`
 (jede erfolgreiche Aktion erhöht sie genau einmal, auch `diff`/`history_select`/
@@ -217,20 +207,21 @@ commitsmith-server --host 0.0.0.0 --port 8787 \
 
 ## PWA (Weboberfläche)
 
-Der Server liefert eine kleine PWA aus (`web/`, Vite + TypeScript, ohne
+Der Server liefert eine kleine PWA aus (`frontend/`, Vite + TypeScript, ohne
 Framework): Repo-Auswahl per Auswahlliste und Dialog („Repo wählen…“ mit
 Ordnerliste, Pfadfeld, „Übergeordnet“, Repo-Badges und den Suchwurzeln als
 Sprungmarken; Esc/Klick daneben schließt), Composer mit
-Lint/Repair/Write/Commit, Branches/Staging/Diff und History/Release mit Export.
+Lint/Repair/Preview/Commit, Branches/Staging/Diff-Viewer und History/Release
+mit Export.
 
 ```
-cd web && npm ci && npm run build      # baut nach web/dist
-cd .. && cargo run -p commitsmith-server -- --repo ~/repos/demo
+cd frontend && npm ci && npm run build      # baut nach frontend/dist
+cd ../backend && cargo run -p commitsmith-server -- --repo ~/repos/demo
 # Browser: http://127.0.0.1:8787/
 ```
 
 Der Server sucht die Oberfläche in dieser Reihenfolge: `--web-dir <pfad>`, dann
-`web/` neben dem Binary (so liegt sie im Release-Paket), dann `web/dist` im
+`web/` neben dem Binary (so liegt sie im Release-Paket), dann `frontend/dist` im
 Arbeitsverzeichnis. Ohne Oberfläche antwortet er nur auf die API. Die API bleibt
 immer unter `/api/...` (auch die 404 dort sind JSON); alle anderen Pfade liefern
 Dateien aus dem Web-Verzeichnis, unbekannte Client-Routen `index.html`
@@ -243,7 +234,7 @@ die Fehlerleiste die 401-Meldung des Servers.
 
 ## Releases
 
-Ein Tag `vX.Y.Z` (muss zur Version in `Cargo.toml` passen) startet den
+Ein Tag `vX.Y.Z` (muss zur Version in `backend/Cargo.toml` passen) startet den
 Release-Workflow: erst läuft der Gate auf Linux und Windows, dann werden drei
 Pakete gebaut, das Binary darin auf dem jeweiligen Runner gestartet und
 geprüft, und alles mit `SHA256SUMS` veröffentlicht:
@@ -252,7 +243,7 @@ geprüft, und alles mit `SHA256SUMS` veröffentlicht:
 - `commitsmith-<version>-x86_64-unknown-linux-musl.tar.gz` (statisch, läuft überall)
 - `commitsmith-<version>-x86_64-pc-windows-msvc.zip`
 
-Jedes Paket enthält beide Binaries (`commitsmith` und `commitsmith-server`), die PWA unter `web/`, README und LICENSE. Ein manueller Lauf
+Jedes Paket enthält `commitsmith-server`, die PWA unter `web/`, README und LICENSE. Ein manueller Lauf
 (`workflow_dispatch` mit Tag-Eingabe) baut und verpackt nur — er veröffentlicht
 nichts. Entpacken, `sha256sum -c SHA256SUMS`, das Binary in ein eigenes
 Verzeichnis auf dem `PATH` legen (`~/bin` bzw. `%USERPROFILE%\bin`): es gibt

@@ -7,16 +7,16 @@
 # git identity/ownership notes and how to pass extra flags such as --allowed-host.
 
 FROM node:22-bookworm-slim AS web
-WORKDIR /src/web
-COPY web/package.json web/package-lock.json ./
+WORKDIR /src/frontend
+COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY web/ ./
+COPY frontend/ ./
 RUN npm run build
 
 FROM rust:1-bookworm AS server
-WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
-COPY crates ./crates
+WORKDIR /src/backend
+COPY backend/Cargo.toml backend/Cargo.lock ./
+COPY backend/crates ./crates
 RUN cargo build --release --locked -p commitsmith-server
 
 FROM debian:bookworm-slim AS runtime
@@ -26,8 +26,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 commitsmith
-COPY --from=server /src/target/release/commitsmith-server /app/commitsmith-server
-COPY --from=web /src/web/dist /app/web
+COPY --from=server /src/backend/target/release/commitsmith-server /app/commitsmith-server
+COPY --from=web /src/frontend/dist /app/web
 WORKDIR /app
 USER commitsmith
 EXPOSE 8787
