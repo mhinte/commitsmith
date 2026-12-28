@@ -495,3 +495,12 @@ Zwang.
   Warnungen als Banner, Region außerhalb `#app`; Finding 7 als bereits
   umgesetzt korrigiert; Breiten-Vorschlag widerspruchsfrei (Dateiliste bleibt
   max. 400 px, erst messen).
+
+## 7. Release nach R5 (Marc, 28.12.2026)
+
+Nach Abschluss von R5 (Einstellungen/Repos) wird ein neues Release geschnitten,
+damit Marc R0–R5 testen kann. Vorgeschlagene Version: **0.8.0** (Minor: neue
+Funktionen und der Umbau in backend/ + frontend/; R0–R5, alte Scheiben 18–21
+sind eingeordnet). Release-Ablauf wie bisher: Release-Branch + PR, Tag v0.8.0,
+Release-Workflow, Assets/Prüfsummen verifizieren, Windows-ZIP bereitstellen.
+Danach folgen R4? — nein: R4 (Auto-Reload) liegt vor R5; Release erst nach R5.
