@@ -334,6 +334,100 @@ pub struct ReposDto {
     pub message: Option<String>,
 }
 
+/// The effective configuration as the settings page edits it. Optional values
+/// are empty strings here, never null.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsValuesDto {
+    pub author: String,
+    pub user: String,
+    pub prefix: String,
+    pub profile: String,
+    pub scopes: Vec<String>,
+    pub ticket_prefix: String,
+    pub reference: String,
+    pub branch_template: String,
+    pub emoji: bool,
+    pub co_author: bool,
+    pub co_author_name: String,
+    pub max_subject: usize,
+    pub recommended_subject: usize,
+    pub release_tag_prefix: String,
+    pub release_base_branch: String,
+    pub history_depth: usize,
+}
+
+/// Which fields the user may change: false when the project file sets one,
+/// and for `repos` when the repository list is fixed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsEditableDto {
+    pub author: bool,
+    pub user: bool,
+    pub prefix: bool,
+    pub profile: bool,
+    pub scopes: bool,
+    pub ticket_prefix: bool,
+    pub reference: bool,
+    pub branch_template: bool,
+    pub emoji: bool,
+    pub co_author: bool,
+    pub co_author_name: bool,
+    pub max_subject: bool,
+    pub recommended_subject: bool,
+    pub release_tag_prefix: bool,
+    pub release_base_branch: bool,
+    pub history_depth: bool,
+    pub repos: bool,
+}
+
+/// The answer of `GET /api/settings` and the save/remove endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsDto {
+    pub values: SettingsValuesDto,
+    pub editable: SettingsEditableDto,
+    pub overridden: Vec<String>,
+    pub project_file: Option<String>,
+    pub user_config: String,
+    pub repos: Vec<RepoEntryDto>,
+    pub repos_locked: bool,
+    pub repos_lock_reason: Option<String>,
+}
+
+/// The patch body of `POST /api/settings`: only present keys are applied.
+/// `repos` is not a patch key and is refused like any unknown field.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPatchDto {
+    pub author: Option<String>,
+    pub user: Option<String>,
+    pub prefix: Option<String>,
+    pub profile: Option<String>,
+    pub scopes: Option<Vec<String>>,
+    pub ticket_prefix: Option<String>,
+    pub reference: Option<String>,
+    pub branch_template: Option<String>,
+    pub emoji: Option<bool>,
+    pub co_author: Option<bool>,
+    pub co_author_name: Option<String>,
+    pub max_subject: Option<usize>,
+    pub recommended_subject: Option<usize>,
+    pub release_tag_prefix: Option<String>,
+    pub release_base_branch: Option<String>,
+    pub history_depth: Option<usize>,
+}
+
+/// The body of `POST /api/settings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsRequest {
+    pub patch: SettingsPatchDto,
+}
+
+/// The answer of `POST /api/settings` and `POST /api/repos/remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsResponse {
+    pub settings: SettingsDto,
+    pub snapshot: Option<Snapshot>,
+}
+
 /// One directory in the repository dialog's listing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowseEntryDto {

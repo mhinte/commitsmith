@@ -66,6 +66,7 @@ fn main() -> ExitCode {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (loaded, _warnings) = Config::load(&cwd);
     let mut raw: Vec<String> = match &cli.repos {
         Some(list) => list
             .split(',')
@@ -73,7 +74,7 @@ fn main() -> ExitCode {
             .filter(|entry| !entry.is_empty())
             .map(str::to_string)
             .collect(),
-        None => Config::load(&cwd).0.repos,
+        None => loaded.repos.clone(),
     };
     if let Some(repo) = &cli.repo {
         raw.push(repo.display().to_string());
@@ -83,7 +84,16 @@ fn main() -> ExitCode {
     } else {
         BrowseRoots::new(&cli.browse_roots)
     };
-    let mut manager = SessionManager::new(AllowList::new(&raw)).with_roots(roots);
+    let lock = commitsmith_server::repos::startup_repos_lock(
+        cli.repos.is_some(),
+        loaded.project_sets("repos"),
+    );
+    let mut manager = SessionManager::new(AllowList::new(&raw))
+        .with_roots(roots)
+        .with_working_dir(cwd.clone());
+    if let Some(reason) = lock {
+        manager = manager.with_repos_lock(reason);
+    }
     if let Some(repo) = &cli.repo {
         if let Err(failure) = manager.open(repo) {
             eprintln!(

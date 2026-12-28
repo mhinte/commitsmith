@@ -12,4 +12,5 @@ conventional_commit_parser.workspace = true
 indexmap.workspace = true
 serde.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 unicode-width.workspace = true

@@ -1,7 +1,7 @@
 //! The HTTP contract: health, repository list, open/close, snapshot, actions.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -31,6 +31,26 @@ fn scratch(name: &str) -> PathBuf {
 
 fn repository(name: &str) -> PathBuf {
     let dir = scratch(name);
+    git(&dir, &["init", "-q", "-b", "main"]).unwrap();
+    git(&dir, &["config", "user.email", "p@example.com"]).unwrap();
+    git(&dir, &["config", "user.name", "P"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "x").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: init"]).unwrap();
+    dir
+}
+
+fn user_config(root: &Path, text: &str) -> PathBuf {
+    let dir = root.join("commitsmith");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn repository_in(parent: &Path, name: &str) -> PathBuf {
+    let dir = parent.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
     git(&dir, &["init", "-q", "-b", "main"]).unwrap();
     git(&dir, &["config", "user.email", "p@example.com"]).unwrap();
     git(&dir, &["config", "user.name", "P"]).unwrap();
@@ -769,8 +789,10 @@ async fn the_repository_dialog_browses_inside_its_roots_and_opens_a_picked_repo(
     let canonical_root = std::fs::canonicalize(&root).unwrap();
     let canonical_demo = std::fs::canonicalize(&demo).unwrap();
 
+    let picker_config = scratch("picker-config");
     let manager = SessionManager::new(AllowList::new(&[]))
         .with_config(Config::conventional())
+        .with_user_config_root(&picker_config)
         .with_roots(BrowseRoots::new(std::slice::from_ref(&root)));
     let router = commitsmith_server::router_with_web(shared(manager), None);
 
@@ -906,6 +928,7 @@ async fn the_repository_dialog_browses_inside_its_roots_and_opens_a_picked_repo(
 
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&outside);
+    let _ = std::fs::remove_dir_all(&picker_config);
 }
 
 #[tokio::test]
@@ -1009,4 +1032,392 @@ async fn diff_options_stats_and_history_diff_work_over_http() {
         "cut to the limit"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn settings_work_without_a_session_and_report_project_overrides() {
+    let work = scratch("settings-work");
+    let config_root = scratch("settings-config");
+    let user_file = user_config(
+        &config_root,
+        "# my config\nauthor = \"mhi\"\n# keep this note\nreference = \"Refs\"\n",
+    );
+    std::fs::write(
+        work.join(".commitsmith.toml"),
+        "reference = \"Closes\"\nmax_subject = 64\n",
+    )
+    .unwrap();
+    let manager = SessionManager::new(AllowList::new(&[]))
+        .with_user_config_root(&config_root)
+        .with_working_dir(&work);
+    let router = commitsmith_server::router(shared(manager));
+
+    let (status, json) = call(&router, "GET", "/api/settings", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["values"]["author"], "mhi");
+    assert_eq!(json["values"]["reference"], "Closes");
+    assert_eq!(json["values"]["max_subject"], 64);
+    assert_eq!(json["values"]["profile"], "conventional");
+    assert_eq!(json["values"]["scopes"], serde_json::json!([]));
+    assert_eq!(json["values"]["co_author_name"], "");
+    assert_eq!(json["values"]["release_base_branch"], "");
+    assert_eq!(json["editable"]["author"], true);
+    assert_eq!(json["editable"]["reference"], false);
+    assert_eq!(json["editable"]["max_subject"], false);
+    assert_eq!(json["editable"]["repos"], true);
+    let overridden: Vec<&str> = json["overridden"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert!(overridden.contains(&"reference"), "{overridden:?}");
+    assert!(overridden.contains(&"max_subject"), "{overridden:?}");
+    assert!(!overridden.contains(&"author"), "{overridden:?}");
+    assert_eq!(json["project_file"], ".commitsmith.toml");
+    assert_eq!(
+        json["user_config"].as_str().unwrap(),
+        user_file.display().to_string()
+    );
+    assert_eq!(json["repos"], serde_json::json!([]));
+    assert_eq!(json["repos_locked"], false);
+    assert!(json["repos_lock_reason"].is_null());
+
+    // A project-owned key is refused, not silently ignored.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/settings",
+        Some(r#"{"patch":{"reference":"Refs"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("reference")),
+        "{json}"
+    );
+
+    // A user-owned key saves, keeps comments, and returns no snapshot.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/settings",
+        Some(r#"{"patch":{"emoji":false,"ticket_prefix":"ops"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["settings"]["values"]["emoji"], false);
+    assert_eq!(json["settings"]["values"]["ticket_prefix"], "OPS");
+    assert!(json["snapshot"].is_null());
+    let text = std::fs::read_to_string(&user_file).unwrap();
+    assert!(text.contains("# my config"), "{text}");
+    assert!(text.contains("# keep this note"), "{text}");
+    assert!(text.contains("emoji = false"), "{text}");
+    assert!(text.contains("ticket_prefix = \"OPS\""), "{text}");
+    assert!(text.contains("reference = \"Refs\""), "{text}");
+
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::remove_dir_all(&config_root);
+}
+
+#[tokio::test]
+async fn settings_save_updates_the_open_session_and_keeps_the_draft() {
+    let repo = repository("settings-session");
+    let config_root = scratch("settings-session-config");
+    let user_file = user_config(&config_root, "# mine\nreference = \"Refs\"\n");
+    let manager = SessionManager::new(AllowList::new(&[repo.display().to_string()]))
+        .with_user_config_root(&config_root)
+        .with_working_dir(&repo);
+    let router = commitsmith_server::router(shared(manager));
+    let open = serde_json::json!({"repo": repo.display().to_string()}).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"set_field","field":"subject","value":"keep this draft"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/settings",
+        Some(
+            r#"{"patch":{"reference":"closes","max_subject":60,"recommended_subject":40,
+                "emoji":false,"scopes":["api","ui","api"],"release_tag_prefix":"app-",
+                "release_base_branch":"develop","history_depth":20,"ticket_prefix":"abc",
+                "author":"mhi","user":"Marc Hinte","prefix":"himar","co_author":false,
+                "co_author_name":"Marc Hinte"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let settings = &json["settings"]["values"];
+    assert_eq!(settings["reference"], "Closes");
+    assert_eq!(settings["max_subject"], 60);
+    assert_eq!(settings["recommended_subject"], 40);
+    assert_eq!(settings["emoji"], false);
+    assert_eq!(settings["scopes"], serde_json::json!(["api", "ui"]));
+    assert_eq!(settings["release_tag_prefix"], "app-");
+    assert_eq!(settings["release_base_branch"], "develop");
+    assert_eq!(settings["history_depth"], 20);
+    assert_eq!(settings["ticket_prefix"], "ABC");
+    assert_eq!(settings["author"], "mhi");
+    assert_eq!(settings["user"], "Marc Hinte");
+    assert_eq!(settings["prefix"], "himar");
+    assert_eq!(settings["co_author"], false);
+    assert_eq!(settings["co_author_name"], "Marc Hinte");
+    let snapshot = &json["snapshot"];
+    assert_eq!(snapshot["form"]["subject"], "keep this draft");
+    assert_eq!(
+        snapshot["repo"]["name"],
+        repo.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(snapshot["config"]["reference"], "Closes");
+    assert_eq!(snapshot["config"]["max_subject"], 60);
+    assert_eq!(snapshot["config"]["recommended_subject"], 40);
+    let text = std::fs::read_to_string(&user_file).unwrap();
+    assert!(text.contains("# mine"), "{text}");
+    assert!(text.contains("reference = \"Closes\""), "{text}");
+    assert!(text.contains("max_subject = 60"), "{text}");
+    assert!(text.contains("author = \"mhi\""), "{text}");
+    let _ = std::fs::remove_dir_all(config_root);
+    let _ = std::fs::remove_dir_all(repo);
+}
+
+#[tokio::test]
+async fn picked_repositories_are_added_once_and_removed_from_the_user_config() {
+    let root = scratch("manage-root");
+    let demo = repository_in(&root, "demo");
+    let canonical_demo = std::fs::canonicalize(&demo).unwrap();
+    let config_root = scratch("manage-config");
+    let user_file = config_root.join("commitsmith/config.toml");
+    let manager = SessionManager::new(AllowList::new(&[]))
+        .with_user_config_root(&config_root)
+        .with_working_dir(&config_root)
+        .with_roots(BrowseRoots::new(std::slice::from_ref(&root)));
+    let router = commitsmith_server::router(shared(manager));
+    let body = serde_json::json!({"repo": demo.display().to_string()}).to_string();
+
+    let (status, snapshot) = call(&router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+    // Opening the same picked repo again is idempotent.
+    let (status, _) = call(&router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::fs::read_to_string(&user_file).unwrap();
+    assert_eq!(
+        text.matches(&canonical_demo.display().to_string()).count(),
+        1,
+        "{text}"
+    );
+
+    // A fresh manager built from the saved config opens the repo after restart.
+    let (loaded, _) = commitsmith_core::infrastructure::config::Config::load_with_user_file(
+        &config_root,
+        Some(&user_file),
+    );
+    assert!(
+        loaded
+            .repos
+            .iter()
+            .any(|raw| std::fs::canonicalize(raw).unwrap() == canonical_demo),
+        "{:?}",
+        loaded.repos
+    );
+    let restarted = SessionManager::new(AllowList::new(&loaded.repos))
+        .with_user_config_root(&config_root)
+        .with_working_dir(&config_root);
+    let restarted_router = commitsmith_server::router(shared(restarted));
+    let (status, snapshot) = call(&restarted_router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{snapshot}");
+
+    let (status, json) = call(&router, "GET", "/api/settings", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = json["repos"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{json}");
+    assert_eq!(rows[0]["name"], "demo");
+    assert_eq!(rows[0]["branch"], "main");
+    assert_eq!(rows[0]["open"], true);
+    assert_eq!(
+        std::fs::canonicalize(rows[0]["path"].as_str().unwrap()).unwrap(),
+        canonical_demo
+    );
+
+    let remove = serde_json::json!({"path": demo.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/repos/remove", Some(&remove)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["settings"]["repos"], serde_json::json!([]));
+    assert!(
+        json["snapshot"].is_null(),
+        "removing the open repo closes it"
+    );
+    let (status, _) = call(&router, "GET", "/api/snapshot", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(demo.join(".git").is_dir(), "files stay untouched");
+    let text = std::fs::read_to_string(&user_file).unwrap();
+    assert!(
+        !text.contains(&canonical_demo.display().to_string()),
+        "{text}"
+    );
+
+    let (status, json) = call(&router, "POST", "/api/repos/remove", Some(&remove)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("not in the repository list")),
+        "{json}"
+    );
+    let _ = std::fs::remove_dir_all(config_root);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_fixed_repository_list_refuses_adds_and_removes_with_a_reason() {
+    let root = scratch("locked-root");
+    let picked = repository_in(&root, "picked");
+    let listed = repository("locked-listed");
+    for (flag, project, expected) in [
+        (true, false, "started with --repos"),
+        (false, true, "project config lists repositories"),
+    ] {
+        let reason =
+            commitsmith_server::repos::startup_repos_lock(flag, project).expect("a lock reason");
+        assert_eq!(reason, expected);
+        let config_root = scratch("locked-config");
+        let manager = SessionManager::new(AllowList::new(&[listed.display().to_string()]))
+            .with_user_config_root(&config_root)
+            .with_working_dir(&config_root)
+            .with_roots(BrowseRoots::new(std::slice::from_ref(&root)))
+            .with_repos_lock(reason);
+        let router = commitsmith_server::router(shared(manager));
+        let (status, json) = call(&router, "GET", "/api/settings", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["repos_locked"], true);
+        assert_eq!(json["editable"]["repos"], false);
+        assert_eq!(json["repos_lock_reason"], expected);
+
+        let body = serde_json::json!({"repo": picked.display().to_string()}).to_string();
+        let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{json}");
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|message| message.contains(expected)),
+            "{json}"
+        );
+        let remove = serde_json::json!({"path": listed.display().to_string()}).to_string();
+        let (status, json) = call(&router, "POST", "/api/repos/remove", Some(&remove)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{json}");
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|message| message.contains(expected)),
+            "{json}"
+        );
+
+        // Already-listed repositories still open normally.
+        let open = serde_json::json!({"repo": listed.display().to_string()}).to_string();
+        let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+        assert_eq!(status, StatusCode::OK);
+        let _ = std::fs::remove_dir_all(config_root);
+    }
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(listed);
+}
+
+#[tokio::test]
+async fn an_unparseable_user_config_is_not_overwritten_by_settings_or_open() {
+    let root = scratch("broken-root");
+    let demo = repository_in(&root, "demo");
+    let config_root = scratch("broken-config");
+    let user_file = user_config(&config_root, "broken = [\n");
+    let manager = SessionManager::new(AllowList::new(&[]))
+        .with_user_config_root(&config_root)
+        .with_working_dir(&config_root)
+        .with_roots(BrowseRoots::new(std::slice::from_ref(&root)));
+    let router = commitsmith_server::router(shared(manager));
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/settings",
+        Some(r#"{"patch":{"emoji":false}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert!(
+        json["error"].as_str().is_some_and(
+            |message| message.contains("cannot parse") && message.contains("config.toml")
+        ),
+        "{json}"
+    );
+    assert_eq!(std::fs::read_to_string(&user_file).unwrap(), "broken = [\n");
+
+    let body = serde_json::json!({"repo": demo.display().to_string()}).to_string();
+    let (status, json) = call(&router, "POST", "/api/open", Some(&body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("cannot parse")),
+        "{json}"
+    );
+    assert_eq!(std::fs::read_to_string(&user_file).unwrap(), "broken = [\n");
+    let (_, json) = call(&router, "GET", "/api/settings", None).await;
+    assert_eq!(json["repos"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(config_root);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn settings_validation_returns_400_with_the_field_name() {
+    let config_root = scratch("validation-config");
+    let manager = SessionManager::new(AllowList::new(&[]))
+        .with_user_config_root(&config_root)
+        .with_working_dir(&config_root);
+    let router = commitsmith_server::router(shared(manager));
+    for (body, field) in [
+        (r#"{"patch":{"reference":"Mentions"}}"#, "reference"),
+        (
+            r#"{"patch":{"branch_template":"{type}/{owner}/{slug}"}}"#,
+            "branch_template",
+        ),
+        (r#"{"patch":{"author":"MHI"}}"#, "author"),
+        (r#"{"patch":{"prefix":"MHI"}}"#, "prefix"),
+        (r#"{"patch":{"ticket_prefix":"1BAD"}}"#, "ticket_prefix"),
+        (r#"{"patch":{"profile":"nope"}}"#, "profile"),
+        (r#"{"patch":{"max_subject":0}}"#, "max_subject"),
+        (
+            r#"{"patch":{"recommended_subject":0}}"#,
+            "recommended_subject",
+        ),
+        (r#"{"patch":{"history_depth":0}}"#, "history_depth"),
+    ] {
+        let (status, json) = call(&router, "POST", "/api/settings", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {json}");
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|message| message.contains(field)),
+            "{body}: {json}"
+        );
+    }
+    // Unknown patch keys (including repos) are refused as a bad body.
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/settings",
+        Some(r#"{"patch":{"repos":[]}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+    // Nothing was written by any refused request.
+    assert!(!config_root.join("commitsmith/config.toml").exists());
+    let _ = std::fs::remove_dir_all(config_root);
 }

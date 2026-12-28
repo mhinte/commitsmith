@@ -12,17 +12,23 @@ use commitsmith_core::application::composer::Composer;
 use commitsmith_core::application::form::Form;
 use commitsmith_core::application::history::{self, Basis, HistoryView, build_plan};
 use commitsmith_core::application::repo::RepoInfo;
-use commitsmith_core::domain::errors::GitError;
+use commitsmith_core::domain::author::AuthorSlug;
+use commitsmith_core::domain::branch::BranchTemplate;
+use commitsmith_core::domain::errors::{ConfigError, GitError};
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::release;
+use commitsmith_core::domain::setup::Reference;
 use commitsmith_core::domain::workspace::{BranchOverview, ChangedFile};
 use commitsmith_core::infrastructure::clock;
-use commitsmith_core::infrastructure::config::Config;
+use commitsmith_core::infrastructure::config::{
+    Config, TomlConfigStore, UserConfigEdit, UserSettingsPatch, update_user_config,
+};
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
     self, Action, BasisDto, BasisState, CommitDetailDto, CommitFileDto, ConfigDto, DiffDto,
-    FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto, Snapshot, TypeDto,
+    FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto, SettingsDto,
+    SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -47,6 +53,14 @@ impl Failure {
     pub fn conflict(message: impl Into<String>) -> Self {
         Self {
             status: 409,
+            message: message.into(),
+        }
+    }
+
+    /// 404: the thing named in the request is not there.
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: 404,
             message: message.into(),
         }
     }
@@ -103,7 +117,19 @@ impl Session {
     pub fn open(path: &Path) -> Result<Self, Failure> {
         let info = open_root(path)?;
         let root = info.root;
-        let (config, warnings) = Config::load(&root);
+        let (config, warnings) = Config::load_with_user_file(&root, None);
+        Ok(Self::start(root, info.branch, config, warnings))
+    }
+
+    /// Opens with an explicit user config file (the server's isolated config
+    /// directory in tests) instead of the machine's candidates.
+    pub(crate) fn open_with_user_file(
+        path: &Path,
+        user_file: Option<&Path>,
+    ) -> Result<Self, Failure> {
+        let info = open_root(path)?;
+        let root = info.root;
+        let (config, warnings) = Config::load_with_user_file(&root, user_file);
         Ok(Self::start(root, info.branch, config, warnings))
     }
 
@@ -112,6 +138,18 @@ impl Session {
     pub(crate) fn open_with(path: &Path, config: Config) -> Result<Self, Failure> {
         let info = open_root(path)?;
         Ok(Self::start(info.root, info.branch, config, Vec::new()))
+    }
+
+    /// Applies a new effective configuration to the open session without
+    /// reopening it: the composer keeps the draft, history and plan follow
+    /// the new limits, and the revision moves once.
+    pub fn update_config(&mut self, config: Config, warnings: Vec<String>) {
+        self.warnings = warnings;
+        self.composer.update_config(config);
+        self.reload_history();
+        self.rebuild_plan(self.view.basis, false);
+        self.refresh_workspace();
+        self.revision += 1;
     }
 
     fn start(root: PathBuf, branch: String, config: Config, warnings: Vec<String>) -> Self {
@@ -792,7 +830,7 @@ fn open_root(path: &Path) -> Result<RepoInfo, Failure> {
 }
 
 /// One session per process: opening another repository closes the old one.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SessionManager {
     allow: AllowList,
     /// Directories the repository dialog may browse and open from; empty =
@@ -802,7 +840,40 @@ pub struct SessionManager {
     /// A config forced on every session (the tests use it so they do not
     /// depend on the machine's user config).
     config: Option<Config>,
+    /// Why the repository list cannot be edited, when it is fixed.
+    repos_lock: Option<String>,
+    /// Root of the user config directory (tests isolate it); `None` is the
+    /// platform config directory.
+    user_root: Option<PathBuf>,
+    /// Directory used for the project file when no session is open.
+    cwd: PathBuf,
 }
+
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self::new(AllowList::default())
+    }
+}
+
+/// The setting keys in the order the settings surface lists them.
+const SETTINGS_FIELDS: [&str; 16] = [
+    "author",
+    "user",
+    "prefix",
+    "profile",
+    "scopes",
+    "ticket_prefix",
+    "reference",
+    "branch_template",
+    "emoji",
+    "co_author",
+    "co_author_name",
+    "max_subject",
+    "recommended_subject",
+    "release_tag_prefix",
+    "release_base_branch",
+    "history_depth",
+];
 
 impl SessionManager {
     pub fn new(allow: AllowList) -> Self {
@@ -811,6 +882,9 @@ impl SessionManager {
             roots: BrowseRoots::default(),
             open: None,
             config: None,
+            repos_lock: None,
+            user_root: None,
+            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
     }
 
@@ -819,6 +893,29 @@ impl SessionManager {
     pub fn with_config(mut self, config: Config) -> Self {
         self.config = Some(config);
         self
+    }
+
+    /// Uses `root` as the config directory (`<root>/commitsmith/config.toml`)
+    /// instead of the platform one.
+    pub fn with_user_config_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.user_root = Some(root.into());
+        self
+    }
+
+    /// The directory whose project file applies while no session is open.
+    pub fn with_working_dir(mut self, cwd: impl Into<PathBuf>) -> Self {
+        self.cwd = cwd.into();
+        self
+    }
+
+    /// Marks the repository list as fixed for this run.
+    pub fn with_repos_lock(mut self, reason: impl Into<String>) -> Self {
+        self.repos_lock = Some(reason.into());
+        self
+    }
+
+    pub fn repos_lock_reason(&self) -> Option<&str> {
+        self.repos_lock.as_deref()
     }
 
     /// The directories the picker may walk and open from.
@@ -847,21 +944,312 @@ impl SessionManager {
         self.open.as_ref().map(Session::root)
     }
 
+    /// The user config path this manager reads and writes.
+    pub fn user_config_path(&self) -> Option<PathBuf> {
+        match &self.user_root {
+            Some(root) => Some(root.join("commitsmith").join("config.toml")),
+            None => Config::user_config_path(),
+        }
+    }
+
+    fn user_file(&self) -> Option<PathBuf> {
+        self.user_root
+            .as_ref()
+            .map(|root| root.join("commitsmith").join("config.toml"))
+    }
+
+    fn config_store(&self) -> TomlConfigStore {
+        match &self.user_root {
+            Some(root) => TomlConfigStore::at(root),
+            None => TomlConfigStore::new(),
+        }
+    }
+
+    /// The effective config (defaults + user + project) for the open repo, or
+    /// for the working directory when no session is open.
+    fn effective(&self) -> (Config, Vec<String>) {
+        if let Some(config) = &self.config {
+            return (config.clone(), Vec::new());
+        }
+        let cwd = self.open.as_ref().map(Session::root).unwrap_or(&self.cwd);
+        let user_file = self.user_file();
+        Config::load_with_user_file(cwd, user_file.as_deref())
+    }
+
+    /// Loads the effective config again and hands it to the open session.
+    fn reload_open_config(&mut self) {
+        let Some(root) = self.open_root().map(Path::to_path_buf) else {
+            return;
+        };
+        let user_file = self.user_file();
+        let (config, warnings) = match &self.config {
+            Some(config) => (config.clone(), Vec::new()),
+            None => Config::load_with_user_file(&root, user_file.as_deref()),
+        };
+        if let Some(session) = self.open.as_mut() {
+            session.update_config(config, warnings);
+        }
+    }
+
+    /// The settings page view: effective values, what is editable, which
+    /// fields the project file overrides, and the repository list.
+    pub fn settings(&self) -> SettingsDto {
+        let (config, _warnings) = self.effective();
+        let overridden: Vec<String> = SETTINGS_FIELDS
+            .iter()
+            .filter(|key| config.project_sets(key))
+            .map(|key| (*key).to_string())
+            .collect();
+        let editable = SettingsEditableDto {
+            author: !config.project_sets("author"),
+            user: !config.project_sets("user"),
+            prefix: !config.project_sets("prefix"),
+            profile: !config.project_sets("profile"),
+            scopes: !config.project_sets("scopes"),
+            ticket_prefix: !config.project_sets("ticket_prefix"),
+            reference: !config.project_sets("reference"),
+            branch_template: !config.project_sets("branch_template"),
+            emoji: !config.project_sets("emoji"),
+            co_author: !config.project_sets("co_author"),
+            co_author_name: !config.project_sets("co_author_name"),
+            max_subject: !config.project_sets("max_subject"),
+            recommended_subject: !config.project_sets("recommended_subject"),
+            release_tag_prefix: !config.project_sets("release_tag_prefix"),
+            release_base_branch: !config.project_sets("release_base_branch"),
+            history_depth: !config.project_sets("history_depth"),
+            repos: self.repos_lock.is_none(),
+        };
+        SettingsDto {
+            values: SettingsValuesDto {
+                author: config.author.clone().unwrap_or_default(),
+                user: config.user.clone().unwrap_or_default(),
+                prefix: config.prefix.clone().unwrap_or_default(),
+                profile: config.profile.clone(),
+                scopes: config.scopes.clone(),
+                ticket_prefix: config.ticket_prefix.clone(),
+                reference: config.reference.clone(),
+                branch_template: config.branch_template.clone(),
+                emoji: config.emoji,
+                co_author: config.co_author,
+                co_author_name: config.co_author_name.clone().unwrap_or_default(),
+                max_subject: config.max_subject,
+                recommended_subject: config.recommended_subject,
+                release_tag_prefix: config.release_tag_prefix.clone(),
+                release_base_branch: config.release_base_branch.clone().unwrap_or_default(),
+                history_depth: config.history_depth,
+            },
+            editable,
+            overridden,
+            project_file: config
+                .project_file()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned()),
+            user_config: self
+                .user_config_path()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+            repos: self.allow.describe(self.open_root()),
+            repos_locked: self.repos_lock.is_some(),
+            repos_lock_reason: self.repos_lock.clone(),
+        }
+    }
+
+    /// Applies a settings patch to the user config, then updates the runtime
+    /// config and the open session without reopening it.
+    pub fn apply_settings(&mut self, patch: SettingsPatchDto) -> Result<(), Failure> {
+        let (effective, _warnings) = self.effective();
+        for key in patch_keys(&patch) {
+            if effective.project_sets(key) {
+                return Err(Failure::bad_request(format!(
+                    "`{key}` is set by the project config"
+                )));
+            }
+        }
+        let mut edit = UserSettingsPatch::default();
+
+        if let Some(author) = &patch.author {
+            let text = author.trim();
+            edit.author = Some(if text.is_empty() {
+                String::new()
+            } else {
+                AuthorSlug::parse(text)
+                    .map_err(|error| Failure::bad_request(format!("author: {error}")))?
+                    .as_str()
+                    .to_string()
+            });
+        }
+        if let Some(user) = &patch.user {
+            edit.user = Some(user.trim().to_string());
+        }
+        if let Some(prefix) = &patch.prefix {
+            let text = prefix.trim();
+            edit.prefix = Some(if text.is_empty() {
+                String::new()
+            } else {
+                AuthorSlug::parse(text)
+                    .map_err(|error| Failure::bad_request(format!("prefix: {error}")))?
+                    .as_str()
+                    .to_string()
+            });
+        }
+        if let Some(profile) = &patch.profile {
+            let text = profile.trim();
+            if text.is_empty() {
+                return Err(Failure::bad_request("profile: pick a profile"));
+            }
+            if !effective.profiles.contains_key(text) {
+                return Err(Failure::bad_request(format!(
+                    "profile: `{text}` is not a known profile"
+                )));
+            }
+            edit.profile = Some(text.to_string());
+        }
+        if let Some(scopes) = &patch.scopes {
+            let mut cleaned: Vec<String> = Vec::new();
+            for scope in scopes {
+                let text = scope.trim();
+                if !text.is_empty() && !cleaned.iter().any(|seen| seen == text) {
+                    cleaned.push(text.to_string());
+                }
+            }
+            edit.scopes = Some(cleaned);
+        }
+        if let Some(prefix) = &patch.ticket_prefix {
+            let text = prefix.trim().to_uppercase();
+            if text.is_empty() || !commitsmith_core::domain::ticket::valid_prefix(&text) {
+                return Err(Failure::bad_request(format!(
+                    "ticket_prefix: `{text}` is not a ticket prefix"
+                )));
+            }
+            edit.ticket_prefix = Some(text);
+        }
+        if let Some(reference) = &patch.reference {
+            let parsed = Reference::parse(reference)
+                .map_err(|error| Failure::bad_request(format!("reference: {error}")))?;
+            edit.reference = Some(parsed.as_str().to_string());
+        }
+        if let Some(template) = &patch.branch_template {
+            let parsed = BranchTemplate::parse(template)
+                .map_err(|error| Failure::bad_request(format!("branch_template: {error}")))?;
+            edit.branch_template = Some(parsed.as_str().to_string());
+        }
+        if let Some(emoji) = patch.emoji {
+            edit.emoji = Some(emoji);
+        }
+        if let Some(co_author) = patch.co_author {
+            edit.co_author = Some(co_author);
+        }
+        if let Some(name) = &patch.co_author_name {
+            edit.co_author_name = Some(name.trim().to_string());
+        }
+        if let Some(max) = patch.max_subject {
+            if max == 0 {
+                return Err(Failure::bad_request("max_subject: must be at least 1"));
+            }
+            edit.max_subject = Some(max);
+        }
+        if let Some(recommended) = patch.recommended_subject {
+            if recommended == 0 {
+                return Err(Failure::bad_request(
+                    "recommended_subject: must be at least 1",
+                ));
+            }
+            let max = edit.max_subject.unwrap_or(effective.max_subject);
+            if recommended > max {
+                return Err(Failure::bad_request(
+                    "recommended_subject: must not exceed max_subject",
+                ));
+            }
+            edit.recommended_subject = Some(recommended);
+        }
+        if let Some(prefix) = &patch.release_tag_prefix {
+            edit.release_tag_prefix = Some(prefix.trim().to_string());
+        }
+        if let Some(branch) = &patch.release_base_branch {
+            let text = branch.trim();
+            if text.chars().any(char::is_whitespace) {
+                return Err(Failure::bad_request(
+                    "release_base_branch: must not contain spaces",
+                ));
+            }
+            edit.release_base_branch = Some(text.to_string());
+        }
+        if let Some(depth) = patch.history_depth {
+            if depth == 0 {
+                return Err(Failure::bad_request("history_depth: must be at least 1"));
+            }
+            edit.history_depth = Some(depth);
+        }
+
+        update_user_config(
+            &self.config_store(),
+            &UserConfigEdit::Settings(Box::new(edit)),
+        )
+        .map_err(config_failure)?;
+        self.reload_open_config();
+        Ok(())
+    }
+
+    /// Removes one repository from the runtime list and the user config. The
+    /// files stay untouched; removing the open repository closes the session.
+    pub fn remove_repo(&mut self, path: &str) -> Result<(), Failure> {
+        if let Some(reason) = &self.repos_lock {
+            return Err(Failure::conflict(format!(
+                "repository list is fixed: {reason}"
+            )));
+        }
+        let expanded = crate::repos::expand(path.trim());
+        if !self.allow.contains(&expanded) {
+            return Err(Failure::not_found(format!(
+                "`{path}` is not in the repository list"
+            )));
+        }
+        update_user_config(
+            &self.config_store(),
+            &UserConfigEdit::RemoveRepo(expanded.clone()),
+        )
+        .map_err(config_failure)?;
+        self.allow.remove(&expanded);
+        if let Some(root) = self.open_root() {
+            let open = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let target = std::fs::canonicalize(&expanded).unwrap_or_else(|_| expanded.clone());
+            if open == target {
+                self.close();
+            }
+        }
+        Ok(())
+    }
+
     /// Opens a repository from the allowlist, or one inside the browse roots
     /// (picked in the dialog). Anything else is refused before a single git
     /// command runs; a repository that cannot be opened leaves the previous
-    /// session untouched.
+    /// session untouched. A picked repository is added to the allowlist and
+    /// the user config in the same step, unless the list is fixed.
     pub fn open(&mut self, path: &Path) -> Result<(), Failure> {
         // The allow check canonicalizes the path; git then opens the spelling it
         // was given. A writer inside a root could swap a directory for a symlink
         // in between — the same trust as using the tool locally.
-        if !self.allow.allows(path) && !self.roots.contains(path) {
+        let allowed = self.allow.allows(path);
+        if !allowed && !self.roots.contains(path) {
             return Err(Failure::bad_request("not a configured repository"));
         }
+        let user_file = self.user_file();
         let session = match &self.config {
             Some(config) => Session::open_with(path, config.clone())?,
-            None => Session::open(path)?,
+            None => Session::open_with_user_file(path, user_file.as_deref())?,
         };
+        if !allowed {
+            if let Some(reason) = &self.repos_lock {
+                return Err(Failure::conflict(format!(
+                    "repository list is fixed: {reason}"
+                )));
+            }
+            let root = std::fs::canonicalize(session.root())
+                .unwrap_or_else(|_| session.root().to_path_buf());
+            update_user_config(&self.config_store(), &UserConfigEdit::AddRepo(root.clone()))
+                .map_err(config_failure)?;
+            self.allow.insert(&root);
+        }
         self.open = Some(session);
         Ok(())
     }
@@ -869,6 +1257,71 @@ impl SessionManager {
     /// Closes the session; true when one was open.
     pub fn close(&mut self) -> bool {
         self.open.take().is_some()
+    }
+}
+
+/// The setting keys a patch actually carries.
+fn patch_keys(patch: &SettingsPatchDto) -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    if patch.author.is_some() {
+        keys.push("author");
+    }
+    if patch.user.is_some() {
+        keys.push("user");
+    }
+    if patch.prefix.is_some() {
+        keys.push("prefix");
+    }
+    if patch.profile.is_some() {
+        keys.push("profile");
+    }
+    if patch.scopes.is_some() {
+        keys.push("scopes");
+    }
+    if patch.ticket_prefix.is_some() {
+        keys.push("ticket_prefix");
+    }
+    if patch.reference.is_some() {
+        keys.push("reference");
+    }
+    if patch.branch_template.is_some() {
+        keys.push("branch_template");
+    }
+    if patch.emoji.is_some() {
+        keys.push("emoji");
+    }
+    if patch.co_author.is_some() {
+        keys.push("co_author");
+    }
+    if patch.co_author_name.is_some() {
+        keys.push("co_author_name");
+    }
+    if patch.max_subject.is_some() {
+        keys.push("max_subject");
+    }
+    if patch.recommended_subject.is_some() {
+        keys.push("recommended_subject");
+    }
+    if patch.release_tag_prefix.is_some() {
+        keys.push("release_tag_prefix");
+    }
+    if patch.release_base_branch.is_some() {
+        keys.push("release_base_branch");
+    }
+    if patch.history_depth.is_some() {
+        keys.push("history_depth");
+    }
+    keys
+}
+
+/// A config error while saving: a broken file is the request's fault (400,
+/// with the path); an io failure is the server's (500).
+fn config_failure(error: ConfigError) -> Failure {
+    match error {
+        ConfigError::Parse { .. } | ConfigError::NotFound { .. } => {
+            Failure::bad_request(error.to_string())
+        }
+        ConfigError::Io { .. } => Failure::internal(error.to_string()),
     }
 }
 

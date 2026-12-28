@@ -52,6 +52,22 @@ impl Composer {
         &self.config
     }
 
+    /// Replaces the configuration without touching the draft: the message
+    /// keeps its text. A type the new profile no longer offers falls back to
+    /// the first one, and the findings are checked against the new rules.
+    pub fn update_config(&mut self, config: Config) {
+        self.config = config;
+        self.rules = self.config.rules();
+        let names = self.config.type_names();
+        if !names.contains(&self.form.commit.kind) {
+            if let Some(first) = names.first() {
+                self.form.commit.kind.clone_from(first);
+            }
+        }
+        self.fixes.clear();
+        self.revalidate();
+    }
+
     pub fn rules(&self) -> &Rules {
         &self.rules
     }
@@ -485,6 +501,20 @@ mod tests {
         composer.set_branch("fix/TICKET-8/x");
         assert_eq!(composer.form().commit.kind, "fix");
         assert_eq!(composer.form().commit.footer, "Refs TICKET-8");
+    }
+
+    #[test]
+    fn update_config_keeps_the_draft_and_revalidates_against_new_rules() {
+        let mut composer = Composer::new(conventional(), "main");
+        composer.set_field(Field::Subject, "add a thing".to_string());
+        let mut changed = conventional();
+        changed.max_subject = 60;
+        changed.reference = "Closes".to_string();
+        composer.update_config(changed);
+        assert_eq!(composer.form().commit.subject, "add a thing");
+        assert_eq!(composer.form().commit.kind, "feat");
+        assert_eq!(composer.rules().max_subject, 60);
+        assert_eq!(composer.config().reference, "Closes");
     }
 
     #[test]
