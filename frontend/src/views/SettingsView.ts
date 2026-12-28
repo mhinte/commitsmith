@@ -343,6 +343,7 @@ function gitPanel(): HTMLElement {
   const row = (field: "name" | "email", label: string): HTMLElement => {
     const input = h("input", {
       type: "text",
+      name: field === "name" ? "git-user-name" : "git-user-email",
       autocomplete: "off",
       spellcheck: "false",
       value: draft[field],
