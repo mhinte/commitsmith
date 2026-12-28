@@ -13,7 +13,7 @@ use commitsmith_core::application::form::Form;
 use commitsmith_core::application::history::{self, Basis, HistoryView, build_plan};
 use commitsmith_core::application::repo::RepoInfo;
 use commitsmith_core::domain::author::AuthorSlug;
-use commitsmith_core::domain::branch::BranchTemplate;
+use commitsmith_core::domain::branch::{self, BranchKind, BranchTemplate};
 use commitsmith_core::domain::errors::{ConfigError, GitError};
 use commitsmith_core::domain::history::PastCommit;
 use commitsmith_core::domain::release;
@@ -26,9 +26,9 @@ use commitsmith_core::infrastructure::config::{
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
-    self, Action, BasisDto, BasisState, CommitDetailDto, CommitFileDto, ConfigDto, DiffDto,
-    FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto, SettingsDto,
-    SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, TypeDto,
+    self, Action, BasisDto, BasisState, BranchPreviewDto, CommitDetailDto, CommitFileDto,
+    ConfigDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, PlanDto, RepoDto,
+    SettingsDto, SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -115,6 +115,7 @@ pub struct Session {
     files: Vec<ChangedFile>,
     diff: Option<DiffDto>,
     commit: Option<CommitDetailDto>,
+    branch_preview: Option<BranchPreviewDto>,
 }
 
 impl Session {
@@ -185,6 +186,7 @@ impl Session {
             files: Vec::new(),
             diff: None,
             commit: None,
+            branch_preview: None,
         };
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
@@ -312,6 +314,8 @@ impl Session {
                 co_author: self.composer.config().co_author,
                 emoji: self.composer.config().emoji,
                 ticket_prefix: self.composer.config().ticket_prefix.clone(),
+                author: self.composer.config().author.clone().unwrap_or_default(),
+                branch_template: self.composer.config().branch_template.clone(),
             },
             form: FormDto::from(&self.composer.form().commit),
             issues: self.composer.issues().iter().map(IssueDto::from).collect(),
@@ -337,6 +341,7 @@ impl Session {
                     prefix: self.config().release_tag_prefix.clone(),
                 }),
             created_tag: self.created_tag.clone(),
+            branch_preview: self.branch_preview.clone(),
         }
     }
 
@@ -617,6 +622,15 @@ impl Session {
             }
             Action::Stage { paths } => self.change_index(&paths, true),
             Action::Unstage { paths } => self.change_index(&paths, false),
+            Action::Revert { paths } => self.discard(&paths),
+            Action::SuggestBranch {
+                kind,
+                ticket,
+                description,
+            } => {
+                self.branch_preview = self.preview_branch(&kind, ticket.as_deref(), &description);
+                Ok(())
+            }
             Action::Refresh => {
                 self.after_branch_change();
                 Ok(())
@@ -683,6 +697,103 @@ impl Session {
         self.refresh_workspace();
         self.diff = None;
         Ok(())
+    }
+
+    /// `revert`: throws away what the work tree holds for `paths`; the index
+    /// is never touched. In a batch an unknown path or an index-only change is
+    /// skipped; a single one is refused.
+    fn discard(&mut self, paths: &[String]) -> Result<(), Failure> {
+        if paths.is_empty() {
+            return Err(Failure::bad_request("no paths given"));
+        }
+        for path in paths {
+            if !git::safe_change_path(path) {
+                return Err(Failure::bad_request(format!(
+                    "`{path}` is not a relative path inside the repository"
+                )));
+            }
+        }
+        let changes = git::changes(&self.root);
+        let single = paths.len() == 1;
+        let mut seen: Vec<&str> = Vec::new();
+        let mut discarded = 0usize;
+        let mut skipped = 0usize;
+        for path in paths {
+            if seen.contains(&path.as_str()) {
+                continue;
+            }
+            seen.push(path.as_str());
+            let Some(file) = changes.iter().find(|file| file.path == *path) else {
+                if single {
+                    return Err(Failure::not_found(format!("no changed file `{path}`")));
+                }
+                skipped += 1;
+                continue;
+            };
+            if file.worktree.is_none() {
+                if single {
+                    return Err(Failure::conflict(
+                        "nothing in the working tree to discard — unstage first",
+                    ));
+                }
+                skipped += 1;
+                continue;
+            }
+            match git::discard(&self.root, file) {
+                Ok(true) => discarded += 1,
+                Ok(false) => skipped += 1,
+                Err(error) => {
+                    // Earlier files may already be gone: let the view follow.
+                    self.refresh_workspace();
+                    self.diff = None;
+                    return Err(git_failure(error));
+                }
+            }
+        }
+        if discarded == 0 {
+            return Err(Failure::conflict(format!(
+                "nothing to discard · {skipped} übersprungen"
+            )));
+        }
+        self.refresh_workspace();
+        self.diff = None;
+        self.note(discard_note(discarded, skipped));
+        Ok(())
+    }
+
+    /// The wizard's live preview: an empty description clears it, otherwise
+    /// the core composes the name or says what is missing.
+    fn preview_branch(
+        &self,
+        kind: &str,
+        ticket: Option<&str>,
+        description: &str,
+    ) -> Option<BranchPreviewDto> {
+        if description.trim().is_empty() {
+            return None;
+        }
+        let config = self.config();
+        let preview = match BranchKind::parse(kind).and_then(|kind| {
+            let template = BranchTemplate::parse(&config.branch_template)?;
+            branch::compose(
+                kind,
+                config.author.as_deref().unwrap_or(""),
+                ticket,
+                description,
+                &config.ticket_prefix,
+                &template,
+            )
+        }) {
+            Ok(name) => BranchPreviewDto {
+                name: Some(name),
+                error: None,
+            },
+            Err(error) => BranchPreviewDto {
+                name: None,
+                error: Some(error.to_string()),
+            },
+        };
+        Some(preview)
     }
 
     /// After HEAD moved: branch, type, footer, history, plan and workspace
@@ -829,6 +940,21 @@ impl Session {
         }
         self.view.plan = Some(plan);
     }
+}
+
+/// The note a discard leaves: `1 Datei verworfen, 0 übersprungen`.
+fn discard_note(discarded: usize, skipped: usize) -> String {
+    let files = if discarded == 1 {
+        "1 Datei".to_string()
+    } else {
+        format!("{discarded} Dateien")
+    };
+    let skipped = if skipped == 1 {
+        "1 übersprungen".to_string()
+    } else {
+        format!("{skipped} übersprungen")
+    };
+    format!("{files} verworfen, {skipped}")
 }
 
 /// git that could not even be started is a server problem (500); everything
