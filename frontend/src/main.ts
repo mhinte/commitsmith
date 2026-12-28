@@ -25,6 +25,7 @@ import {
   state,
 } from "./state/store";
 import { applyTheme, applyThemeColor, watchSystemTheme } from "./state/theme";
+import { startLive } from "./features/live";
 
 setRerender(render);
 applyThemeColor(applyTheme());
@@ -64,3 +65,4 @@ if ("serviceWorker" in navigator) {
 }
 
 void boot();
+startLive();

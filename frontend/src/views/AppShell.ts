@@ -142,6 +142,20 @@ export function topbar(): HTMLElement {
     h("div", { class: "brand" }, logoMark(24, "brand-mark"), h("span", { class: "brand-name" }, "commitsmith")),
     repoSelect(),
     branchInfo(),
+    h(
+      "span",
+      {
+        class: `conn ${state.connection}`,
+        title:
+          state.connection === "live"
+            ? "Live-Aktualisierung verbunden"
+            : state.connection === "polling"
+              ? "Live-Aktualisierung: Polling alle 3 s"
+              : "Live-Aktualisierung getrennt",
+        "aria-live": "polite",
+      },
+      state.connection === "live" ? "live" : state.connection === "polling" ? "Polling" : "offline",
+    ),
     h("span", { class: "grow" }),
     h(
       "button",

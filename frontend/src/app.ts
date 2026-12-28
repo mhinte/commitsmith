@@ -67,6 +67,15 @@ export function render(): void {
   page.append(topbar());
 
   const main = h("main", { class: "main" });
+  if (state.needsToken && !state.tokenDialog) {
+    main.append(
+      h(
+        "div",
+        { class: "banner warning", role: "status" },
+        "Token fehlt oder ungültig — über ⋯ → Token… setzen.",
+      ),
+    );
+  }
   if (state.warning) {
     // A config warning stays until closed, unlike the toasts.
     main.append(

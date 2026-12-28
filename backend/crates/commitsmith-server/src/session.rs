@@ -83,6 +83,10 @@ pub struct Session {
     /// Cached with the suggestion; freshly computed on reload, not per snapshot.
     on_default_branch: bool,
     created_tag: Option<String>,
+    /// Last branch seen in git, for the repo row; the composer keeps the draft's
+    /// branch (a reload must not reseed the draft).
+    observed_branch: String,
+    fingerprint: String,
     history: Vec<PastCommit>,
     view: HistoryView,
     branches: BranchOverview,
@@ -127,6 +131,8 @@ impl Session {
             tag_suggestion: None,
             on_default_branch: false,
             created_tag: None,
+            observed_branch: branch.clone(),
+            fingerprint: String::new(),
             history: Vec::new(),
             view: HistoryView::default(),
             branches: BranchOverview::default(),
@@ -137,7 +143,30 @@ impl Session {
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
         session.refresh_workspace();
+        session.fingerprint = git::fingerprint(&session.root);
         session
+    }
+
+    /// Reads git state again without touching the composer draft: files,
+    /// branches, history, plan and the repo row. Raises `revision` only when
+    /// the fingerprint (HEAD, status, branch heads) changed.
+    pub fn reload(&mut self) -> bool {
+        let fingerprint = git::fingerprint(&self.root);
+        if fingerprint == self.fingerprint {
+            return false;
+        }
+        self.fingerprint = fingerprint;
+        if let Some(info) = git::open(&self.root) {
+            self.observed_branch = info.branch.clone();
+            // Keeps the draft; only the branch (and its derived default-branch
+            // and checkout checks) follows git.
+            self.composer.note_branch(&info.branch);
+        }
+        self.reload_history();
+        self.rebuild_plan(self.view.basis, false);
+        self.refresh_workspace();
+        self.revision += 1;
+        true
     }
 
     pub fn root(&self) -> &Path {
@@ -203,7 +232,7 @@ impl Session {
             repo: Some(RepoDto {
                 name: self.name.clone(),
                 path: self.root.display().to_string(),
-                branch: self.branch().to_string(),
+                branch: self.observed_branch.clone(),
             }),
             config: ConfigDto {
                 types: self
@@ -322,6 +351,7 @@ impl Session {
                         if let Some(info) = git::open(&self.root) {
                             // A commit does not reseed the draft; the next
                             // refresh does it if HEAD really moved.
+                            self.observed_branch = info.branch.clone();
                             self.composer.note_branch(&info.branch);
                         }
                         self.reload_history();
@@ -597,6 +627,7 @@ impl Session {
     /// follow, as the TUI's `set_branch` and reload do after a checkout.
     fn after_branch_change(&mut self) {
         if let Some(info) = git::open(&self.root) {
+            self.observed_branch = info.branch.clone();
             self.composer.note_branch(&info.branch);
         }
         let branch = self.branch().to_string();
