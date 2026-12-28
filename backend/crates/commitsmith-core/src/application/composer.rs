@@ -23,6 +23,8 @@ pub struct Composer {
     form: Form,
     issues: Vec<Issue>,
     fixes: Vec<String>,
+    /// True while the draft is meant to replace HEAD (`git commit --amend`).
+    amending: bool,
 }
 
 impl Composer {
@@ -42,6 +44,7 @@ impl Composer {
             form: Form::with_kind(kind),
             issues: Vec::new(),
             fixes: Vec::new(),
+            amending: false,
         };
         composer.seed_type();
         composer.seed_footer();
@@ -109,6 +112,46 @@ impl Composer {
 
     pub fn clear_fixes(&mut self) {
         self.fixes.clear();
+    }
+
+    /// True while the next commit replaces HEAD instead of adding to it.
+    pub fn amending(&self) -> bool {
+        self.amending
+    }
+
+    pub fn set_amending(&mut self, amending: bool) {
+        self.amending = amending;
+    }
+
+    /// True when no text a user would call a draft is in the form: subject,
+    /// body, footer, scope and breaking change are all blank. The type is a
+    /// choice that always has a value and does not count.
+    pub fn draft_empty(&self) -> bool {
+        let commit = &self.form.commit;
+        [
+            &commit.subject,
+            &commit.body,
+            &commit.footer,
+            &commit.scope,
+            &commit.breaking,
+        ]
+        .iter()
+        .all(|text| text.trim().is_empty())
+    }
+
+    /// Leaves amend mode and empties the draft: first type, no footer, no
+    /// fixes, branch kept. The next commit is a normal one again.
+    pub fn cancel_amend(&mut self) {
+        self.amending = false;
+        self.fixes.clear();
+        let kind = self
+            .config
+            .types()
+            .first()
+            .map(|kind| kind.name.clone())
+            .unwrap_or_default();
+        self.form = Form::with_kind(kind);
+        self.revalidate();
     }
 
     /// Something in `field` changed by typing: revalidate, and bring the
@@ -581,5 +624,53 @@ mod tests {
         composer.pick_scope("api".to_string());
         assert!(composer.fixes().is_empty());
         assert_eq!(composer.form().commit.scope, "api");
+    }
+
+    #[test]
+    fn draft_empty_ignores_the_type_and_whitespace() {
+        let mut composer = Composer::new(conventional(), "main");
+        assert!(composer.draft_empty());
+        composer.set_field(Field::Subject, "   ".to_string());
+        assert!(composer.draft_empty(), "whitespace is no draft");
+        composer.set_field(Field::Subject, "add a thing".to_string());
+        assert!(!composer.draft_empty());
+        composer.set_field(Field::Subject, String::new());
+        composer.set_field(Field::Footer, "Refs T-1".to_string());
+        assert!(!composer.draft_empty(), "a footer counts");
+    }
+
+    #[test]
+    fn amend_mode_starts_off_and_cancel_empties_the_form_and_keeps_the_branch() {
+        let mut composer = Composer::new(conventional(), "feat/TICKET-4/x");
+        assert!(!composer.amending());
+        composer.apply_reuse(Commit {
+            kind: "fix".to_string(),
+            scope: "api".to_string(),
+            subject: "old subject".to_string(),
+            body: "old body".to_string(),
+            ..Commit::default()
+        });
+        composer.set_amending(true);
+        assert!(composer.amending());
+        composer.cancel_amend();
+        assert!(!composer.amending());
+        assert_eq!(composer.branch(), "feat/TICKET-4/x");
+        assert_eq!(composer.form().commit.kind, "feat", "first type again");
+        assert_eq!(composer.form().commit.scope, "");
+        assert_eq!(composer.form().commit.subject, "");
+        assert_eq!(composer.form().commit.body, "");
+        assert_eq!(
+            composer.form().commit.footer,
+            "",
+            "no branch footer after cancel"
+        );
+        assert!(composer.draft_empty());
+        assert!(
+            composer
+                .issues()
+                .iter()
+                .any(|issue| issue.severity == crate::domain::validate::Severity::Error),
+            "an empty subject is reported again"
+        );
     }
 }

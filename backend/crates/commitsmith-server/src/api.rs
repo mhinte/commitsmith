@@ -193,6 +193,40 @@ pub enum Action {
     },
     /// Read branch, files, history and plan again (something changed outside).
     Refresh,
+    /// Stash the working tree, optionally including untracked files.
+    StashPush {
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default)]
+        untracked: bool,
+    },
+    /// Pop `stash@{index}`, dropping it when the pop is clean.
+    StashPop { index: usize },
+    /// Apply `stash@{index}` and keep the entry.
+    StashApply { index: usize },
+    /// Drop `stash@{index}`.
+    StashDrop { index: usize },
+    /// Apply `id` on top of HEAD.
+    CherryPick { id: String },
+    /// Finish a conflicted cherry-pick after staging the resolution.
+    CherryPickContinue,
+    /// Abort a conflicted cherry-pick.
+    CherryPickAbort,
+    /// Declare a stash-pop conflict resolved; the stash entry stays.
+    StashPopContinue,
+    /// Roll back a conflicted stash pop; the stash entry stays.
+    StashPopAbort,
+    /// Load HEAD's message into the composer for amending.
+    AmendLoad {
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Leave amend mode and empty the draft.
+    AmendCancel,
+    /// Move HEAD back one commit, keeping its changes staged (`reset --soft`).
+    UndoLast,
+    /// Reset HEAD to a commit; `mode` is `soft`, `mixed` or `hard`.
+    ResetTo { id: String, mode: String },
 }
 
 /// One entry of the repository allowlist.
@@ -651,6 +685,33 @@ pub struct CommitDetailDto {
     pub diff: Option<DiffDto>,
 }
 
+/// One entry of the stash stack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StashDto {
+    pub index: usize,
+    pub id: String,
+    pub message: String,
+}
+
+/// One line of HEAD's reflog, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReflogEntryDto {
+    pub id: String,
+    pub short_id: String,
+    /// First word of git's reflog subject, e.g. `commit`.
+    pub action: String,
+    /// The rest of the reflog subject.
+    pub summary: String,
+}
+
+/// A conflict that blocks the writing actions until it is continued or
+/// aborted: `kind` is `cherry_pick` or `stash_pop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictDto {
+    pub kind: String,
+    pub summary: String,
+}
+
 /// The whole state after an action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -685,6 +746,21 @@ pub struct Snapshot {
     /// The branch name the wizard would create; `None` until suggested.
     #[serde(default)]
     pub branch_preview: Option<BranchPreviewDto>,
+    /// True when HEAD sits on an upstream branch and is not ahead of it.
+    #[serde(default)]
+    pub head_pushed: bool,
+    /// The stash stack, newest first.
+    #[serde(default)]
+    pub stashes: Vec<StashDto>,
+    /// HEAD's reflog, newest first.
+    #[serde(default)]
+    pub reflog: Vec<ReflogEntryDto>,
+    /// Set while a cherry-pick or stash pop left conflicts to resolve.
+    #[serde(default)]
+    pub conflict: Option<ConflictDto>,
+    /// True while the composer drafts a replacement for HEAD.
+    #[serde(default)]
+    pub amending: bool,
 }
 
 /// The branch list as the snapshot shows it. With an upstream the counts are
@@ -1025,6 +1101,23 @@ mod tests {
                 name: Some("feat/mmu/TICKET-7/add-a-thing".to_string()),
                 error: None,
             }),
+            head_pushed: true,
+            stashes: vec![StashDto {
+                index: 0,
+                id: "abc1234".to_string(),
+                message: "WIP on main: 1 feat: x".to_string(),
+            }],
+            reflog: vec![ReflogEntryDto {
+                id: "abc1234".to_string(),
+                short_id: "abc1234".to_string(),
+                action: "commit:".to_string(),
+                summary: "feat: add a thing".to_string(),
+            }],
+            conflict: Some(ConflictDto {
+                kind: "cherry_pick".to_string(),
+                summary: "cherry-pick has conflicts".to_string(),
+            }),
+            amending: true,
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
@@ -1047,9 +1140,19 @@ mod tests {
             "tag_suggestion",
             "created_tag",
             "branch_preview",
+            "head_pushed",
+            "stashes",
+            "reflog",
+            "conflict",
+            "amending",
         ] {
             assert!(value.get(key).is_some(), "missing {key}: {value}");
         }
+        assert_eq!(value["head_pushed"], true);
+        assert_eq!(value["stashes"][0]["index"], 0);
+        assert_eq!(value["reflog"][0]["action"], "commit:");
+        assert_eq!(value["conflict"]["kind"], "cherry_pick");
+        assert_eq!(value["amending"], true);
         assert_eq!(value["message_id"], 1);
         assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(value["config"]["emoji"], true);

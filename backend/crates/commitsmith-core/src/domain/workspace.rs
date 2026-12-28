@@ -265,10 +265,94 @@ pub fn parse_branch_overview(output: &str) -> BranchOverview {
     BranchOverview { branches, sync }
 }
 
+/// One stash entry, as `git stash list` lists it (newest first).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashEntry {
+    /// Position in the stash stack; `stash@{index}` names it.
+    pub index: usize,
+    /// Full commit id of the stash commit.
+    pub id: String,
+    /// The stash subject, e.g. `WIP on main: 1234567 feat: x`.
+    pub message: String,
+}
+
+/// One line of the reflog, for the history view's jump list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReflogEntry {
+    /// Full commit id the entry points at.
+    pub id: String,
+    /// Abbreviated id.
+    pub short_id: String,
+    /// First word of git's reflog subject, e.g. `commit`.
+    pub action: String,
+    /// The rest of the reflog subject, e.g. `feat: add a thing`.
+    pub summary: String,
+}
+
+/// Parse `git stash list --format=%gd%x00%H%x00%gs` (one line per entry).
+pub fn parse_stashes(output: &str) -> Vec<StashEntry> {
+    let mut stashes = Vec::new();
+    for line in output.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\0');
+        let (Some(gd), Some(id), Some(message)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let index = gd
+            .strip_prefix("stash@{")
+            .and_then(|rest| rest.strip_suffix('}'))
+            .and_then(|digits| digits.parse::<usize>().ok());
+        let Some(index) = index else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        stashes.push(StashEntry {
+            index,
+            id: id.to_string(),
+            message: message.to_string(),
+        });
+    }
+    stashes
+}
+
+/// Parse `git reflog -n 20 --format=%H%x00%h%x00%gs` (newest first).
+pub fn parse_reflog(output: &str) -> Vec<ReflogEntry> {
+    let mut entries = Vec::new();
+    for line in output.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut parts = line.split('\0');
+        let (Some(id), Some(short_id), Some(subject)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let (action, summary) = match subject.split_once(' ') {
+            Some((action, rest)) => (action, rest.trim()),
+            None => (subject, ""),
+        };
+        entries.push(ReflogEntry {
+            id: id.to_string(),
+            short_id: short_id.to_string(),
+            action: action.to_string(),
+            summary: summary.to_string(),
+        });
+    }
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        BranchOverview, ChangedFile, FileState, parse_branch_overview, parse_status, parse_track,
+        BranchOverview, ChangedFile, FileState, parse_branch_overview, parse_reflog, parse_stashes,
+        parse_status, parse_track,
     };
 
     #[test]
@@ -379,5 +463,31 @@ mod tests {
         let overview = BranchOverview::default();
         assert!(overview.sync_of("main").is_none());
         assert_eq!(ChangedFile::new("a", None, None).paths(), ["a"]);
+    }
+
+    #[test]
+    fn stashes_take_the_index_from_gd_and_keep_the_message() {
+        let stashes = parse_stashes(
+            "stash@{0}\0aaaa\0WIP on main: 1 feat: x\nstash@{2}\0bbbb\0On feat: custom\n",
+        );
+        assert_eq!(stashes.len(), 2);
+        assert_eq!((stashes[0].index, stashes[0].id.as_str()), (0, "aaaa"));
+        assert_eq!(stashes[0].message, "WIP on main: 1 feat: x");
+        assert_eq!((stashes[1].index, stashes[1].id.as_str()), (2, "bbbb"));
+        assert!(parse_stashes("").is_empty());
+    }
+
+    #[test]
+    fn reflog_splits_the_action_from_the_summary() {
+        let entries = parse_reflog(
+            "aaaa\0aaaa\0commit: feat: add a thing\nbbbb\0bbbb\0reset: moving to HEAD~1\ncccc\0cccc\0checkout\n",
+        );
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].action, "commit:");
+        assert_eq!(entries[0].summary, "feat: add a thing");
+        assert_eq!(entries[1].action, "reset:");
+        assert_eq!(entries[1].summary, "moving to HEAD~1");
+        assert_eq!(entries[2].action, "checkout");
+        assert_eq!(entries[2].summary, "");
     }
 }
