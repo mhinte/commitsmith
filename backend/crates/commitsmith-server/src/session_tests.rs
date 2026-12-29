@@ -3601,3 +3601,438 @@ fn operation_actions_refuse_without_an_operation() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A linear history of eight commits; from the fourth on `a.txt` says "bad".
+/// Returns the repo, the good end (c1) and the bad end (c8 = HEAD).
+fn bisect_repo(name: &str) -> (PathBuf, String, String) {
+    let dir = repository(name, "main");
+    for index in 1..=8 {
+        let content = if index >= 4 { "bad" } else { "good" };
+        std::fs::write(dir.join("a.txt"), format!("{content} {index}\n")).unwrap();
+        git(&dir, &["add", "a.txt"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", &format!("chore: c{index}")]).unwrap();
+    }
+    let good = rev(&dir, "HEAD~7");
+    let bad = rev(&dir, "HEAD");
+    (dir, good, bad)
+}
+
+#[test]
+fn bisect_start_mark_finish_and_reset_work_with_notes_and_gating() {
+    let (dir, good, bad) = bisect_repo("r9-bisect-flow");
+    let bad_middle = rev(&dir, &format!("{bad}~4"));
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    assert!(session.snapshot().bisect.is_none(), "no bisect yet");
+
+    // The history's selected commit can serve as the good end (the UI does
+    // exactly that: good = selected id, bad = HEAD).
+    let selected = session.snapshot().history.selected.clone().unwrap();
+    assert_eq!(selected, bad);
+    let _ = selected;
+
+    let started = session
+        .apply(Action::BisectStart {
+            good: good.clone(),
+            bad: Some(bad.clone()),
+        })
+        .unwrap();
+    let bisect = started.bisect.clone().expect("a running bisect");
+    assert!(bisect.running);
+    assert_eq!(bisect.original.as_deref(), Some("main"));
+    assert_eq!(bisect.steps_left, Some(2));
+    assert!(bisect.first_bad.is_none());
+    let current = bisect.current.expect("a candidate");
+    assert_eq!(current.summary, "chore: c4");
+    assert_eq!(
+        started.message.as_deref(),
+        Some("bisect gestartet · noch ~2 Schritte")
+    );
+
+    // While the bisect runs, the writing actions are refused with 409.
+    for action in [
+        Action::Commit,
+        Action::Checkout {
+            name: "main".to_string(),
+        },
+        Action::CreateBranch {
+            name: "feat/x".to_string(),
+        },
+        Action::CherryPick { id: bad.clone() },
+        Action::StashPush {
+            message: None,
+            untracked: false,
+        },
+        Action::StashPop { index: 0 },
+        Action::StashApply { index: 0 },
+        Action::UndoLast,
+        Action::ResetTo {
+            id: good.clone(),
+            mode: "soft".to_string(),
+        },
+        Action::AmendLoad { replace: true },
+        Action::BranchPreview {
+            kind: "merge".to_string(),
+            source: "main".to_string(),
+        },
+        Action::BranchMerge {
+            source: "main".to_string(),
+            head: bad.clone(),
+            source_id: bad.clone(),
+        },
+        Action::BranchRebase {
+            source: "main".to_string(),
+            head: bad.clone(),
+            source_id: bad.clone(),
+        },
+        Action::TagCreate {
+            name: Some("v9.9.9".to_string()),
+        },
+        Action::BisectStart {
+            good: good.clone(),
+            bad: Some(bad.clone()),
+        },
+    ] {
+        let refused = failure(session.apply(action.clone()));
+        assert_eq!(refused.status(), 409, "{action:?}: {}", refused.message());
+        assert!(
+            refused.message().contains("bisect"),
+            "{action:?} names the bisect: {}",
+            refused.message()
+        );
+    }
+    // Stage/unstage/diff stay allowed during a bisect. Staging a real change
+    // makes the tree dirty for the mark check below.
+    let original = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+    std::fs::write(dir.join("a.txt"), "dirty\n").unwrap();
+    let staged = session
+        .apply(Action::Stage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    assert_eq!(staged.bisect.as_ref().map(|b| b.running), Some(true));
+
+    // Marking with a dirty tree is refused: the checkout would fail.
+    let dirty = failure(session.apply(Action::BisectMark {
+        verdict: "bad".to_string(),
+    }));
+    assert_eq!(dirty.status(), 409);
+    assert!(
+        dirty.message().contains("clean working tree"),
+        "{}",
+        dirty.message()
+    );
+    session
+        .apply(Action::Unstage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    std::fs::write(dir.join("a.txt"), original).unwrap();
+
+    // Unknown verdicts are 400.
+    let unknown = failure(session.apply(Action::BisectMark {
+        verdict: "maybe".to_string(),
+    }));
+    assert_eq!(unknown.status(), 400);
+
+    // c4 is bad -> the next candidate is c3; the note names the marked commit.
+    let marked = session
+        .apply(Action::BisectMark {
+            verdict: "bad".to_string(),
+        })
+        .unwrap();
+    let bisect = marked.bisect.clone().expect("still running");
+    assert!(bisect.running);
+    assert_eq!(
+        bisect.current.as_ref().map(|c| c.summary.as_str()),
+        Some("chore: c3")
+    );
+    assert_eq!(
+        marked.message.as_deref(),
+        Some(format!("schlecht: {} · noch ~1 Schritte", current.short_id).as_str())
+    );
+
+    // c3 is good -> git settles on c4; the markers stay until reset.
+    let settled = session
+        .apply(Action::BisectMark {
+            verdict: "good".to_string(),
+        })
+        .unwrap();
+    let bisect = settled.bisect.clone().expect("settled, markers stay");
+    assert!(!bisect.running);
+    assert_eq!(
+        bisect.first_bad.as_ref().map(|c| c.summary.as_str()),
+        Some("chore: c4")
+    );
+    assert_eq!(bisect.steps_left, None);
+    assert_eq!(
+        settled.message.as_deref(),
+        Some(format!("erster schlechter Commit: {} chore: c4", &bad_middle[..7]).as_str())
+    );
+    // The writing actions stay refused: the result is waiting for reset.
+    let refused = failure(session.apply(Action::Commit));
+    assert_eq!(refused.status(), 409);
+    // Marking a settled bisect is refused too.
+    let settled_mark = failure(session.apply(Action::BisectMark {
+        verdict: "good".to_string(),
+    }));
+    assert_eq!(settled_mark.status(), 409, "{}", settled_mark.message());
+    assert!(settled_mark.message().contains("settled"));
+
+    // Reset returns to main at the bad commit and removes the markers.
+    let reset = session.apply(Action::BisectReset).unwrap();
+    assert!(reset.bisect.is_none(), "markers removed");
+    assert_eq!(reset.message.as_deref(), Some("bisect beendet"));
+    assert_eq!(session.branch(), "main");
+    assert_eq!(head_of(&dir), bad);
+    // Commit is allowed again.
+    session.apply(Action::Commit).unwrap_or_else(|failure| {
+        // The draft has no subject yet — the file list determines that; only
+        // the bisect gate matters here, so a form error is fine as long as it
+        // is not a 409 about the bisect.
+        assert!(
+            !failure.message().contains("bisect"),
+            "{}",
+            failure.message()
+        );
+        session.snapshot()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bisect_start_defaults_bad_to_head_and_refuses_bad_inputs() {
+    let (dir, good, bad) = bisect_repo("r9-bisect-inputs");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    // Non-hex good is 400; unknown hex is 400.
+    let invalid = failure(session.apply(Action::BisectStart {
+        good: "HEAD~1".to_string(),
+        bad: None,
+    }));
+    assert_eq!(invalid.status(), 400);
+    let unknown = failure(session.apply(Action::BisectStart {
+        good: "deadbeef".to_string(),
+        bad: None,
+    }));
+    assert_eq!(unknown.status(), 400);
+    // good == bad is 409.
+    let same = failure(session.apply(Action::BisectStart {
+        good: bad.clone(),
+        bad: Some(bad.clone()),
+    }));
+    assert_eq!(same.status(), 409);
+    assert!(same.message().contains("same commit"), "{}", same.message());
+
+    // A dirty tree (untracked counts) refuses before git sees it.
+    std::fs::write(dir.join("untracked.txt"), "x\n").unwrap();
+    let dirty = failure(session.apply(Action::BisectStart {
+        good: good.clone(),
+        bad: None,
+    }));
+    assert_eq!(dirty.status(), 409);
+    assert!(
+        dirty.message().contains("clean working tree"),
+        "{}",
+        dirty.message()
+    );
+    assert!(dirty.message().contains("untracked.txt"));
+    assert!(session.snapshot().bisect.is_none());
+    std::fs::remove_file(dir.join("untracked.txt")).unwrap();
+
+    // bad omitted defaults to HEAD.
+    let started = session
+        .apply(Action::BisectStart {
+            good: good.clone(),
+            bad: None,
+        })
+        .unwrap();
+    let bisect = started.bisect.expect("running");
+    assert!(bisect.running);
+    assert_eq!(
+        started.message.as_deref(),
+        Some("bisect gestartet · noch ~2 Schritte")
+    );
+    session.apply(Action::BisectReset).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bisect_skip_and_reset_refusals_work() {
+    let (dir, good, bad) = bisect_repo("r9-bisect-skip");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    // Nothing to skip, nothing to reset without a bisect.
+    let no_skip = failure(session.apply(Action::BisectSkip));
+    assert_eq!(no_skip.status(), 409);
+    assert!(no_skip.message().contains("no bisect running"));
+    let no_reset = failure(session.apply(Action::BisectReset));
+    assert_eq!(no_reset.status(), 409);
+    assert!(no_reset.message().contains("no bisect to end"));
+    let no_mark = failure(session.apply(Action::BisectMark {
+        verdict: "good".to_string(),
+    }));
+    assert_eq!(no_mark.status(), 409);
+
+    session
+        .apply(Action::BisectStart {
+            good,
+            bad: Some(bad.clone()),
+        })
+        .unwrap();
+    let before = session.snapshot().bisect.unwrap().current.unwrap();
+    let skipped = session.apply(Action::BisectSkip).unwrap();
+    let after = skipped.bisect.unwrap().current.unwrap();
+    assert_ne!(before.id, after.id, "skip moves to another candidate");
+    assert!(
+        skipped
+            .message
+            .as_deref()
+            .is_some_and(|text| text.starts_with("übersprungen: ")),
+        "{:?}",
+        skipped.message
+    );
+
+    // A dirty tree refuses the skip, too.
+    std::fs::write(dir.join("a.txt"), "dirty\n").unwrap();
+    let dirty = failure(session.apply(Action::BisectSkip));
+    assert_eq!(dirty.status(), 409);
+    assert!(dirty.message().contains("clean working tree"));
+    git(&dir, &["checkout", "--", "a.txt"]).unwrap();
+
+    let reset = session.apply(Action::BisectReset).unwrap();
+    assert!(reset.bisect.is_none());
+    assert_eq!(head_of(&dir), bad);
+    assert_eq!(session.branch(), "main");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_bisect_started_outside_the_session_is_detected_without_steps() {
+    let (dir, good, bad) = bisect_repo("r9-bisect-external");
+    // `git bisect start` in a terminal, before the session opens.
+    git(&dir, &["bisect", "start", &bad, &good]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.snapshot();
+    let bisect = snapshot.bisect.expect("detected from git markers");
+    assert!(bisect.running);
+    assert_eq!(bisect.original.as_deref(), Some("main"));
+    assert_eq!(
+        bisect.steps_left, None,
+        "git does not store the count; unknown after a restart"
+    );
+    assert_eq!(
+        bisect.current.as_ref().map(|c| c.summary.as_str()),
+        Some("chore: c4")
+    );
+    // The writing actions are refused even though this session never started
+    // the bisect.
+    let refused = failure(session.apply(Action::Checkout {
+        name: "main".to_string(),
+    }));
+    assert_eq!(refused.status(), 409);
+    assert!(refused.message().contains("bisect"));
+    // Marking works: the note has no step count, and git settles on c4 after
+    // the second mark.
+    let marked = session
+        .apply(Action::BisectMark {
+            verdict: "bad".to_string(),
+        })
+        .unwrap();
+    assert_eq!(
+        marked.message.as_deref(),
+        Some(
+            format!(
+                "schlecht: {} · noch ~1 Schritte",
+                bisect.current.unwrap().short_id
+            )
+            .as_str()
+        )
+    );
+    let settled = session
+        .apply(Action::BisectMark {
+            verdict: "good".to_string(),
+        })
+        .unwrap();
+    let bisect = settled.bisect.expect("settled");
+    assert!(!bisect.running);
+    assert_eq!(
+        bisect.first_bad.map(|c| c.summary),
+        Some("chore: c4".to_string())
+    );
+    session.apply(Action::BisectReset).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_settled_bisect_survives_a_new_session_and_still_blocks_writing() {
+    let (dir, good, bad) = bisect_repo("r9-bisect-restart");
+    git(&dir, &["bisect", "start", &bad, &good]).unwrap();
+    git(&dir, &["bisect", "bad"]).unwrap();
+    let output = git(&dir, &["bisect", "good"]).unwrap();
+    assert!(
+        output.contains("is the first bad commit"),
+        "git settled: {output}"
+    );
+    // A fresh session reads the settled state from BISECT_LOG alone.
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session.snapshot();
+    let bisect = snapshot.bisect.expect("markers are still there");
+    assert!(!bisect.running);
+    assert_eq!(
+        bisect.first_bad.as_ref().map(|c| c.summary.as_str()),
+        Some("chore: c4")
+    );
+    assert_eq!(bisect.steps_left, None);
+    let refused = failure(session.apply(Action::BisectMark {
+        verdict: "good".to_string(),
+    }));
+    assert_eq!(refused.status(), 409);
+    let reset = session.apply(Action::BisectReset).unwrap();
+    assert!(reset.bisect.is_none());
+    assert_eq!(head_of(&dir), bad);
+    assert_eq!(session.branch(), "main");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_bisect_is_refused_at_a_conflict_and_on_an_unborn_repo() {
+    let (dir, good, _bad) = bisect_repo("r9-bisect-conflict");
+    // A conflicting cherry-pick blocks bisect_start.
+    let (conflict_dir, _side) = pick_conflict_repo("r9-bisect-conflict-mid");
+    let mut session = Session::open_with(&conflict_dir, Config::conventional()).unwrap();
+    let head = head_of(&conflict_dir);
+    session
+        .apply(Action::CherryPick {
+            id: rev(&conflict_dir, "side"),
+        })
+        .unwrap();
+    assert!(session.snapshot().conflict.is_some());
+    let refused = failure(session.apply(Action::BisectStart {
+        good: head.clone(),
+        bad: None,
+    }));
+    assert_eq!(refused.status(), 409);
+    assert!(
+        refused.message().contains("conflict"),
+        "{}",
+        refused.message()
+    );
+    let _ = std::fs::remove_dir_all(conflict_dir);
+
+    // Nothing to bisect on a repository without commits.
+    let empty = scratch("r9-bisect-empty");
+    git(&empty, &["init", "-q", "-b", "main"]).unwrap();
+    let mut session = Session::open_with(&empty, Config::conventional()).unwrap();
+    let refused = failure(session.apply(Action::BisectStart {
+        good: good.clone(),
+        bad: None,
+    }));
+    assert_eq!(refused.status(), 409);
+    assert!(
+        refused.message().contains("no commit yet"),
+        "{}",
+        refused.message()
+    );
+    let _ = std::fs::remove_dir_all(empty);
+    let _ = std::fs::remove_dir_all(dir);
+}

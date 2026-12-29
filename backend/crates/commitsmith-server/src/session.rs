@@ -13,6 +13,7 @@ use commitsmith_core::application::form::Form;
 use commitsmith_core::application::history::{self, Basis, HistoryView, build_plan};
 use commitsmith_core::application::repo::RepoInfo;
 use commitsmith_core::domain::author::AuthorSlug;
+use commitsmith_core::domain::bisect::Verdict;
 use commitsmith_core::domain::branch::{self, BranchKind, BranchTemplate};
 use commitsmith_core::domain::conflict::{
     BINARY_MESSAGE, Choice, ContentView, MAX_CONFLICT_BYTES, classify_content, resolution,
@@ -29,11 +30,11 @@ use commitsmith_core::infrastructure::config::{
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
-    self, Action, BasisDto, BasisState, BranchPreviewDto, CommitDetailDto, CommitFileDto,
-    ConfigDto, ConflictDto, ConflictFileDto, ConflictFileViewDto, DiffDto, FormDto, HistoryDto,
-    HistoryEntryDto, IssueDto, MergePreviewDto, OperationDto, PlanDto, PreviewCommitDto,
-    ReflogEntryDto, RepoDto, SettingsDto, SettingsEditableDto, SettingsPatchDto, SettingsValuesDto,
-    Snapshot, StashDto, TypeDto,
+    self, Action, BasisDto, BasisState, BisectCommitDto, BisectDto, BranchPreviewDto,
+    CommitDetailDto, CommitFileDto, ConfigDto, ConflictDto, ConflictFileDto, ConflictFileViewDto,
+    DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, MergePreviewDto, OperationDto,
+    PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto, SettingsEditableDto,
+    SettingsPatchDto, SettingsValuesDto, Snapshot, StashDto, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -134,6 +135,14 @@ pub struct Session {
     /// The open merge or rebase, read from git markers on every workspace
     /// refresh; survives restarts and external merges.
     operation: Option<git::OperationState>,
+    /// The bisect as git's markers describe it (running or settled on a
+    /// culprit, until reset); `None` when there is none.
+    bisect: Option<git::BisectState>,
+    /// The parsed output of the last bisect command the session ran: its
+    /// `roughly N steps` (git stores nothing for it) and the verdict; cleared
+    /// when the bisect ends (`bisect_reset`), because a later bisect started
+    /// outside the session must not inherit it.
+    bisect_output: Option<git::BisectOutput>,
     /// The last merge/rebase preview; cleared by any mutating action.
     preview: Option<git::Preview>,
     /// The unmerged path `conflict_open` loaded for the conflict modal, and
@@ -219,6 +228,8 @@ impl Session {
             reflog: Vec::new(),
             stash_conflict: false,
             operation: None,
+            bisect: None,
+            bisect_output: None,
             preview: None,
             conflict_open: None,
             conflict_text: None,
@@ -429,6 +440,13 @@ impl Session {
                     self.conflict_files(&state.conflicts)
                 },
             }),
+            bisect: self.bisect.as_ref().map(|state| BisectDto {
+                running: state.running,
+                original: state.original.clone(),
+                current: state.current.as_ref().map(bisect_commit_dto),
+                steps_left: state.steps_left,
+                first_bad: state.first_bad.as_ref().map(bisect_commit_dto),
+            }),
             conflict_file: self.conflict_file_view(),
             preview: self.preview.as_ref().map(|preview| MergePreviewDto {
                 kind: preview.kind.clone(),
@@ -596,12 +614,48 @@ impl Session {
                 "cannot {what} during a conflict · resolve or abort it first"
             )));
         }
+        if git::operation_in_progress(&self.root) == Some("bisect") {
+            return Err(Failure::conflict(format!(
+                "cannot {what} while a bisect runs · end the bisect first"
+            )));
+        }
         if let Some(kind) = git::operation_in_progress(&self.root) {
             return Err(Failure::conflict(format!(
                 "cannot {what} during a {kind} · finish or abort it first"
             )));
         }
         Ok(())
+    }
+
+    /// True while git reports a bisect marker of any kind (running or settled,
+    /// markers stay until `bisect_reset`).
+    fn bisect_markers(&self) -> bool {
+        git::operation_in_progress(&self.root) == Some("bisect")
+    }
+
+    /// Reads the bisect state from git's markers; the session's last output
+    /// parse supplies the `roughly N steps` (and a verdict git has not logged
+    /// yet). When no bisect exists any more (reset, or ended outside), the
+    /// remembered output is dropped so a later bisect cannot inherit it.
+    fn refresh_bisect(&mut self) {
+        let state = git::bisect_state(&self.root, self.bisect_output.as_ref());
+        if state.is_none() {
+            self.bisect_output = None;
+        }
+        self.bisect = state;
+    }
+
+    /// After a bisect command: remember its parse, refresh history, plan and
+    /// workspace (HEAD moved), close open details and end an amend draft (the
+    /// HEAD it pointed at is gone).
+    fn after_bisect(&mut self, output: git::BisectOutput) {
+        self.bisect_output = Some(output);
+        self.composer.set_amending(false);
+        self.reload_history();
+        self.rebuild_plan(self.view.basis, false);
+        self.refresh_workspace();
+        self.diff = None;
+        self.commit = None;
     }
 
     /// Reads the stash list, the reflog and the pushed state of HEAD.
@@ -865,6 +919,11 @@ impl Session {
                         conflict.kind
                     )));
                 }
+                if self.bisect_markers() {
+                    return Err(Failure::conflict(
+                        "cannot tag during a bisect · end the bisect first",
+                    ));
+                }
                 if let Some(kind) = git::operation_in_progress(&self.root) {
                     return Err(Failure::conflict(format!(
                         "cannot tag during a {kind} · finish or abort it first"
@@ -1123,6 +1182,10 @@ impl Session {
                 self.note(format!("reset to {} ({mode})", short_id(&target)));
                 Ok(())
             }
+            Action::BisectStart { good, bad } => self.bisect_start(&good, bad.as_deref()),
+            Action::BisectMark { verdict } => self.bisect_mark(&verdict),
+            Action::BisectSkip => self.bisect_skip(),
+            Action::BisectReset => self.bisect_reset(),
             Action::BranchPreview { kind, source } => self.preview_merge(&kind, &source),
             Action::BranchMerge {
                 source,
@@ -1347,6 +1410,177 @@ impl Session {
         self.diff = None;
         self.note(discard_note(discarded, skipped));
         Ok(())
+    }
+
+    /// Resolves a requested commit id for a bisect: hex only (400), then a
+    /// real commit (400). `None` when the string is meant as "HEAD".
+    fn bisect_commit(&self, id: &str, what: &str) -> Result<String, Failure> {
+        if !git::valid_commit_id(id) {
+            return Err(Failure::bad_request(format!(
+                "`{id}` is not a commit id for the {what} end"
+            )));
+        }
+        git::resolve_commit(&self.root, id)
+            .ok_or_else(|| Failure::bad_request(format!("no commit `{id}` for the {what} end")))
+    }
+
+    /// `bisect_start { good, bad }`: `bad` defaults to HEAD, `good` is a hex
+    /// commit id. Needs a clean tree (untracked count), no conflict, no open
+    /// merge/rebase and no bisect yet. Git checks out the middle commit.
+    fn bisect_start(&mut self, good: &str, bad: Option<&str>) -> Result<(), Failure> {
+        if self.conflict().is_some() {
+            return Err(Failure::conflict(
+                "cannot start a bisect during a conflict · resolve or abort it first",
+            ));
+        }
+        if let Some(kind) = git::operation_in_progress(&self.root) {
+            let message = if kind == "bisect" {
+                "a bisect is already running · end it first".to_string()
+            } else {
+                format!("cannot start a bisect during a {kind} · finish or abort it first")
+            };
+            return Err(Failure::conflict(message));
+        }
+        let Some(head) = git::head_commit(&self.root) else {
+            return Err(Failure::conflict("nothing to bisect · no commit yet"));
+        };
+        let good = good.trim();
+        let good_id = self.bisect_commit(good, "good")?;
+        let bad_id = match bad.map(str::trim).filter(|bad| !bad.is_empty()) {
+            Some(bad) => self.bisect_commit(bad, "bad")?,
+            None => head,
+        };
+        if good_id == bad_id {
+            return Err(Failure::conflict(
+                "good and bad are the same commit · nothing to bisect",
+            ));
+        }
+        let dirty = git::working_tree_changes(&self.root);
+        if !dirty.is_empty() {
+            return Err(Failure::conflict(format!(
+                "bisect needs a clean working tree · {}",
+                dirty.join(", ")
+            )));
+        }
+        let output = git::bisect_start(&self.root, &good_id, &bad_id).map_err(git_failure)?;
+        let said = bisect_note_started(&output);
+        self.after_bisect(output);
+        self.note(said);
+        Ok(())
+    }
+
+    /// `bisect_mark { verdict }`: only while git still asks (running); clean
+    /// tree needed. Git checks out the next candidate or settles on first bad.
+    fn bisect_mark(&mut self, verdict: &str) -> Result<(), Failure> {
+        let verdict = Verdict::parse(verdict).ok_or_else(|| {
+            Failure::bad_request(format!(
+                "unknown bisect verdict `{verdict}` · expected good or bad"
+            ))
+        })?;
+        self.require_bisect_running()?;
+        self.require_bisect_clean()?;
+        let marked = self.bisect.as_ref().and_then(|state| state.current.clone());
+        let output = git::bisect_mark(&self.root, verdict).map_err(git_failure)?;
+        self.after_bisect(output);
+        let said = self.bisect_note_mark(verdict, marked.as_ref());
+        self.note(said);
+        Ok(())
+    }
+
+    /// `bisect_skip`: skips the checked-out candidate while a bisect runs.
+    fn bisect_skip(&mut self) -> Result<(), Failure> {
+        self.require_bisect_running()?;
+        self.require_bisect_clean()?;
+        let skipped = self.bisect.as_ref().and_then(|state| state.current.clone());
+        let output = git::bisect_skip(&self.root).map_err(git_failure)?;
+        self.after_bisect(output);
+        let said = self.bisect_note_skip(skipped.as_ref());
+        self.note(said);
+        Ok(())
+    }
+
+    /// `bisect_reset`: back to where the bisect started; clears the markers
+    /// and the session's remembered output. Refused when no bisect exists.
+    fn bisect_reset(&mut self) -> Result<(), Failure> {
+        self.refresh_bisect();
+        if self.bisect.is_none() {
+            return Err(Failure::conflict("no bisect to end"));
+        }
+        git::bisect_reset(&self.root).map_err(git_failure)?;
+        self.bisect_output = None;
+        self.composer.set_amending(false);
+        if let Some(info) = git::open(&self.root) {
+            self.observed_branch = info.branch.clone();
+            // Keeps the draft; the branch follows git back to where it was.
+            self.composer.note_branch(&info.branch);
+        }
+        self.reload_history();
+        self.rebuild_plan(self.view.basis, false);
+        self.refresh_workspace();
+        self.diff = None;
+        self.commit = None;
+        self.note("bisect beendet".to_string());
+        Ok(())
+    }
+
+    /// A bisect must exist and still ask for tests; a settled one has the
+    /// markers (so the reset is still offered) but no current candidate.
+    fn require_bisect_running(&mut self) -> Result<(), Failure> {
+        self.refresh_bisect();
+        match &self.bisect {
+            Some(state) if state.running => Ok(()),
+            Some(_) => Err(Failure::conflict(
+                "the bisect is settled · end it first (the first bad commit is known)",
+            )),
+            None => Err(Failure::conflict("no bisect running")),
+        }
+    }
+
+    /// The bisect checkout fails on dirt with git's own message; refusing here
+    /// names the paths first.
+    fn require_bisect_clean(&self) -> Result<(), Failure> {
+        let dirty = git::working_tree_changes(&self.root);
+        if !dirty.is_empty() {
+            return Err(Failure::conflict(format!(
+                "bisect needs a clean working tree · {}",
+                dirty.join(", ")
+            )));
+        }
+        Ok(())
+    }
+
+    /// The note after `bisect_mark`: the culprit once the state settled,
+    /// otherwise the marked commit and the remaining steps.
+    fn bisect_note_mark(
+        &self,
+        verdict: Verdict,
+        marked: Option<&commitsmith_core::domain::bisect::BisectCommit>,
+    ) -> String {
+        let state = self.bisect.as_ref();
+        if let Some(first_bad) = state.and_then(|state| state.first_bad.as_ref()) {
+            return bisect_note_first_bad(first_bad);
+        }
+        let word = match verdict {
+            Verdict::Good => "gut",
+            Verdict::Bad => "schlecht",
+        };
+        let short = marked.map_or("", |commit| commit.short_id.as_str());
+        let steps = state.and_then(|state| state.steps_left);
+        format!("{word}: {short}{}", bisect_steps(steps))
+    }
+
+    /// The note after `bisect_skip`; a skip can also settle the bisect.
+    fn bisect_note_skip(
+        &self,
+        skipped: Option<&commitsmith_core::domain::bisect::BisectCommit>,
+    ) -> String {
+        let state = self.bisect.as_ref();
+        if let Some(first_bad) = state.and_then(|state| state.first_bad.as_ref()) {
+            return bisect_note_first_bad(first_bad);
+        }
+        let short = skipped.map_or("", |commit| commit.short_id.as_str());
+        let steps = state.and_then(|state| state.steps_left);
+        format!("übersprungen: {short}{}", bisect_steps(steps))
     }
 
     /// Refreshes history, plan and workspace after a merge/rebase step and
@@ -1735,6 +1969,7 @@ impl Session {
         self.branches = git::branches(&self.root);
         self.files = git::changes(&self.root);
         self.operation = git::operation_state(&self.root);
+        self.refresh_bisect();
         if !self.is_unmerged(&self.conflict_open.clone().unwrap_or_default()) {
             self.conflict_open = None;
             self.conflict_text = None;
@@ -1859,6 +2094,39 @@ impl Session {
 /// The first seven characters of a resolved commit id, for notes and messages.
 fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
+}
+
+/// A core bisect commit as the snapshot carries it.
+fn bisect_commit_dto(commit: &commitsmith_core::domain::bisect::BisectCommit) -> BisectCommitDto {
+    BisectCommitDto {
+        id: commit.id.clone(),
+        short_id: commit.short_id.clone(),
+        summary: commit.summary.clone(),
+    }
+}
+
+/// `· noch ~N Schritte` when git gave a count, nothing after a restart.
+fn bisect_steps(steps_left: Option<u32>) -> String {
+    match steps_left {
+        Some(steps) => format!(" · noch ~{steps} Schritte"),
+        None => String::new(),
+    }
+}
+
+/// The note after `bisect_start`: `bisect gestartet · noch ~N Schritte`.
+fn bisect_note_started(output: &git::BisectOutput) -> String {
+    format!("bisect gestartet{}", bisect_steps(output.steps_left))
+}
+
+/// `erster schlechter Commit: <short> <summary>` — the settled verdict; the
+/// subject comes from `BISECT_LOG` when the output line has none.
+fn bisect_note_first_bad(first_bad: &commitsmith_core::domain::bisect::BisectCommit) -> String {
+    let summary = first_bad.summary.trim();
+    if summary.is_empty() {
+        format!("erster schlechter Commit: {}", first_bad.short_id)
+    } else {
+        format!("erster schlechter Commit: {} {summary}", first_bad.short_id)
+    }
 }
 
 /// The note a discard leaves: `1 Datei verworfen, 0 übersprungen`.
