@@ -165,6 +165,14 @@ export function conflictDialog(): HTMLElement {
   // queue must not disable the buttons.
   const busy = storeActionActive();
   const kindLine = kindLabel(snapshot);
+    const rebaseHint =
+    snapshot?.operation?.kind === "rebase"
+      ? h(
+          "p",
+          { class: "hint" },
+          "Rebase: „Meine (ours)“ ist der Ziel-Branch (onto), „Ihre (theirs)“ ist der gegossene Kopf.",
+        )
+      : null;
 
   return modal({
     id: "conflict-file",
@@ -178,6 +186,7 @@ export function conflictDialog(): HTMLElement {
         h("span", { class: "conflict-path mono", title: path }, path),
       ),
       dialog?.error ? h("div", { class: "banner error", role: "alert" }, dialog.error) : null,
+      rebaseHint,
       ...conflictBody(file),
       editor(file, path, busy),
       h(

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::application::repo::RepoInfo;
 use crate::domain::commit;
-use crate::domain::conflict::ConflictStages;
+use crate::domain::conflict::{ConflictStages, ContentView, classify_content};
 use crate::domain::errors::GitError;
 use crate::domain::history::{PastCommit, clean_body};
 use crate::domain::workspace::{
@@ -259,6 +259,17 @@ pub fn stage_content(root: &Path, path: &str, content: Option<&str>) -> Result<(
             if let Err(error) = std::fs::rename(&tmp, &target) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(GitError::io(format!("writing {path}"), error));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let permissions = if mode == "100755" { 0o755 } else { 0o644 };
+                if let Err(error) =
+                    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(permissions))
+                {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(GitError::io(format!("chmod {path}"), error));
+                }
             }
         }
         None => {
@@ -1215,6 +1226,19 @@ pub fn unstage(root: &Path, paths: &[String]) -> Result<(), GitError> {
     args.push("--");
     args.extend(paths.iter().map(String::as_str));
     process::git(root, &args).map(|_| ())
+}
+
+/// Reads one index side as a browser view: binary or over the limit yields the
+/// matching view instead of a second error path, so callers can tell an
+/// absent side from an unreadable one.
+pub fn blob_view(root: &Path, sha: &str, limit: usize) -> Option<ContentView> {
+    let args = ["cat-file", "blob", sha];
+    let (bytes, capped) = process::git_capped(root, &args, limit).ok()?;
+    let mut view = classify_content(bytes.as_bytes(), limit);
+    if capped {
+        view = ContentView::TooLarge;
+    }
+    Some(view)
 }
 
 /// The last `limit` commits of `HEAD`, newest first; empty without a `HEAD`.

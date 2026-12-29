@@ -3201,6 +3201,24 @@ fn conflict_resolve_takes_ours_theirs_or_both_and_never_auto_continues() {
 }
 
 #[test]
+fn readable_side_refuses_an_unreadable_side_instead_of_deleting() {
+    use super::readable_side;
+    assert!(
+        readable_side(Some(
+            commitsmith_core::domain::conflict::ContentView::Binary
+        ))
+        .is_err()
+    );
+    assert!(
+        readable_side(Some(
+            commitsmith_core::domain::conflict::ContentView::TooLarge
+        ))
+        .is_err()
+    );
+    assert_eq!(readable_side(None).unwrap(), None);
+}
+
+#[test]
 fn conflict_resolve_refuses_unknown_choices_and_non_conflicted_paths() {
     let (dir, mut session, _) = merge_with_conflict("r8b-resolve-refuse");
     let refused = failure(session.apply(Action::ConflictResolve {

@@ -27,7 +27,6 @@ use commitsmith_core::infrastructure::config::{
     Config, TomlConfigStore, UserConfigEdit, UserSettingsPatch, update_user_config,
 };
 use commitsmith_core::infrastructure::git::{self, CommitFailure};
-use commitsmith_core::infrastructure::process;
 
 use crate::api::{
     self, Action, BasisDto, BasisState, BranchPreviewDto, CommitDetailDto, CommitFileDto,
@@ -501,14 +500,7 @@ impl Session {
     /// Reads a blob of the index (stage side) as display content; `None`
     /// where the side is too large or binary, with the flags in the DTO.
     fn side_content(&self, sha: Option<&str>) -> Option<ContentView> {
-        let sha = sha?;
-        let args = ["cat-file", "blob", sha];
-        let (bytes, capped) = process::git_capped(&self.root, &args, MAX_CONFLICT_BYTES).ok()?;
-        let mut view = classify_content(bytes.as_bytes(), MAX_CONFLICT_BYTES);
-        if capped {
-            view = ContentView::TooLarge;
-        }
-        Some(view)
+        sha.and_then(|sha| git::blob_view(&self.root, sha, MAX_CONFLICT_BYTES))
     }
 
     fn side_text(&self, sha: Option<&str>) -> Option<String> {
