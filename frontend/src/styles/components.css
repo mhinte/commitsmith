@@ -271,6 +271,9 @@ pre {
 }
 
 .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-muted);
@@ -278,6 +281,24 @@ pre {
   border-radius: 4px;
   padding: 0 5px;
   white-space: nowrap;
+}
+
+.badge .badge-icon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .badge.accent {
@@ -488,6 +509,67 @@ pre {
   color: transparent;
   font-size: 0;
   margin-bottom: var(--space-1);
+}
+
+.busy-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.busy-overlay:focus {
+  outline: none;
+}
+
+.busy-card {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  min-width: min(320px, calc(100vw - 32px));
+  padding: var(--space-4);
+  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.25);
+}
+
+.busy-card strong {
+  font-size: 15px;
+}
+
+.busy-card .hint {
+  max-width: 34ch;
+}
+
+.busy-spinner {
+  width: 28px;
+  height: 28px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: busy-spin 900ms linear infinite;
+}
+
+@keyframes busy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .busy-spinner {
+    animation-duration: 2s;
+  }
+}
+
+.page.is-busy {
+  opacity: 0.45;
+  pointer-events: none;
 }
 
 /* R7/R8 banners: amend marker, conflict banner and merge/rebase operation. */

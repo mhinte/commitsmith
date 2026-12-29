@@ -302,6 +302,9 @@ pub struct ConfigDto {
 pub struct BranchPreviewDto {
     pub name: Option<String>,
     pub error: Option<String>,
+    /// The author slug used by the preview, so the wizard can show where the
+    /// name comes from instead of only the result.
+    pub author: String,
 }
 
 /// The six fields of the message being written.
@@ -1225,6 +1228,7 @@ mod tests {
             branch_preview: Some(BranchPreviewDto {
                 name: Some("feat/mmu/TICKET-7/add-a-thing".to_string()),
                 error: None,
+                author: "mmu".to_string(),
             }),
             head_pushed: true,
             stashes: vec![StashDto {

@@ -1241,6 +1241,22 @@ pub fn blob_view(root: &Path, sha: &str, limit: usize) -> Option<ContentView> {
     Some(view)
 }
 
+/// Reads a single git config value (`user.name`, …) or `None` when it is
+/// unset, missing or too long. Same one-call rule as every other git access.
+pub fn config_string(root: &Path, key: &str, limit: usize) -> Option<String> {
+    let args = ["config", "--get", key];
+    let (value, capped) = process::git_capped(root, &args, limit).ok()?;
+    if capped {
+        return None;
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
 /// The last `limit` commits of `HEAD`, newest first; empty without a `HEAD`.
 pub fn recent_commits(root: &Path, limit: usize) -> Vec<PastCommit> {
     if limit == 0 {
