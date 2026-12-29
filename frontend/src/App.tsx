@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef } from "react";
-import { renderLegacy } from "./app";
+import { renderLegacy } from "./legacy";
 import { openPicker } from "./features/browser/picker";
 import { discardablePaths } from "./features/files/fileList";
 import { bisectActive } from "./features/git/bisect";
