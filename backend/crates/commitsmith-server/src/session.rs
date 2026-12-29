@@ -1638,21 +1638,51 @@ impl Session {
 
     /// The wizard's live preview: an empty description clears it, otherwise
     /// the core composes the name or says what is missing.
+    fn resolve_author_slug(configured: &str, git_name: Option<&str>) -> String {
+        let configured = configured.trim();
+        if !configured.is_empty() {
+            return configured.to_string();
+        }
+        git_name
+            .and_then(AuthorSlug::suggest)
+            .map(|slug| slug.to_string())
+            .unwrap_or_default()
+    }
+
+    /// The author slug for a branch: configured wins, otherwise the Git
+    /// identity is used (initials + surname), so `{author}` works out of the
+    /// box when only `user.name` is set.
+    fn author_slug(&self) -> String {
+        let name = git::config_string(&self.root, "user.name", 256);
+        Self::resolve_author_slug(
+            self.config().author.as_deref().unwrap_or(""),
+            name.as_deref(),
+        )
+    }
+
+    /// The wizard's live preview: an empty description keeps the author but
+    /// has no name yet, otherwise the core composes it or says what is missing.
     fn preview_branch(
         &self,
         kind: &str,
         ticket: Option<&str>,
         description: &str,
     ) -> Option<BranchPreviewDto> {
+        let author = self.author_slug();
+        let empty = BranchPreviewDto {
+            name: None,
+            error: None,
+            author: author.clone(),
+        };
         if description.trim().is_empty() {
-            return None;
+            return Some(empty);
         }
         let config = self.config();
         let preview = match BranchKind::parse(kind).and_then(|kind| {
             let template = BranchTemplate::parse(&config.branch_template)?;
             branch::compose(
                 kind,
-                config.author.as_deref().unwrap_or(""),
+                &author,
                 ticket,
                 description,
                 &config.ticket_prefix,
@@ -1662,10 +1692,12 @@ impl Session {
             Ok(name) => BranchPreviewDto {
                 name: Some(name),
                 error: None,
+                author,
             },
             Err(error) => BranchPreviewDto {
                 name: None,
                 error: Some(error.to_string()),
+                author,
             },
         };
         Some(preview)

@@ -66,6 +66,14 @@ export function branchWizardDialog(): HTMLElement {
   });
 
   const preview = state.snapshot?.branch_preview ?? null;
+  const author = preview?.author || config?.author?.trim() || "";
+  const template = config?.branch_template ?? "";
+  const usesAuthor = template.includes("{author}");
+  const authorHint = usesAuthor
+    ? author
+      ? `aus Einstellungen/Identität: ${author}`
+      : "Autor fehlt — in den Einstellungen setzen oder Git-Identität prüfen"
+    : "wirkt nur, wenn die Vorlage {author} enthält";
   const hasDescription = wizard.description.trim() !== "";
   let previewText = "Name erscheint hier …";
   let previewClass = "branch-preview-name placeholder";
@@ -111,6 +119,15 @@ export function branchWizardDialog(): HTMLElement {
         prefix ? `optional — Präfix ${prefix} wird ergänzt` : "optional — mit Präfix, z. B. TICKET-1234",
       ),
       fieldRow("Beschreibung", descriptionInput, "wird zum Slug, z. B. export-als-csv"),
+      ...(usesAuthor
+        ? [
+            fieldRow(
+              "Autor",
+              h("code", { class: "mono" }, author || "—"),
+              authorHint,
+            ),
+          ]
+        : []),
       previewNode,
       h(
         "div",
