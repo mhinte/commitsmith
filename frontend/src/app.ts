@@ -30,7 +30,6 @@ import { conflictFileKey } from "./features/git/paths";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
 import { branchesView } from "./views/BranchesView";
-import { historyView } from "./views/HistoryView";
 import { settingsView } from "./views/SettingsView";
 
 let app: HTMLElement;
@@ -205,8 +204,6 @@ export function render(): void {
     const snapshot = state.snapshot;
     if (state.view === "branches") {
       main.append(branchesView(snapshot));
-    } else if (state.view === "history") {
-      main.append(historyView(snapshot));
     }
   }
   page.append(main);

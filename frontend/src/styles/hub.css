@@ -290,7 +290,8 @@
   display: none;
 }
 
-.hub-main > .commit-view {
+.hub-main > .commit-view,
+.hub-main > .history-view {
   padding: var(--space-4) var(--space-5) var(--space-6);
 }
 
