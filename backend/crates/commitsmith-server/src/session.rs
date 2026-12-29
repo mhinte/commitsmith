@@ -34,7 +34,7 @@ use crate::api::{
     CommitDetailDto, CommitFileDto, ConfigDto, ConflictDto, ConflictFileDto, ConflictFileViewDto,
     DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, MergePreviewDto, OperationDto,
     PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto, SettingsEditableDto,
-    SettingsPatchDto, SettingsValuesDto, Snapshot, StashDto, TypeDto,
+    SettingsPatchDto, SettingsValuesDto, Snapshot, StashDetailDto, StashDto, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -127,6 +127,7 @@ pub struct Session {
     branch_preview: Option<BranchPreviewDto>,
     head_pushed: bool,
     stashes: Vec<StashEntry>,
+    stash_detail: Option<StashDetailDto>,
     reflog: Vec<ReflogEntry>,
     /// Set when a stash pop/apply left conflicts; git knows nothing about a
     /// stash pop conflict, so the session keeps the flag until it is resolved
@@ -225,6 +226,7 @@ impl Session {
             branch_preview: None,
             head_pushed: false,
             stashes: Vec::new(),
+            stash_detail: None,
             reflog: Vec::new(),
             stash_conflict: false,
             operation: None,
@@ -407,6 +409,7 @@ impl Session {
                     message: stash.message.clone(),
                 })
                 .collect(),
+            stash_detail: self.stash_detail.clone(),
             reflog: self
                 .reflog
                 .iter()
@@ -661,6 +664,13 @@ impl Session {
     /// Reads the stash list, the reflog and the pushed state of HEAD.
     fn refresh_git_tools(&mut self) {
         self.stashes = git::stashes(&self.root);
+        if let Some(detail) = &mut self.stash_detail {
+            if let Some(position) = self.stashes.iter().position(|stash| stash.id == detail.id) {
+                detail.index = position;
+            } else {
+                self.stash_detail = None;
+            }
+        }
         self.reflog = git::reflog(&self.root);
         self.head_pushed = git::head_pushed(&self.root);
     }
@@ -684,6 +694,7 @@ impl Session {
                 | Action::HistorySelect { .. }
                 | Action::HistoryDiff { .. }
                 | Action::HistoryBasis { .. }
+                | Action::StashShow { .. }
         );
         match self.run(action) {
             Ok(()) => {
@@ -1012,6 +1023,58 @@ impl Session {
                 git::stash_drop(&self.root, index).map_err(git_failure)?;
                 self.refresh_workspace();
                 self.note(format!("dropped stash@{{{index}}}"));
+                Ok(())
+            }
+            Action::StashShow {
+                index,
+                path,
+                context,
+                ignore_whitespace,
+            } => {
+                let entry =
+                    self.stashes.get(index).cloned().ok_or_else(|| {
+                        Failure::not_found(format!("no stash `stash@{{{index}}}`"))
+                    })?;
+                let files: Vec<CommitFileDto> = git::stash_files(&self.root, index)
+                    .into_iter()
+                    .map(|file| CommitFileDto {
+                        path: file.path,
+                        origin: file.origin,
+                        add: file.add,
+                        del: file.del,
+                    })
+                    .collect();
+                let diff = if let Some(path) = path {
+                    if !files.iter().any(|file| file.path == path) {
+                        return Err(Failure::bad_request(format!(
+                            "`{path}` is not part of stash@{index}"
+                        )));
+                    }
+                    let text = git::stash_diff(
+                        &self.root,
+                        index,
+                        &path,
+                        git::DiffOptions {
+                            context,
+                            ignore_whitespace,
+                        },
+                    );
+                    Some(DiffDto {
+                        path,
+                        staged: false,
+                        text: text.text,
+                        truncated: text.truncated,
+                    })
+                } else {
+                    None
+                };
+                self.stash_detail = Some(StashDetailDto {
+                    index,
+                    id: entry.id,
+                    message: entry.message,
+                    files,
+                    diff,
+                });
                 Ok(())
             }
             Action::CherryPick { id } => {

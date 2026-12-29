@@ -265,6 +265,14 @@ export interface StashDto {
   message: string;
 }
 
+export interface StashDetailDto {
+  index: number;
+  id: string;
+  message: string;
+  files: CommitFileDto[];
+  diff?: DiffDto | null;
+}
+
 export interface ReflogEntryDto {
   id: string;
   short_id: string;
@@ -385,6 +393,7 @@ export interface Snapshot {
   branch_preview: BranchPreviewDto | null;
   head_pushed: boolean;
   stashes: StashDto[];
+  stash_detail?: StashDetailDto | null;
   reflog: ReflogEntryDto[];
   conflict: ConflictDto | null;
   /** Running merge or rebase; the operation banner replaces the conflict one. */
@@ -441,6 +450,13 @@ export type Action =
   | { action: "stash_pop"; index: number }
   | { action: "stash_apply"; index: number }
   | { action: "stash_drop"; index: number }
+  | {
+      action: "stash_show";
+      index: number;
+      path?: string | null;
+      context?: number | null;
+      ignore_whitespace?: boolean;
+    }
   | { action: "cherry_pick"; id: string }
   | { action: "cherry_pick_continue" }
   | { action: "cherry_pick_abort" }

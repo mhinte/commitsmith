@@ -430,6 +430,66 @@ pub fn stash_drop(root: &Path, index: usize) -> Result<(), GitError> {
     process::git(root, &["stash", "drop", &reference]).map(|_| ())
 }
 
+/// The changed files of `stash@{index}`, untracked entries included.
+pub fn stash_files(root: &Path, index: usize) -> Vec<Numstat> {
+    let reference = stash_ref(index);
+    let text = process::git(
+        root,
+        &[
+            "stash",
+            "show",
+            "--numstat",
+            "-z",
+            "--include-untracked",
+            &reference,
+        ],
+    )
+    .unwrap_or_default();
+    parse_numstat(&text)
+}
+
+fn stash_range_diff(
+    root: &Path,
+    left: &str,
+    right: &str,
+    path: &str,
+    options: DiffOptions,
+) -> DiffText {
+    let mut args: Vec<String> = vec!["diff".into(), "--no-color".into(), "--no-ext-diff".into()];
+    if options.ignore_whitespace {
+        args.push("-w".into());
+    }
+    if let Some(flag) = context_flag(options.context) {
+        args.push(flag);
+    }
+    args.push(left.into());
+    args.push(right.into());
+    args.push("--".into());
+    args.push(path.into());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    finish_capped(process::git_capped(root, &refs, DIFF_MAX_BYTES))
+}
+
+/// The diff of one file in `stash@{index}`. Tracked changes live in the stash
+/// commit; `--include-untracked` puts them into a third parent, so a path
+/// with no tracked diff falls back to that parent.
+pub fn stash_diff(root: &Path, index: usize, path: &str, options: DiffOptions) -> DiffText {
+    let reference = stash_ref(index);
+    let base = format!("{reference}^1");
+    let diff = stash_range_diff(root, &base, &reference, path, options);
+    if !diff.text.trim().is_empty() {
+        return diff;
+    }
+    let untracked = format!("{reference}^3");
+    if process::succeeds(root, &["rev-parse", "--verify", "--quiet", &untracked]) {
+        let from_untracked = stash_range_diff(root, &base, &untracked, path, options);
+        if !from_untracked.text.trim().is_empty() {
+            return from_untracked;
+        }
+    }
+    diff
+}
+
 /// `git -c core.editor=true cherry-pick <commit>`: a conflicted pick exits
 /// non-zero (the caller looks for `CHERRY_PICK_HEAD` and unmerged paths), a
 /// clean one leaves a new commit.
