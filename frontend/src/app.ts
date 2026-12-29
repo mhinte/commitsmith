@@ -157,6 +157,8 @@ export function render(): void {
     }
   }
   page.append(h("div", { class: "shell" }, sidebar(), main));
+  page.classList.toggle("is-busy", state.busy > 0);
+  app.setAttribute("aria-busy", state.busy > 0 ? "true" : "false");
 
   if (dialogOpen) {
     page.setAttribute("inert", "");
@@ -234,6 +236,35 @@ export function render(): void {
     }
   }
   window.scrollTo(0, pageScroll);
+  // While a git operation runs the page is inert and one full-screen status
+  // block owns the interaction: no input, no focus in the frozen UI. It is
+  // appended last so a dialog that is still open cannot sit above it.
+  const overlay = app.querySelector<HTMLElement>(".busy-overlay");
+  if (state.busy > 0) {
+    if (!overlay) {
+      const busy = h(
+        "div",
+        {
+          class: "busy-overlay",
+          role: "status",
+          "aria-live": "polite",
+          "aria-busy": "true",
+          tabindex: "-1",
+        },
+        h(
+          "div",
+          { class: "busy-card" },
+          h("span", { class: "busy-spinner", "aria-hidden": "true" }),
+          h("strong", {}, "Arbeite …"),
+          h("span", { class: "hint" }, "Bitte kurz warten — Eingaben sind gesperrt."),
+        ),
+      );
+      app.append(busy);
+    }
+    overlay?.focus({ preventScroll: true });
+  } else {
+    app.querySelector(".busy-overlay")?.remove();
+  }
   // After the dialogs are appended: their scroll boxes exist only now.
   for (const element of app.querySelectorAll<HTMLElement>("[data-scroll]")) {
     const top = scrolls.get(element.dataset.scroll ?? "");
