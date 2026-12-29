@@ -173,7 +173,13 @@ fn parse_first_bad_line(line: &str) -> Option<BisectCommit> {
 /// bisect is still going.
 pub fn parse_log_first_bad(log: &str) -> Option<BisectCommit> {
     log.lines().rev().find_map(|line| {
-        let rest = line.trim().strip_prefix("# first bad commit: ")?;
+        let rest = line.trim().strip_prefix("# first ")?;
+        // Git 2.50+ quotes the term: `# first 'bad' commit:`; older releases
+        // write `# first bad commit:`. Custom terms follow the same shape.
+        let (term, rest) = rest.split_once(" commit: ")?;
+        if term.is_empty() {
+            return None;
+        }
         parse_bracket(rest)
     })
 }
@@ -293,6 +299,17 @@ mod tests {
         assert!(!parsed.finished());
         let output = format!("Some good revs are not ancestors of the bad rev.\n[{ID}] c1\n");
         assert_eq!(parse_output(&output), BisectOutput::default());
+    }
+
+    #[test]
+    fn the_quoted_first_bad_note_of_newer_git_parses_too() {
+        let log = format!(
+            "# bad: [{}] c8\n# first 'bad' commit: [{ID}] c4\n",
+            "321dd4738dffa9ce0b49455b6efd5c34f8c742c0"
+        );
+        let parsed = parse_log_first_bad(&log).expect("quoted note");
+        assert_eq!(parsed.id, ID);
+        assert_eq!(parsed.summary, "c4");
     }
 
     #[test]
