@@ -52,6 +52,17 @@ fn failure(result: Result<crate::api::Snapshot, Failure>) -> Failure {
 }
 
 #[test]
+fn branch_author_prefers_config_and_falls_back_to_identity() {
+    assert_eq!(
+        Session::resolve_author_slug("mmu", Some("Marc Hinte")),
+        "mmu"
+    );
+    assert_eq!(Session::resolve_author_slug("", Some("Marc Hinte")), "mhi");
+    assert_eq!(Session::resolve_author_slug("", Some("Marc Hinte!")), "mhi");
+    assert_eq!(Session::resolve_author_slug("", None), "");
+}
+
+#[test]
 fn a_fresh_session_prefills_the_type_from_the_branch_and_the_ticket_footer() {
     let dir = repository("fresh", "feat/TICKET-7/add-things");
     let session = Session::open_with(&dir, Config::conventional()).unwrap();
@@ -1749,7 +1760,7 @@ fn suggest_branch_composes_from_config_without_touching_the_repo() {
     assert_eq!(snapshot.files, before.files);
     assert_eq!(snapshot.branches, before.branches);
 
-    // An empty description clears the preview again.
+    // An empty description keeps the author but has no name yet.
     let snapshot = session
         .apply(Action::SuggestBranch {
             kind: "feat".to_string(),
@@ -1757,7 +1768,12 @@ fn suggest_branch_composes_from_config_without_touching_the_repo() {
             description: "  ".to_string(),
         })
         .unwrap();
-    assert!(snapshot.branch_preview.is_none());
+    let preview = snapshot
+        .branch_preview
+        .expect("the author is still available");
+    assert!(preview.name.is_none());
+    assert!(preview.error.is_none());
+    assert_eq!(preview.author, "mmu");
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -244,6 +244,10 @@ pub struct ConfigDto {
 pub struct BranchPreviewDto {
     pub name: Option<String>,
     pub error: Option<String>,
+    /// The author slug that was used, or empty when the template has no
+    /// `{author}` and none is needed. Lets the wizard show where the name
+    /// comes from instead of only rendering the result.
+    pub author: String,
 }
 
 /// The six fields of the message being written.
@@ -1024,6 +1028,7 @@ mod tests {
             branch_preview: Some(BranchPreviewDto {
                 name: Some("feat/mmu/TICKET-7/add-a-thing".to_string()),
                 error: None,
+                author: "mmu".to_string(),
             }),
         };
         let value = serde_json::to_value(&snapshot).unwrap();

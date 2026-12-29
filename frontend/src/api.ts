@@ -100,6 +100,7 @@ export interface BranchDto {
 export interface BranchPreviewDto {
   name: string | null;
   error: string | null;
+  author: string;
 }
 
 export type FileState =

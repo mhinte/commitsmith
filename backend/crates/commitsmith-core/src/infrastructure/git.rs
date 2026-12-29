@@ -475,7 +475,21 @@ pub fn unstage(root: &Path, paths: &[String]) -> Result<(), GitError> {
     process::git(root, &args).map(|_| ())
 }
 
-/// The last `limit` commits of `HEAD`, newest first; empty without a `HEAD`.
+/// Reads a single git config value (`user.name`, …) or `None` when it is
+/// unset, missing or too long. Same one-call rule as every other git access.
+pub fn config_string(root: &Path, key: &str, limit: usize) -> Option<String> {
+    let args = ["config", "--get", key];
+    let (value, capped) = process::git_capped(root, &args, limit).ok()?;
+    if capped {
+        return None;
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
 pub fn recent_commits(root: &Path, limit: usize) -> Vec<PastCommit> {
     if limit == 0 {
         return Vec::new();
