@@ -6,6 +6,7 @@ import { bisectActive } from "./features/git/bisect";
 import { selectedRepoValue } from "./features/shell/repoSelection";
 import { versionLabel } from "./format";
 import { ChangesView } from "./views/ChangesView";
+import { HistoryView } from "./views/HistoryView";
 import {
   act,
   askAmend,
@@ -469,6 +470,7 @@ export default function App() {
         {state.view === "overview" ? <Overview /> : null}
         <LegacyHost />
         {state.view === "commit" ? <ChangesView /> : null}
+        {state.view === "history" ? <HistoryView /> : null}
       </div>
     </div>
   );
