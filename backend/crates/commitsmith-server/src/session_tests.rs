@@ -3970,7 +3970,7 @@ fn a_settled_bisect_survives_a_new_session_and_still_blocks_writing() {
     git(&dir, &["bisect", "bad"]).unwrap();
     let output = git(&dir, &["bisect", "good"]).unwrap();
     assert!(
-        output.contains("is the first bad commit"),
+        output.contains("is the first bad commit") || output.contains("is the first 'bad' commit"),
         "git settled: {output}"
     );
     // A fresh session reads the settled state from BISECT_LOG alone.
