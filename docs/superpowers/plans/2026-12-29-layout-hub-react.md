@@ -35,7 +35,7 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 - [x] **L0c** Verlauf/History als React portieren (Commit-Liste, Details,
   Reflog, Release-Notes).
 - [x] **L0d** Branches, Remote, Integration und Stash-Karte als React portieren.
-- [ ] **L0e** Einstellungen portieren und bereinigen: `profile` aus der
+- [x] **L0e** Einstellungen portieren und bereinigen: `profile` aus der
   Normalansicht entfernen (Config bleibt lesbar); `user`/`prefix` durch klare
   Co-Autor-Felder ersetzen; jedes verbleibende Feld zeigt seine Wirkung.
 - [ ] **L0f** Alte imperative Ansichten und `dom.ts`-Reste entfernen; Browser-

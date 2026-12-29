@@ -29,7 +29,6 @@ import { bisectBannerVisible } from "./features/git/bisect";
 import { conflictFileKey } from "./features/git/paths";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
-import { settingsView } from "./views/SettingsView";
 
 let app: HTMLElement;
 
@@ -181,8 +180,7 @@ export function render(): void {
     main.append(conflictBanner(state.snapshot.conflict));
   }
   if (state.view === "settings") {
-    // The settings page is reachable without an open session.
-    main.append(settingsView());
+    // The settings page is rendered by the React view.
   } else if (!state.snapshot) {
     const message =
       state.repos !== null && state.repos.length === 0

@@ -292,7 +292,8 @@
 
 .hub-main > .commit-view,
 .hub-main > .history-view,
-.hub-main > .branches-view {
+.hub-main > .branches-view,
+.hub-main > .settings-view {
   padding: var(--space-4) var(--space-5) var(--space-6);
 }
 
