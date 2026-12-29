@@ -43,7 +43,7 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 
 ### L1 · Stash-Verwaltung
 
-- [ ] Eigene Stashes-Ansicht: anlegen (Nachricht, untracked), Diff-Vorschau
+- [x] Eigene Stashes-Ansicht: anlegen (Nachricht, untracked), Diff-Vorschau
   pro Datei, anwenden, pop, verwerfen. Backend um `stash_show` erweitern.
 
 ### L2 · Commit-Graph

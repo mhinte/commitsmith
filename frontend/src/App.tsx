@@ -8,6 +8,7 @@ import { versionLabel } from "./format";
 import { ChangesView } from "./views/ChangesView";
 import { BranchesView } from "./views/BranchesView";
 import { HistoryView } from "./views/HistoryView";
+import { StashesView } from "./views/StashesView";
 import { SettingsView } from "./views/SettingsView";
 import {
   act,
@@ -54,7 +55,13 @@ const VIEWS: { view: View; label: string; icon: string; tip: string }[] = [
     view: "branches",
     label: "Branches",
     icon: "⎇",
-    tip: "Branches, Remote, Integration und Stash",
+    tip: "Branches, Remote und Integration",
+  },
+  {
+    view: "stashes",
+    label: "Stashes",
+    icon: "⌸",
+    tip: "Stashes ansehen, anwenden und verwalten",
   },
   {
     view: "settings",
@@ -475,6 +482,7 @@ export default function App() {
         {state.view === "commit" ? <ChangesView /> : null}
         {state.view === "history" ? <HistoryView /> : null}
         {state.view === "branches" ? <BranchesView /> : null}
+        {state.view === "stashes" ? <StashesView /> : null}
         {state.view === "settings" ? <SettingsView /> : null}
       </div>
     </div>

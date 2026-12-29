@@ -1987,6 +1987,78 @@ fn stash_push_lists_applies_pops_and_drops_with_notes() {
 }
 
 #[test]
+fn stash_show_lists_files_and_loads_tracked_and_untracked_diffs() {
+    let dir = repository("r7-stash-show", "main");
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let pushed = stash_push(&mut session, Some("show me"), true).unwrap();
+    assert_eq!(pushed.stashes.len(), 1);
+
+    let listed = session
+        .apply(Action::StashShow {
+            index: 0,
+            path: None,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let detail = listed.stash_detail.expect("stash detail");
+    assert_eq!(detail.index, 0);
+    assert!(detail.files.iter().any(|file| file.path == "a.txt"));
+    assert!(detail.files.iter().any(|file| file.path == "new.txt"));
+    assert!(detail.diff.is_none());
+
+    let tracked = session
+        .apply(Action::StashShow {
+            index: 0,
+            path: Some("a.txt".to_string()),
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = tracked.stash_detail.unwrap().diff.expect("tracked diff");
+    assert!(diff.text.contains("+changed"), "{:?}", diff.text);
+
+    let untracked = session
+        .apply(Action::StashShow {
+            index: 0,
+            path: Some("new.txt".to_string()),
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = untracked
+        .stash_detail
+        .unwrap()
+        .diff
+        .expect("untracked diff");
+    assert!(diff.text.contains("+new"), "{:?}", diff.text);
+
+    let bad = failure(session.apply(Action::StashShow {
+        index: 0,
+        path: Some("missing.txt".to_string()),
+        context: None,
+        ignore_whitespace: false,
+    }));
+    assert_eq!(bad.status(), 400);
+    let missing = failure(session.apply(Action::StashShow {
+        index: 9,
+        path: None,
+        context: None,
+        ignore_whitespace: false,
+    }));
+    assert_eq!(missing.status(), 404);
+
+    let dropped = session.apply(Action::StashDrop { index: 0 }).unwrap();
+    assert!(
+        dropped.stash_detail.is_none(),
+        "dropped stash clears detail"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_newline_in_a_stash_message_is_refused() {
     let dir = repository("r7-stash-line", "main");
     std::fs::write(dir.join("a.txt"), "changed\n").unwrap();

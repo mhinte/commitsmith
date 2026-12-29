@@ -206,6 +206,16 @@ pub enum Action {
     StashApply { index: usize },
     /// Drop `stash@{index}`.
     StashDrop { index: usize },
+    /// Show the files of `stash@{index}` and, when `path` is given, its diff.
+    StashShow {
+        index: usize,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        context: Option<u32>,
+        #[serde(default)]
+        ignore_whitespace: bool,
+    },
     /// Apply `id` on top of HEAD.
     CherryPick { id: String },
     /// Finish a conflicted cherry-pick after staging the resolution.
@@ -733,6 +743,17 @@ pub struct StashDto {
     pub message: String,
 }
 
+/// The stash selected in the stash view, with its files and the diff last asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StashDetailDto {
+    pub index: usize,
+    pub id: String,
+    pub message: String,
+    pub files: Vec<CommitFileDto>,
+    #[serde(default)]
+    pub diff: Option<DiffDto>,
+}
+
 /// One line of HEAD's reflog, newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReflogEntryDto {
@@ -889,6 +910,9 @@ pub struct Snapshot {
     /// The stash stack, newest first.
     #[serde(default)]
     pub stashes: Vec<StashDto>,
+    /// The stash opened in the stash view, with its files and selected diff.
+    #[serde(default)]
+    pub stash_detail: Option<StashDetailDto>,
     /// HEAD's reflog, newest first.
     #[serde(default)]
     pub reflog: Vec<ReflogEntryDto>,
@@ -1310,6 +1334,7 @@ mod tests {
                 id: "abc1234".to_string(),
                 message: "WIP on main: 1 feat: x".to_string(),
             }],
+            stash_detail: None,
             reflog: vec![ReflogEntryDto {
                 id: "abc1234".to_string(),
                 short_id: "abc1234".to_string(),

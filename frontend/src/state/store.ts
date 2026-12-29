@@ -87,7 +87,7 @@ import {
   type ThemeMode,
 } from "./theme";
 
-export type View = "overview" | "commit" | "branches" | "history" | "settings";
+export type View = "overview" | "commit" | "branches" | "stashes" | "history" | "settings";
 export type MenuId = "theme" | "overflow" | "diff";
 export type Connection = "offline" | "live" | "polling";
 
