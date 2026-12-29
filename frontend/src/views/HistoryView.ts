@@ -271,6 +271,39 @@ function tagSection(snapshot: Snapshot): HTMLElement | null {
   );
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** Severity as a real icon (with a screen-reader label), not a text word. */
+function severityIcon(severity: string): HTMLElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("badge-icon");
+  const mark = document.createElementNS(SVG_NS, severity === "warning" ? "path" : "circle");
+  if (severity === "info") {
+    mark.setAttribute("cx", "8");
+    mark.setAttribute("cy", "8");
+    mark.setAttribute("r", "6.5");
+  } else {
+    mark.setAttribute("d", "M8 1.5 15 14H1Z");
+    mark.setAttribute("stroke", "currentColor");
+    mark.setAttribute("stroke-width", "1.5");
+    mark.setAttribute("stroke-linejoin", "round");
+    mark.setAttribute("fill", "none");
+  }
+  svg.append(mark);
+  const letter = document.createElementNS(SVG_NS, "text");
+  letter.setAttribute("x", "8");
+  letter.setAttribute("y", severity === "info" ? "11" : "11.5");
+  letter.setAttribute("text-anchor", "middle");
+  letter.setAttribute("font-size", "9");
+  letter.setAttribute("font-weight", "700");
+  letter.setAttribute("fill", "currentColor");
+  letter.textContent = severity === "info" ? "i" : "!";
+  svg.append(letter);
+  return svg as unknown as HTMLElement;
+}
+
 export function historyView(snapshot: Snapshot): HTMLElement {
   const filtered = filterEntries(snapshot.history.entries, state.historyQuery);
   const selected =
@@ -296,7 +329,6 @@ export function historyView(snapshot: Snapshot): HTMLElement {
     onkeydown: arrowsMoveRows,
   });
   for (const entry of filtered) {
-    const mark = entry.mark ? entry.mark.severity : "—";
     const severity = entry.mark ? entry.mark.severity : "info";
     list.append(
       h(
@@ -307,12 +339,25 @@ export function historyView(snapshot: Snapshot): HTMLElement {
           "aria-selected": snapshot.history.selected === entry.id ? "true" : "false",
           "data-list-row": true,
           "data-focus": `history:${entry.id}`,
+          "aria-label": entry.mark
+            ? `Meldung: ${entry.mark.severity} — ${entryLabel(entry)}`
+            : entryLabel(entry),
           onclick: () => {
             state.diffCollapsed = false;
             void act({ action: "history_select", id: entry.id });
           },
         },
-        h("span", { class: `badge sev-${severity}` }, mark),
+        entry.mark
+          ? h(
+              "span",
+              {
+                class: `badge sev-${severity}`,
+                title: `Meldung: ${entry.mark.severity}`,
+              },
+              severityIcon(severity),
+              h("span", { class: "sr-only" }, entry.mark.severity),
+            )
+          : h("span", { class: "muted" }, "—"),
         h("span", { class: "grow" }, entryLabel(entry)),
         h("span", { class: "muted" }, entry.date),
       ),
