@@ -38,7 +38,7 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 - [x] **L0e** Einstellungen portieren und bereinigen: `profile` aus der
   Normalansicht entfernen (Config bleibt lesbar); `user`/`prefix` durch klare
   Co-Autor-Felder ersetzen; jedes verbleibende Feld zeigt seine Wirkung.
-- [ ] **L0f** Alte imperative Ansichten und `dom.ts`-Reste entfernen; Browser-
+- [x] **L0f** Alte imperative Ansichten und `dom.ts`-Reste entfernen; Browser-
   Smoke auf 1440/1100/760px.
 
 ### L1 · Stash-Verwaltung
