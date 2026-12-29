@@ -423,7 +423,8 @@ function Overview() {
         <span className="hub-card-label">Nächste Schritte</span>
         <p>
           Aktionen liegen jetzt immer über der Arbeitsfläche: links die Änderungen, oben die
-          Werkzeuge. Die alten Ansichten werden in den nächsten Scheiben auf React portiert.
+          Werkzeuge. Alle Ansichten laufen auf React — als Nächstes folgen Stash-Ansicht,
+          Commit-Graph, Vergleich, Hunk-Staging, Rebase und Worktrees.
         </p>
       </div>
     </section>
