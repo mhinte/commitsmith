@@ -227,6 +227,19 @@ pub enum Action {
     UndoLast,
     /// Reset HEAD to a commit; `mode` is `soft`, `mixed` or `hard`.
     ResetTo { id: String, mode: String },
+    /// Start a bisect between a known good and a known bad commit (ids are
+    /// resolved hex; `bad` defaults to HEAD when omitted).
+    BisectStart {
+        good: String,
+        #[serde(default)]
+        bad: Option<String>,
+    },
+    /// Mark the checked-out bisect commit `good` or `bad`.
+    BisectMark { verdict: String },
+    /// Skip the checked-out bisect commit.
+    BisectSkip,
+    /// End the bisect and return to where it started.
+    BisectReset,
     /// Preview a merge or rebase in a temporary worktree; no mutation.
     BranchPreview { kind: String, source: String },
     /// Merge `source` (peeled `source_id`) into HEAD after a matching preview.
@@ -786,6 +799,35 @@ pub struct OperationDto {
     pub files: Vec<ConflictFileDto>,
 }
 
+/// A commit as the bisect state names it: full id, the short form and the
+/// subject.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BisectCommitDto {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+}
+
+/// The running bisect — or the settled one still waiting for its reset.
+/// Derived from git's own markers (`BISECT_START`/`BISECT_LOG`), so it survives
+/// a restart and a bisect started in a terminal. The field is absent (`None`)
+/// when no bisect exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BisectDto {
+    /// True while git still asks for tests; false once it settled on
+    /// `first_bad` — the markers stay until `bisect_reset`.
+    pub running: bool,
+    /// The branch/commit `git bisect reset` returns to (from `BISECT_START`).
+    pub original: Option<String>,
+    /// The commit checked out right now (the one to test), while it exists.
+    pub current: Option<BisectCommitDto>,
+    /// The `roughly N steps` of the last bisect command; `None` after a
+    /// restart (git does not store it) — the banner then says "läuft".
+    pub steps_left: Option<u32>,
+    /// The culprit once git settled, from `BISECT_LOG`; `None` while running.
+    pub first_bad: Option<BisectCommitDto>,
+}
+
 /// One commit of a merge/rebase preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreviewCommitDto {
@@ -862,6 +904,10 @@ pub struct Snapshot {
     /// The open merge or rebase, derived from git markers.
     #[serde(default)]
     pub operation: Option<OperationDto>,
+    /// The running bisect, or the settled one waiting for its reset; derived
+    /// from git markers, `None` when none exists.
+    #[serde(default)]
+    pub bisect: Option<BisectDto>,
     /// The last merge/rebase preview; cleared by any mutating action.
     #[serde(default)]
     pub preview: Option<MergePreviewDto>,
@@ -1067,6 +1113,34 @@ mod tests {
                     text: "resolved\n".to_string(),
                 },
             ),
+            (
+                r#"{"action":"bisect_start","good":"abc1234","bad":"def5678"}"#,
+                Action::BisectStart {
+                    good: "abc1234".to_string(),
+                    bad: Some("def5678".to_string()),
+                },
+            ),
+            (
+                r#"{"action":"bisect_start","good":"abc1234"}"#,
+                Action::BisectStart {
+                    good: "abc1234".to_string(),
+                    bad: None,
+                },
+            ),
+            (
+                r#"{"action":"bisect_mark","verdict":"good"}"#,
+                Action::BisectMark {
+                    verdict: "good".to_string(),
+                },
+            ),
+            (
+                r#"{"action":"bisect_mark","verdict":"bad"}"#,
+                Action::BisectMark {
+                    verdict: "bad".to_string(),
+                },
+            ),
+            (r#"{"action":"bisect_skip"}"#, Action::BisectSkip),
+            (r#"{"action":"bisect_reset"}"#, Action::BisectReset),
         ];
         for (text, expected) in cases {
             assert_eq!(parse(text).unwrap(), expected, "{text}");
@@ -1293,6 +1367,17 @@ mod tests {
                 too_large: false,
                 text: Some("<<<<<<< HEAD\nmain\n=======\nside\n>>>>>>> side\n".to_string()),
             }),
+            bisect: Some(BisectDto {
+                running: true,
+                original: Some("main".to_string()),
+                current: Some(BisectCommitDto {
+                    id: "59aad8fc4f8a5093e67a9e4312fe95ab7a8f5dd4".to_string(),
+                    short_id: "59aad8f".to_string(),
+                    summary: "c4".to_string(),
+                }),
+                steps_left: Some(2),
+                first_bad: None,
+            }),
         };
         let value = serde_json::to_value(&snapshot).unwrap();
         for key in [
@@ -1321,6 +1406,7 @@ mod tests {
             "conflict",
             "amending",
             "operation",
+            "bisect",
             "preview",
             "conflict_file",
         ] {

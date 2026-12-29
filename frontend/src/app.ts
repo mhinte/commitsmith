@@ -22,6 +22,10 @@ import { operationBanner } from "./features/git/operationBanner";
 import { mergePreviewDialog } from "./features/git/mergePreviewDialog";
 import { conflictDialog } from "./features/git/conflictDialog";
 import { conflictAbortDialog } from "./features/git/conflictAbortDialog";
+import { bisectBanner } from "./features/git/bisectBanner";
+import { bisectResetDialog } from "./features/git/bisectResetDialog";
+import { bisectStartDialog } from "./features/git/bisectStartDialog";
+import { bisectBannerVisible } from "./features/git/bisect";
 import { conflictFileKey } from "./features/git/paths";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
@@ -117,7 +121,9 @@ export function render(): void {
     state.resetDialog !== null ||
     state.previewDialog !== null ||
     state.conflictDialog !== null ||
-    state.conflictAbort !== null;
+    state.conflictAbort !== null ||
+    state.bisectResetConfirm ||
+    state.bisectStartConfirm !== null;
   // The document scrolls (the main column is no overflow container); the inner
   // scroll boxes keep their position across the rebuild.
   const pageScroll = window.scrollY;
@@ -164,6 +170,12 @@ export function render(): void {
         ),
       ),
     );
+  }
+  // Bisect owns the top of the page while it runs or its result waits for
+  // reset; it is independent of the merge/rebase banner.
+  const bisect = state.snapshot?.bisect ?? null;
+  if (bisect && bisectBannerVisible(bisect)) {
+    main.append(bisectBanner(bisect));
   }
   // A running merge/rebase owns the conflict display; the cherry/stash banner
   // stays hidden until the operation is finished or aborted.
@@ -295,6 +307,21 @@ export function render(): void {
     app.append(conflictAbortDialog());
     // "Abbrechen" is the safe default; the backdrop/Escape also do nothing.
     const cancel = app.querySelector<HTMLElement>('[data-focus="conflict-abort:cancel"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (cancel && !inside) {
+      cancel.focus({ preventScroll: true });
+    }
+  } else if (state.bisectResetConfirm) {
+    app.append(bisectResetDialog());
+    // "Abbrechen" is the safe default; the backdrop/Escape also do nothing.
+    const cancel = app.querySelector<HTMLElement>('[data-focus="bisect-reset:cancel"]');
+    const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
+    if (cancel && !inside) {
+      cancel.focus({ preventScroll: true });
+    }
+  } else if (state.bisectStartConfirm !== null) {
+    app.append(bisectStartDialog());
+    const cancel = app.querySelector<HTMLElement>('[data-focus="bisect-start:cancel"]');
     const inside = app.querySelector(".modal")?.contains(document.activeElement) ?? false;
     if (cancel && !inside) {
       cancel.focus({ preventScroll: true });

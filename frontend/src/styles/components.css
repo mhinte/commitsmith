@@ -576,7 +576,8 @@ pre {
 
 .amend-banner,
 .conflict-banner,
-.operation-banner {
+.operation-banner,
+.bisect-banner {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -584,8 +585,49 @@ pre {
 }
 
 .conflict-banner .grow,
-.operation-banner .grow {
+.operation-banner .grow,
+.bisect-banner .grow {
   overflow-wrap: anywhere;
+}
+
+/* R9 bisect: the running banner above the views and its success result. The
+   title carries commit + summary + steps; the buttons stay in one row on
+   narrow screens. */
+
+.bisect-banner {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.bisect-banner.ok {
+  border-color: var(--ok);
+}
+
+.bisect-banner.ok .bisect-title {
+  color: var(--ok);
+}
+
+.bisect-title {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* "Bisect aktiv — Ordnen/Committen gesperrt": the hint line of the commit bar
+   while the bisect blocks commit/amend. */
+
+.bisect-lock-hint {
+  margin-top: var(--space-2);
+}
+
+@media (max-width: 760px) {
+  .bisect-banner {
+    align-items: flex-start;
+  }
+
+  .bisect-banner .bisect-title {
+    flex-basis: 100%;
+  }
 }
 
 /* Running merge/rebase: conflict count and red path list beside Weiter. */

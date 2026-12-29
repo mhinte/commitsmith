@@ -54,6 +54,11 @@ describe("git tool helpers", () => {
     expect(stashPushEnabled(1, false, true)).toBe(false);
   });
 
+  it("disables stash push while a bisect is active (R9)", () => {
+    expect(stashPushEnabled(1, false, false, true)).toBe(false);
+    expect(stashPushEnabled(1, false, false, false)).toBe(true);
+  });
+
   it("sends null for an empty stash message and trims otherwise", () => {
     expect(stashMessagePayload("   ")).toBeNull();
     expect(stashMessagePayload("  wip: form ")).toBe("wip: form");

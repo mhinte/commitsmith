@@ -7,6 +7,7 @@ import { logoMark } from "../assets/mark";
 import { menu, type MenuItem } from "../components/menu";
 import { openPicker } from "../features/browser/picker";
 import { operationBadge } from "../features/git/operation";
+import { BISECT_BADGE } from "../features/git/bisect";
 import { syncBadge, versionLabel } from "../format";
 import {
   act,
@@ -198,8 +199,9 @@ export function sidebar(): HTMLElement {
   const stashCount = state.snapshot?.stashes?.length ?? 0;
   const conflict = state.snapshot?.conflict != null;
   const operation = state.snapshot?.operation ?? null;
+  const bisect = state.snapshot?.bisect ?? null;
   const tools =
-    stashCount > 0 || conflict || operation
+    stashCount > 0 || conflict || operation || bisect
       ? [
           h(
             "div",
@@ -213,6 +215,18 @@ export function sidebar(): HTMLElement {
                     title: `${operationBadge(operation)} läuft — oben fortsetzen oder abbrechen`,
                   },
                   operationBadge(operation),
+                )
+              : null,
+            bisect
+              ? h(
+                  "span",
+                  {
+                    class: bisect.running ? "badge warn" : "badge ok",
+                    title: bisect.running
+                      ? "Bisect läuft — oben Gut/Schlecht werfen oder beenden"
+                      : "Bisect-Ergebnis bereit — oben beenden",
+                  },
+                  BISECT_BADGE,
                 )
               : null,
             stashCount > 0

@@ -1675,6 +1675,45 @@ async fn git_config_reads_effective_values_and_writes_only_the_global_file() {
 }
 
 #[tokio::test]
+async fn bisect_actions_work_over_http_and_survive_a_snapshot() {
+    let dir = repository("bisect-http");
+    extra_commit(&dir, "b.txt", "chore: c2");
+    extra_commit(&dir, "c.txt", "chore: c3");
+    let good = git(&dir, &["rev-parse", "HEAD~2"]).unwrap();
+    let bad = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+    let router = app(&[dir.display().to_string()]);
+    let open = serde_json::json!({ "repo": dir.display().to_string() }).to_string();
+    let (status, _) = call(&router, "POST", "/api/open", Some(&open)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let start =
+        serde_json::json!({ "action": "bisect_start", "good": good.trim(), "bad": bad.trim() })
+            .to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&start)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["bisect"]["running"], true);
+    assert_eq!(json["bisect"]["original"], "main");
+
+    // The next candidate is marked good over the same route and settles.
+    let mark = r#"{"action":"bisect_mark","verdict":"good"}"#.to_string();
+    let (status, json) = call(&router, "POST", "/api/action", Some(&mark)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["bisect"]["running"], false);
+    assert_eq!(json["bisect"]["first_bad"]["id"], bad.trim());
+
+    let (status, json) = call(
+        &router,
+        "POST",
+        "/api/action",
+        Some(r#"{"action":"bisect_reset"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["bisect"].is_null());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn remote_actions_require_a_session_refresh_the_snapshot_and_map_errors() {
     let bare = bare_remote("remote-http-bare");
     let repo = repository("remote-http-a");

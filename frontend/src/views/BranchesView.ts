@@ -6,6 +6,7 @@ import { arrowsMoveRows, h } from "../dom";
 import type { BranchDto, Snapshot } from "../api";
 import { panel } from "../components/panel";
 import { stashPushEnabled } from "../features/git/helpers";
+import { bisectActive, bisectLockHint } from "../features/git/bisect";
 import { integrationEnabled, operationLabel, previewFocusKey } from "../features/git/operation";
 import { entryLabel, syncBadge } from "../format";
 import {
@@ -73,12 +74,15 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
   const current =
     snapshot.repo?.branch ?? snapshot.branches.find((branch) => branch.head)?.name ?? "HEAD";
   const operation = snapshot.operation ?? null;
-  const integrate = integrationEnabled(operation, snapshot.conflict, state.busy > 0);
-  const integrateHint = operation
-    ? `${operationLabel(operation)} — erst fortsetzen oder abbrechen`
-    : snapshot.conflict
-      ? "Konflikt aktiv — erst auflösen"
-      : null;
+  const bisecting = bisectActive(snapshot);
+  const integrate = integrationEnabled(operation, snapshot.conflict, state.busy > 0) && !bisecting;
+  const integrateHint = bisecting
+    ? "Bisect aktiv — erst beenden"
+    : operation
+      ? `${operationLabel(operation)} — erst fortsetzen oder abbrechen`
+      : snapshot.conflict
+        ? "Konflikt aktiv — erst auflösen"
+        : null;
   // The head branch is never a merge/rebase source; remote rows may be B.
   const integration = selected.head
     ? []
@@ -92,7 +96,10 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
             {
               "data-focus": previewFocusKey("merge", selected.name),
               disabled: !integrate,
-              title: `${selected.name} in den aktuellen Branch (${current}) mergen — mit Vorschau`,
+              title: bisectLockHint(
+                `${selected.name} in den aktuellen Branch (${current}) mergen — mit Vorschau`,
+                bisecting,
+              ),
               onclick: () => openBranchPreview("merge", selected.name),
             },
             `Merge in ${current}`,
@@ -102,7 +109,10 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
             {
               "data-focus": previewFocusKey("rebase", selected.name),
               disabled: !integrate,
-              title: `aktuellen Branch (${current}) auf ${selected.name} rebasen — mit Vorschau`,
+              title: bisectLockHint(
+                `aktuellen Branch (${current}) auf ${selected.name} rebasen — mit Vorschau`,
+                bisecting,
+              ),
               onclick: () => openBranchPreview("rebase", selected.name),
             },
             `Rebase auf ${selected.name}`,
@@ -183,8 +193,10 @@ function details(snapshot: Snapshot, selected: BranchDto | null): HTMLElement {
         {
           class: selected.head ? "" : "primary",
           "data-focus": `branch:checkout:${selected.name}`,
-          disabled: selected.head,
-          title: selected.head ? "aktueller Branch" : `zu ${selected.name} wechseln`,
+          disabled: selected.head || bisecting,
+          title: selected.head
+            ? "aktueller Branch"
+            : bisectLockHint(`zu ${selected.name} wechseln`, bisecting),
           onclick: () => {
             void act({ action: "checkout", name: selected.name });
           },
@@ -200,7 +212,8 @@ function stashCard(snapshot: Snapshot): HTMLElement {
   const stashes = snapshot.stashes ?? [];
   const conflict = snapshot.conflict != null;
   const busy = state.busy > 0;
-  const canPush = stashPushEnabled(snapshot.files.length, conflict, busy);
+  const bisecting = bisectActive(snapshot);
+  const canPush = stashPushEnabled(snapshot.files.length, conflict, busy, bisecting);
 
   const messageInput = h("input", {
     type: "text",
@@ -241,8 +254,8 @@ function stashCard(snapshot: Snapshot): HTMLElement {
           {
             class: "mini",
             "data-focus": `stash:apply:${stash.index}`,
-            disabled: conflict || busy,
-            title: "Stash anwenden — der Eintrag bleibt",
+            disabled: conflict || busy || bisecting,
+            title: bisectLockHint("Stash anwenden — der Eintrag bleibt", bisecting),
             onclick: () => {
               void act({ action: "stash_apply", index: stash.index });
             },
@@ -254,8 +267,8 @@ function stashCard(snapshot: Snapshot): HTMLElement {
           {
             class: "mini",
             "data-focus": `stash:pop:${stash.index}`,
-            disabled: conflict || busy,
-            title: "Stash anwenden und den Eintrag entfernen",
+            disabled: conflict || busy || bisecting,
+            title: bisectLockHint("Stash anwenden und den Eintrag entfernen", bisecting),
             onclick: () => {
               void act({ action: "stash_pop", index: stash.index });
             },
@@ -282,9 +295,11 @@ function stashCard(snapshot: Snapshot): HTMLElement {
 
   const hint = conflict
     ? "Konflikt aktiv — Stash anwenden/pop ist gesperrt"
-    : snapshot.files.length === 0
-      ? "keine Änderungen zum Stashen"
-      : "";
+    : bisecting
+      ? "Bisect aktiv — Stash anwenden/pop ist gesperrt"
+      : snapshot.files.length === 0
+        ? "keine Änderungen zum Stashen"
+        : "";
 
   return panel(
     `Stash (${stashes.length})`,
@@ -305,7 +320,7 @@ function stashCard(snapshot: Snapshot): HTMLElement {
           class: "primary",
           "data-focus": "stash:push",
           disabled: !canPush,
-          title: hint || "Änderungen in den Stash legen",
+          title: bisectLockHint(hint || "Änderungen in den Stash legen", bisecting),
           onclick: pushStash,
         },
         "Stashen",
@@ -345,6 +360,7 @@ export function branchesView(snapshot: Snapshot): HTMLElement {
     list.append(h("div", { class: "empty" }, "keine Branches"));
   }
 
+  const bisecting = bisectActive(snapshot);
   const createRow = h(
     "div",
     { class: "row create-row" },
@@ -353,7 +369,8 @@ export function branchesView(snapshot: Snapshot): HTMLElement {
       {
         class: "primary",
         "data-focus": "branch:wizard",
-        title: "Branch aus Typ, Ticket und Beschreibung anlegen",
+        disabled: bisecting,
+        title: bisectLockHint("Branch aus Typ, Ticket und Beschreibung anlegen", bisecting),
         onclick: openBranchWizard,
       },
       "Neuer Branch…",

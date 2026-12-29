@@ -18,6 +18,8 @@ import {
   applySystemTheme,
   boot,
   cancelAmendReplace,
+  cancelBisectReset,
+  cancelBisectStart,
   cancelCherryPick,
   cancelDiscard,
   cancelRemoveRepo,
@@ -112,6 +114,12 @@ document.addEventListener("keydown", (event) => {
   } else if (state.conflictAbort !== null) {
     event.preventDefault();
     cancelConflictAbort();
+  } else if (state.bisectResetConfirm) {
+    event.preventDefault();
+    cancelBisectReset();
+  } else if (state.bisectStartConfirm !== null) {
+    event.preventDefault();
+    cancelBisectStart();
   } else if (state.menu) {
     event.preventDefault();
     closeMenu();

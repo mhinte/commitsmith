@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::application::repo::RepoInfo;
+pub use crate::domain::bisect::{BisectCommit, BisectOutput};
+use crate::domain::bisect::{Verdict, parse_log_first_bad, parse_output};
 use crate::domain::commit;
 use crate::domain::conflict::{ConflictStages, ContentView, classify_content};
 use crate::domain::errors::GitError;
@@ -587,6 +589,107 @@ pub fn operation_state(root: &Path) -> Option<OperationState> {
         }
     }
     None
+}
+
+/// What `git bisect` is doing, read from git's own markers plus the last
+/// output the session parsed (`steps_left`, its `roughly N steps`). The same
+/// after a restart and for a bisect started in a terminal: no session flag.
+///
+/// Git's real files (verified against git 2.47): while it asks, `BISECT_START`
+/// (the branch, or the commit id on a detached HEAD), `BISECT_LOG` and
+/// `BISECT_NAMES`/`BISECT_TERMS` exist. When git settles on the culprit,
+/// `BISECT_LOG` gains a final `# first bad commit: [<id>] <subject>` note and
+/// the markers **stay** — HEAD is detached at the last tested commit and
+/// `git bisect reset` is required. Only `git bisect reset` removes them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BisectState {
+    /// The branch (or detached commit id) from `BISECT_START`: where reset goes.
+    pub original: Option<String>,
+    /// True while git still asks for tests: `BISECT_START` exists and
+    /// `BISECT_LOG` has no `# first bad commit:` note yet.
+    pub running: bool,
+    /// The `roughly N steps` of the last bisect command the session ran;
+    /// `None` after a restart (git does not store it) or when git never said.
+    pub steps_left: Option<u32>,
+    /// The commit checked out now: HEAD's id, short id and subject.
+    pub current: Option<BisectCommit>,
+    /// The culprit once git settled, from the last `# first bad commit:` note
+    /// of `BISECT_LOG`; `None` while the bisect still asks.
+    pub first_bad: Option<BisectCommit>,
+}
+
+/// Reads the content of `BISECT_START`: the original branch (or, when the
+/// bisect started on a detached HEAD, its commit id), trimmed; `None` when the
+/// file is missing or empty.
+fn bisect_original(root: &Path) -> Option<String> {
+    let path = marker_path(root, "BISECT_START")?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// HEAD as a bisect names it: full id, short id and subject.
+fn head_bisect_commit(root: &Path) -> Option<BisectCommit> {
+    let id = head_commit(root)?;
+    let summary = process::git(root, &["log", "-1", "--format=%s", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Some(BisectCommit {
+        short_id: short_commit_id(&id).to_string(),
+        id,
+        summary,
+    })
+}
+
+/// `git bisect` state from git's markers, with `steps_left` from the parsed
+/// output of the session's last bisect command (or its `first_bad` when that
+/// output already settled the bisect). `None` when no bisect markers exist.
+///
+/// The markers stay after git settles (until `git bisect reset`), so the state
+/// has `running: false` and `first_bad: Some` then. After a restart `output`
+/// is `None`: `steps_left` is `None` and `first_bad` still comes from
+/// `BISECT_LOG`, so a settled bisect is shown correctly.
+pub fn bisect_state(root: &Path, output: Option<&BisectOutput>) -> Option<BisectState> {
+    let log_path = marker_path(root, "BISECT_LOG")?;
+    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let start = marker_path(root, "BISECT_START");
+    let has_start = start.as_ref().is_some_and(|path| path.exists());
+    if !has_start && log.trim().is_empty() {
+        return None;
+    }
+    // Git keeps BISECT_START (and the detached HEAD) after it settles; the
+    // `# first bad commit:` note in BISECT_LOG is what says it is over, and
+    // a reset removes all markers. No marker and no log is no bisect at all.
+    let first_bad = parse_log_first_bad(&log)
+        .or_else(|| output.and_then(|output| output.first_bad.clone()))
+        .map(|commit| {
+            // Some git versions leave the subject out of the log note; the
+            // verdict line also has no subject. Fill it from the commit itself.
+            if commit.summary.is_empty() {
+                let summary = process::git(root, &["log", "-1", "--format=%s", &commit.id])
+                    .unwrap_or_default();
+                BisectCommit {
+                    summary: summary.trim().to_string(),
+                    ..commit
+                }
+            } else {
+                commit
+            }
+        });
+    let running = first_bad.is_none();
+    let steps_left = if running {
+        output.and_then(|output| output.steps_left)
+    } else {
+        None
+    };
+    Some(BisectState {
+        original: bisect_original(root),
+        running,
+        steps_left,
+        current: head_bisect_commit(root),
+        first_bad,
+    })
 }
 
 fn preview_commit_list(root: &Path, range: &str) -> Vec<PreviewCommit> {
@@ -1441,6 +1544,51 @@ pub fn operation_in_progress(root: &Path) -> Option<&'static str> {
     None
 }
 
+/// `bisect start <bad> <good>`: `bad` and `good` are resolved commit ids (the
+/// session validates them). Git checks out the middle commit itself; its
+/// output (`Bisecting: … (roughly N steps)`, or the verdict) is returned.
+///
+/// A dirty tree makes git refuse at its own checkout; the session checks
+/// cleanliness first so the refusal names the working tree.
+pub fn bisect_start(root: &Path, good: &str, bad: &str) -> Result<BisectOutput, GitError> {
+    bisect_run(root, &["bisect", "start", bad, good])
+}
+
+/// `git bisect good|bad`: marks the checked-out commit. A clean tree is
+/// required (the bisect checkout fails on dirt with git's own message); the
+/// output either asks the next commit or names the first bad commit.
+pub fn bisect_mark(root: &Path, verdict: Verdict) -> Result<BisectOutput, GitError> {
+    bisect_run(root, &["bisect", verdict.command()])
+}
+
+/// `git bisect skip`: skips the checked-out commit.
+pub fn bisect_skip(root: &Path) -> Result<BisectOutput, GitError> {
+    bisect_run(root, &["bisect", "skip"])
+}
+
+/// `git bisect reset`: back to the branch/commit the bisect started on and
+/// the `BISECT_*` markers are removed.
+pub fn bisect_reset(root: &Path) -> Result<BisectOutput, GitError> {
+    bisect_run(root, &["bisect", "reset"])
+}
+
+/// Runs one `git bisect` command with `LC_ALL=C` (git's messages are parsed,
+/// and its progress goes to both streams depending on the command) and hands
+/// back the combined output, parsed. A non-zero exit is git's refusal: its
+/// message is the error the surfaces render.
+fn bisect_run(root: &Path, args: &[&str]) -> Result<BisectOutput, GitError> {
+    let output = process::run(Some(root), args, &[("LC_ALL", "C")])?;
+    let said = combined_output(&output);
+    if !output.status.success() {
+        return Err(GitError::invalid_state(if said.is_empty() {
+            format!("git {} failed", args.join(" "))
+        } else {
+            said
+        }));
+    }
+    Ok(parse_output(&said))
+}
+
 /// The current branch of `root`; a detached head is a state refusal.
 fn current_branch(root: &Path) -> Result<String, GitError> {
     let branch = process::git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -1972,17 +2120,19 @@ mod tests {
 
     use super::{CommitFailure, commit as git_commit};
     use super::{
-        DefaultBranch, branch_preview, branch_window_exists, branches, changes, checkout,
-        cherry_pick, cherry_pick_abort, cherry_pick_continue, commit_amend, commits_not_on,
-        commits_since, conflict_stages, create_branch, create_tag, default_branch, diff_for, fetch,
-        fingerprint, head_parent_count, head_pushed, is_ancestor, merge_branch, open,
-        operation_abort, operation_continue, operation_in_progress, operation_state, pull, push,
-        rebase_branch, recent_commits, reflog, remove_alias_in, reset_to, resolve_branch,
-        resolve_commit, set_alias_in, stage, stage_content, stage_side, stash_apply, stash_drop,
-        stash_pop, stash_pop_abort, stash_push, stashes, tags, undo_last, unmerged_file_list,
-        unmerged_paths, unstage, valid_commit_id, version_tags, working_tree_changes,
-        working_tree_clean, worktree_unresolvable,
+        DefaultBranch, bisect_mark, bisect_reset, bisect_skip, bisect_start, bisect_state,
+        branch_preview, branch_window_exists, branches, changes, checkout, cherry_pick,
+        cherry_pick_abort, cherry_pick_continue, commit_amend, commits_not_on, commits_since,
+        conflict_stages, create_branch, create_tag, default_branch, diff_for, fetch, fingerprint,
+        head_parent_count, head_pushed, is_ancestor, merge_branch, open, operation_abort,
+        operation_continue, operation_in_progress, operation_state, pull, push, rebase_branch,
+        recent_commits, reflog, remove_alias_in, reset_to, resolve_branch, resolve_commit,
+        set_alias_in, stage, stage_content, stage_side, stash_apply, stash_drop, stash_pop,
+        stash_pop_abort, stash_push, stashes, tags, undo_last, unmerged_file_list, unmerged_paths,
+        unstage, valid_commit_id, version_tags, working_tree_changes, working_tree_clean,
+        worktree_unresolvable,
     };
+    use crate::domain::bisect::Verdict;
     use crate::domain::workspace::FileState;
     use crate::infrastructure::process::{self, git};
 
@@ -3628,6 +3778,191 @@ mod tests {
             worktree_unresolvable(&dir, "missing.txt", 16),
             (false, false)
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A linear history of `count` commits where commit number `first_bad`
+    /// (1-based) flips a file from "good" to "bad" — enough to bisect.
+    fn bisect_repository(name: &str) -> (PathBuf, String, String) {
+        let dir = repository(name);
+        for index in 1..=8 {
+            let content = if index >= 4 { "bad" } else { "good" };
+            std::fs::write(dir.join("a.txt"), format!("{content} {index}\n")).unwrap();
+            git(&dir, &["add", "a.txt"]).unwrap();
+            git(&dir, &["commit", "-q", "-m", &format!("c{index}")]).unwrap();
+        }
+        let good = process::git(&dir, &["rev-parse", "HEAD~7"]).unwrap();
+        let bad = process::git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        (dir, good.trim().to_string(), bad.trim().to_string())
+    }
+
+    #[test]
+    fn bisect_start_marks_state_and_walks_to_the_first_bad_commit() {
+        let (dir, good, bad) = bisect_repository("bisect-start");
+        assert!(bisect_state(&dir, None).is_none(), "no bisect yet");
+
+        let started = bisect_start(&dir, &good, &bad).unwrap();
+        assert_eq!(started.steps_left, Some(2), "{started:?}");
+        assert!(!started.finished());
+
+        let state = bisect_state(&dir, Some(&started)).expect("bisect runs");
+        assert!(state.running);
+        assert_eq!(state.original.as_deref(), Some("main"));
+        assert_eq!(state.steps_left, Some(2));
+        assert!(state.first_bad.is_none());
+        let current = state.current.expect("a checked-out commit");
+        assert_eq!(current.summary, "c4", "the middle commit is checked out");
+        assert_eq!(current.short_id.len(), 7);
+        assert_ne!(current.id, good, "not the good end");
+        assert_ne!(current.id, bad, "not the bad end");
+        // HEAD is detached while git bisects and the markers exist.
+        assert!(
+            process::git(&dir, &["symbolic-ref", "--short", "HEAD"]).is_err(),
+            "detached HEAD while bisecting"
+        );
+        assert_eq!(operation_in_progress(&dir), Some("bisect"));
+
+        // c4 is bad: the bad half is between c1 (good) and c4, so the next
+        // checked-out candidate is c3.
+        let marked = bisect_mark(&dir, Verdict::Bad).unwrap();
+        assert_eq!(marked.steps_left, Some(1), "{marked:?}");
+        let state = bisect_state(&dir, Some(&marked)).expect("still running");
+        assert!(state.running);
+        assert_eq!(
+            state.current.as_ref().map(|commit| commit.summary.as_str()),
+            Some("c3"),
+            "c3 is tested next"
+        );
+
+        // c3 is good, so git settles on c4.
+        let marked = bisect_mark(&dir, Verdict::Good).unwrap();
+        assert!(marked.finished(), "{marked:?}");
+        assert_eq!(
+            marked.first_bad.as_ref().map(|c| c.summary.as_str()),
+            Some("")
+        );
+        let state = bisect_state(&dir, Some(&marked)).expect("settled, markers stay");
+        assert!(!state.running);
+        let first_bad = state.first_bad.expect("the culprit from BISECT_LOG");
+        assert_eq!(first_bad.summary, "c4");
+        assert_eq!(state.steps_left, None, "no step count once git settled");
+        assert_eq!(state.original.as_deref(), Some("main"));
+        // Git leaves the markers and the detached HEAD until reset.
+        assert!(dir.join(".git/BISECT_START").exists());
+        assert!(dir.join(".git/BISECT_LOG").exists());
+        assert_eq!(
+            operation_in_progress(&dir),
+            Some("bisect"),
+            "markers stay until reset"
+        );
+        // The settled state derives from the log alone after a restart.
+        let restarted = bisect_state(&dir, None).expect("still known from markers");
+        assert!(!restarted.running);
+        assert_eq!(
+            restarted.first_bad.map(|c| c.summary),
+            Some("c4".to_string())
+        );
+
+        bisect_reset(&dir).unwrap();
+        assert!(
+            bisect_state(&dir, None).is_none(),
+            "reset removes BISECT_START and BISECT_LOG"
+        );
+        assert_eq!(operation_in_progress(&dir), None);
+        assert_eq!(
+            process::git(&dir, &["symbolic-ref", "--short", "HEAD"])
+                .unwrap()
+                .trim(),
+            "main",
+            "reset returns to the original branch"
+        );
+        assert_eq!(
+            process::git(&dir, &["rev-parse", "HEAD"]).unwrap().trim(),
+            bad,
+            "HEAD is back at the commit the bisect started from"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bisect_skip_moves_off_the_checked_out_commit_and_is_logged() {
+        let (dir, good, bad) = bisect_repository("bisect-skip");
+        let started = bisect_start(&dir, &good, &bad).unwrap();
+        let first = bisect_state(&dir, Some(&started))
+            .and_then(|state| state.current)
+            .expect("a candidate");
+        let skipped = bisect_skip(&dir).unwrap();
+        assert!(!skipped.finished(), "a skip still leaves a bisect to run");
+        let state = bisect_state(&dir, Some(&skipped)).expect("still running");
+        assert!(state.running);
+        let next = state.current.expect("a candidate");
+        assert_ne!(
+            next.id, first.id,
+            "skip checks out another candidate: {} vs {}",
+            next.summary, first.summary
+        );
+        let log = std::fs::read_to_string(dir.join(".git/BISECT_LOG")).unwrap();
+        assert!(
+            log.contains(&format!("# skip: [{}]", first.id)),
+            "the skipped commit is logged: {log}"
+        );
+        bisect_reset(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bisect_state_reads_a_bisect_started_outside_the_session() {
+        let (dir, good, bad) = bisect_repository("bisect-external");
+        // `git bisect start` run in a terminal: no session parse exists yet.
+        let output = process::run(
+            Some(&dir),
+            &["bisect", "start", &bad, &good],
+            &[("LC_ALL", "C")],
+        )
+        .unwrap();
+        assert!(output.status.success());
+        let state = bisect_state(&dir, None).expect("markers found");
+        assert!(state.running, "external bisect is detected");
+        assert_eq!(state.original.as_deref(), Some("main"));
+        assert_eq!(
+            state.steps_left, None,
+            "git does not store the count; unknown after a restart"
+        );
+        assert!(state.current.is_some());
+        assert!(state.first_bad.is_none());
+        bisect_reset(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bisect_commands_surface_git_refusals_and_dirty_checkouts() {
+        let (dir, good, bad) = bisect_repository("bisect-refusals");
+        // Marking without a bisect is git's refusal.
+        let error = bisect_mark(&dir, Verdict::Good).unwrap_err();
+        assert!(
+            error.reason().contains("git bisect start"),
+            "{}",
+            error.reason()
+        );
+
+        bisect_start(&dir, &good, &bad).unwrap();
+        // A dirty file on the commit git wants to check out makes marking
+        // fail at git's own checkout; the refusal carries git's words.
+        std::fs::write(dir.join("a.txt"), "dirty\n").unwrap();
+        let error = bisect_mark(&dir, Verdict::Good).unwrap_err();
+        assert!(
+            error.reason().contains("local changes"),
+            "{}",
+            error.reason()
+        );
+        assert_eq!(
+            operation_in_progress(&dir),
+            Some("bisect"),
+            "the bisect stays open after a refused mark"
+        );
+        git(&dir, &["checkout", "--", "a.txt"]).unwrap();
+        bisect_mark(&dir, Verdict::Good).unwrap();
+        bisect_reset(&dir).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

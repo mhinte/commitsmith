@@ -5,6 +5,7 @@
 //! this module touches the terminal, the file system or a repository.
 
 pub mod author;
+pub mod bisect;
 pub mod branch;
 pub mod commit;
 pub mod conflict;
