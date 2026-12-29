@@ -30,7 +30,7 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
   - [x] Branch-Vorschau entprellt, ohne globales `busy`; Öffnen des Dialogs
     löst keine Anfrage mehr aus.
   - [x] Fetch blockiert die Seite nicht mehr; Fortschritt nennt die Aktion.
-- [ ] **L0b** Änderungen/Commit-Ansicht als React-Komponenten portieren
+- [x] **L0b** Änderungen/Commit-Ansicht als React-Komponenten portieren
   (Dateiliste, Diff, Commit-Formular, Staging, Verwerfen, Konfliktbanner).
 - [ ] **L0c** Verlauf/History als React portieren (Commit-Liste, Details,
   Reflog, Release-Notes).
