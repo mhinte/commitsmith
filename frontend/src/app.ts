@@ -29,7 +29,6 @@ import { bisectBannerVisible } from "./features/git/bisect";
 import { conflictFileKey } from "./features/git/paths";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
-import { branchesView } from "./views/BranchesView";
 import { settingsView } from "./views/SettingsView";
 
 let app: HTMLElement;
@@ -200,11 +199,9 @@ export function render(): void {
         ),
       ),
     );
-  } else if (state.view !== "overview") {
-    const snapshot = state.snapshot;
-    if (state.view === "branches") {
-      main.append(branchesView(snapshot));
-    }
+  } else if (state.view !== "overview" && state.view !== "branches") {
+    // Branches are rendered by the React view; only settings/empty states
+    // continue here until L0e.
   }
   page.append(main);
   page.classList.toggle("is-busy", state.busy > 0);
