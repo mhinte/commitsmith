@@ -5,12 +5,16 @@ import { discardablePaths } from "./features/files/fileList";
 import { bisectActive } from "./features/git/bisect";
 import { selectedRepoValue } from "./features/shell/repoSelection";
 import { versionLabel } from "./format";
+import { ChangesView } from "./views/ChangesView";
 import {
   act,
+  askAmend,
   askDiscard,
   askRemotePush,
   boot,
+  cancelAmend,
   openBranchWizard,
+  openCommitPreview,
   openRepo,
   openSettings,
   openTokenDialog,
@@ -290,6 +294,24 @@ function ActionBar() {
               disabled={!canCommit}
               onClick={() => void act({ action: "commit" })}
             />
+            <TipButton
+              label="Vorschau"
+              tip="Commit-Nachricht als Text anzeigen — es wird nichts geschrieben"
+              icon="◧"
+              disabled={!snapshot || busy}
+              onClick={openCommitPreview}
+            />
+            <TipButton
+              label={snapshot?.amending ? "Amend abbrechen" : "Amend"}
+              tip={
+                snapshot?.amending
+                  ? "Amend beenden und den Entwurf leeren"
+                  : "Den letzten Commit durch einen neuen ersetzen"
+              }
+              icon="↺"
+              disabled={!snapshot || busy || snapshot.conflict != null}
+              onClick={snapshot?.amending ? cancelAmend : askAmend}
+            />
           </span>
         </>
       ) : null}
@@ -446,6 +468,7 @@ export default function App() {
       <div className="hub-main">
         {state.view === "overview" ? <Overview /> : null}
         <LegacyHost />
+        {state.view === "commit" ? <ChangesView /> : null}
       </div>
     </div>
   );

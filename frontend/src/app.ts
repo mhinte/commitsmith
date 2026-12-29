@@ -30,7 +30,6 @@ import { conflictFileKey } from "./features/git/paths";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
 import { branchesView } from "./views/BranchesView";
-import { commitView } from "./views/CommitView";
 import { historyView } from "./views/HistoryView";
 import { settingsView } from "./views/SettingsView";
 
@@ -204,9 +203,7 @@ export function render(): void {
     );
   } else if (state.view !== "overview") {
     const snapshot = state.snapshot;
-    if (state.view === "commit") {
-      main.append(commitView(snapshot));
-    } else if (state.view === "branches") {
+    if (state.view === "branches") {
       main.append(branchesView(snapshot));
     } else if (state.view === "history") {
       main.append(historyView(snapshot));
