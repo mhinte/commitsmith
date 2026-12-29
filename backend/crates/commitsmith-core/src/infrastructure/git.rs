@@ -661,8 +661,22 @@ pub fn bisect_state(root: &Path, output: Option<&BisectOutput>) -> Option<Bisect
     // Git keeps BISECT_START (and the detached HEAD) after it settles; the
     // `# first bad commit:` note in BISECT_LOG is what says it is over, and
     // a reset removes all markers. No marker and no log is no bisect at all.
-    let first_bad =
-        parse_log_first_bad(&log).or_else(|| output.and_then(|output| output.first_bad.clone()));
+    let first_bad = parse_log_first_bad(&log)
+        .or_else(|| output.and_then(|output| output.first_bad.clone()))
+        .map(|commit| {
+            // Some git versions leave the subject out of the log note; the
+            // verdict line also has no subject. Fill it from the commit itself.
+            if commit.summary.is_empty() {
+                let summary = process::git(root, &["log", "-1", "--format=%s", &commit.id])
+                    .unwrap_or_default();
+                BisectCommit {
+                    summary: summary.trim().to_string(),
+                    ..commit
+                }
+            } else {
+                commit
+            }
+        });
     let running = first_bad.is_none();
     let steps_left = if running {
         output.and_then(|output| output.steps_left)
