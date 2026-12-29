@@ -92,6 +92,10 @@ fn clone_remote(bare: &Path, name: &str) -> PathBuf {
 }
 
 fn extra_commit(dir: &Path, file: &str, subject: &str) {
+    // Windows sometimes leaves a stale index.lock behind when a pull finishes;
+    // this test owns the repo, so clear it rather than failing on a lock that
+    // belongs to no live process.
+    let _ = std::fs::remove_file(dir.join(".git/index.lock"));
     std::fs::write(dir.join(file), "x\n").unwrap();
     git(dir, &["add", file]).unwrap();
     git(dir, &["commit", "-q", "-m", subject]).unwrap();
