@@ -44,6 +44,19 @@ setRerender(render);
 applyThemeColor(applyTheme());
 watchSystemTheme(applySystemTheme);
 
+document.addEventListener(
+  "keydown",
+  (event) => {
+    // The overlay owns the interaction while a git operation runs; without
+    // this guard a keyboard shortcut could still reach the frozen page.
+    if (state.busy > 0) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  },
+  true,
+);
+
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") {
     return;
