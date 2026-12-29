@@ -3860,8 +3860,13 @@ mod tests {
             "BISECT_LOG before restart: {:?}",
             std::fs::read_to_string(dir.join(".git/BISECT_LOG")).unwrap_or_default()
         );
+        let log_before_restart =
+            std::fs::read_to_string(dir.join(".git/BISECT_LOG")).unwrap_or_default();
         let restarted = bisect_state(&dir, None).expect("still known from markers");
-        assert!(!restarted.running);
+        assert!(
+            !restarted.running,
+            "BISECT_LOG before restart: {log_before_restart:?}"
+        );
         assert_eq!(
             restarted.first_bad.map(|c| c.summary),
             Some("c4".to_string())
