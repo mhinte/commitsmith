@@ -87,7 +87,7 @@ import {
   type ThemeMode,
 } from "./theme";
 
-export type View = "commit" | "branches" | "history" | "settings";
+export type View = "overview" | "commit" | "branches" | "history" | "settings";
 export type MenuId = "theme" | "overflow" | "diff";
 export type Connection = "offline" | "live" | "polling";
 
@@ -141,6 +141,8 @@ export interface State {
   tokenError: string | null;
   /** Number of queued requests still running (drives the "lade …" bar). */
   busy: number;
+  /** Human-readable label of the blocking request, if any. */
+  busyLabel: string | null;
   /** Live-update connection: SSE stream, polling fallback, or neither. */
   connection: Connection;
   /** A change arrived while busy/hidden/typing; apply it as soon as possible. */
@@ -218,7 +220,7 @@ export const state: State = {
   repos: null,
   reposMessage: null,
   snapshot: null,
-  view: "commit",
+  view: "overview",
   error: null,
   chosenRepo: null,
   picker: null,
@@ -249,6 +251,7 @@ export const state: State = {
   tokenDraft: "",
   tokenError: null,
   busy: 0,
+  busyLabel: null,
   connection: "offline",
   pendingReload: false,
   settings: null,
@@ -472,11 +475,30 @@ function recordError(error: unknown): void {
   }
 }
 
-export function act(action: Action): Promise<void> {
+function actionLabel(action: Action): string {
+  switch (action.action) {
+    case "commit": return "Commit wird erstellt …";
+    case "stage": return "Änderungen werden gestaged …";
+    case "unstage": return "Änderungen werden unstaged …";
+    case "create_branch": return "Branch wird angelegt …";
+    case "stash_push": return "Stash wird angelegt …";
+    case "stash_apply": return "Stash wird angewendet …";
+    case "stash_pop": return "Stash wird angewendet …";
+    case "stash_drop": return "Stash wird verworfen …";
+    case "refresh": return "Aktualisiere …";
+    default: return "Arbeite …";
+  }
+}
+
+export function act(action: Action, options?: { quiet?: boolean }): Promise<void> {
   return enqueue(async () => {
-    actionActive = true;
-    state.busy += 1;
-    requestRender();
+    const quiet = options?.quiet === true;
+    if (!quiet) {
+      actionActive = true;
+      state.busy += 1;
+      state.busyLabel = actionLabel(action);
+      requestRender();
+    }
     try {
       const committed = action.action === "commit";
       state.snapshot = await api.action(action);
@@ -506,8 +528,13 @@ export function act(action: Action): Promise<void> {
     } catch (error) {
       recordError(error);
     } finally {
-      actionActive = false;
-      state.busy -= 1;
+      if (!quiet) {
+        actionActive = false;
+        state.busy -= 1;
+        if (state.busy === 0) {
+          state.busyLabel = null;
+        }
+      }
     }
     requestRender();
   });
@@ -920,10 +947,15 @@ export function gitDraftHasEdits(): boolean {
 function remoteOperation(
   run: () => Promise<RemoteResponse>,
   fallback: string,
+  label: string,
+  background = false,
 ): Promise<void> {
   return enqueue(async () => {
     state.remoteBusy = true;
-    state.busy += 1;
+    if (!background) {
+      state.busy += 1;
+    }
+    state.busyLabel = label;
     requestRender();
     try {
       const response = await run();
@@ -939,18 +971,28 @@ function remoteOperation(
       recordError(error);
     } finally {
       state.remoteBusy = false;
-      state.busy -= 1;
+      if (!background) {
+        state.busy -= 1;
+      }
+      if (state.busy === 0 && !state.remoteBusy) {
+        state.busyLabel = null;
+      }
     }
     requestRender();
   });
 }
 
 export function remoteFetch(): Promise<void> {
-  return remoteOperation(() => api.remoteFetch(), "Fetch abgeschlossen.");
+  return remoteOperation(
+    () => api.remoteFetch(),
+    "Fetch abgeschlossen.",
+    "Fetch von origin …",
+    true,
+  );
 }
 
 export function remotePull(): Promise<void> {
-  return remoteOperation(() => api.remotePull(), "Pull abgeschlossen.");
+  return remoteOperation(() => api.remotePull(), "Pull abgeschlossen.", "Pull von origin …");
 }
 
 /** The push button only opens the confirmation; branch/upstream are captured. */
@@ -976,7 +1018,7 @@ export function confirmRemotePush(): void {
   }
   state.remotePush = null;
   state.pendingFocus = "branch:push";
-  void remoteOperation(() => api.remotePush(), "Push abgeschlossen.");
+  void remoteOperation(() => api.remotePush(), "Push abgeschlossen.", "Push läuft …");
 }
 
 // --- Discard working-tree changes -------------------------------------------
@@ -1032,33 +1074,55 @@ function clearWizardPreview(): void {
   }
 }
 
+let previewTimer: number | null = null;
+
+/** Debounced, non-blocking branch preview: never owns the global busy overlay. */
 function requestPreview(wizard: BranchWizardState, seq: number): void {
+  if (previewTimer !== null) {
+    window.clearTimeout(previewTimer);
+    previewTimer = null;
+  }
   clearWizardPreview();
   requestRender();
-  void act(suggestBranchAction(wizard)).then(() => {
-    if (seq !== wizardSeq || state.error) {
-      // A newer input, a failed request or no session: never offer a name
-      // that was computed for different fields.
-      clearWizardPreview();
-      requestRender();
-    }
-  });
+  if (!wizard.description.trim()) {
+    return;
+  }
+  previewTimer = window.setTimeout(() => {
+    previewTimer = null;
+    void act(suggestBranchAction(wizard), { quiet: true }).then(() => {
+      if (seq !== wizardSeq || state.error) {
+        // A newer input, a failed request or no session: never offer a name
+        // that was computed for different fields.
+        clearWizardPreview();
+        requestRender();
+      }
+    });
+  }, 250);
+}
+
+function cancelPreviewTimer(): void {
+  if (previewTimer !== null) {
+    window.clearTimeout(previewTimer);
+    previewTimer = null;
+  }
 }
 
 export function openBranchWizard(): void {
   if (bisectActive(state.snapshot)) {
     return;
   }
+  cancelPreviewTimer();
   state.menu = null;
   state.pendingFocus = null;
-  const wizard = emptyBranchWizard();
-  state.branchWizard = wizard;
+  state.branchWizard = emptyBranchWizard();
   wizardSeq += 1;
-  // An earlier open may have left a preview behind; an empty description clears it.
-  requestPreview(wizard, wizardSeq);
+  // The dialog starts empty; the author comes from the config/snapshot.
+  clearWizardPreview();
+  requestRender();
 }
 
 export function closeBranchWizard(): void {
+  cancelPreviewTimer();
   state.branchWizard = null;
   state.pendingFocus = "branch:wizard";
   requestRender();

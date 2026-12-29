@@ -29,17 +29,18 @@ import { bisectBannerVisible } from "./features/git/bisect";
 import { conflictFileKey } from "./features/git/paths";
 import type { Caret } from "./focus";
 import { state } from "./state/store";
-import { sidebar, topbar } from "./views/AppShell";
 import { branchesView } from "./views/BranchesView";
 import { commitView } from "./views/CommitView";
 import { historyView } from "./views/HistoryView";
 import { settingsView } from "./views/SettingsView";
 
-const root = document.querySelector<HTMLElement>("#app");
-if (!root) {
-  throw new Error("#app is missing");
+let app: HTMLElement;
+
+/** Host for the legacy main area and dialogs inside the React shell. */
+export function renderLegacy(host: HTMLElement): void {
+  app = host;
+  render();
 }
-const app = root;
 
 /**
  * A menu near the bottom edge opens upwards: after mounting, compare the
@@ -135,9 +136,7 @@ export function render(): void {
   }
   clear(app);
 
-  const page = h("div", { class: "page" });
-  page.append(topbar());
-
+  const page = h("div", { class: "legacy-page" });
   const main = h("main", { class: "main" });
   if (state.needsToken && !state.tokenDialog) {
     main.append(
@@ -203,17 +202,17 @@ export function render(): void {
         ),
       ),
     );
-  } else {
+  } else if (state.view !== "overview") {
     const snapshot = state.snapshot;
     if (state.view === "commit") {
       main.append(commitView(snapshot));
     } else if (state.view === "branches") {
       main.append(branchesView(snapshot));
-    } else {
+    } else if (state.view === "history") {
       main.append(historyView(snapshot));
     }
   }
-  page.append(h("div", { class: "shell" }, sidebar(), main));
+  page.append(main);
   page.classList.toggle("is-busy", state.busy > 0);
   app.setAttribute("aria-busy", state.busy > 0 ? "true" : "false");
 
@@ -358,7 +357,7 @@ export function render(): void {
           "div",
           { class: "busy-card" },
           h("span", { class: "busy-spinner", "aria-hidden": "true" }),
-          h("strong", {}, "Arbeite …"),
+          h("strong", {}, state.busyLabel ?? "Arbeite …"),
           h("span", { class: "hint" }, "Bitte kurz warten — Eingaben sind gesperrt."),
         ),
       );

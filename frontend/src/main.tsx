@@ -1,34 +1,30 @@
-// Start: styles, theme, renderer wiring, the Escape chain for dialog/menu, the
-// service worker and the first boot. Everything else lives in modules.
-
+import { createRoot } from "react-dom/client";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/layout.css";
 import "./styles/components.css";
+import "./styles/hub.css";
 import "./styles/views/commit.css";
 import "./styles/views/diff.css";
 import "./styles/views/branches.css";
 import "./styles/views/history.css";
 import "./styles/views/picker.css";
 import "./styles/views/settings.css";
-
-import { render } from "./app";
+import App from "./App";
 import { closePicker, pickerOpen } from "./features/browser/picker";
 import {
-  applySystemTheme,
-  boot,
   cancelAmendReplace,
   cancelBisectReset,
   cancelBisectStart,
   cancelCherryPick,
+  cancelConflictAbort,
   cancelDiscard,
-  cancelRemoveRepo,
   cancelRemotePush,
+  cancelRemoveRepo,
   cancelStashDrop,
   cancelUndo,
   closeBranchPreview,
   closeBranchWizard,
-  cancelConflictAbort,
   closeCommitPreview,
   closeConflictDialog,
   closeMenu,
@@ -36,21 +32,15 @@ import {
   closeResetDialog,
   closeTagConfirm,
   closeTokenDialog,
-  setRerender,
   state,
 } from "./state/store";
-import { applyTheme, applyThemeColor, watchSystemTheme } from "./state/theme";
-import { startLive } from "./features/live";
 
-setRerender(render);
-applyThemeColor(applyTheme());
-watchSystemTheme(applySystemTheme);
-
+// Keep the same Escape chain as the old imperative entry point: the topmost
+// dialog/menu consumes Escape and the page behind a blocking action ignores
+// keyboard shortcuts while the busy overlay owns interaction.
 document.addEventListener(
   "keydown",
   (event) => {
-    // The overlay owns the interaction while a git operation runs; without
-    // this guard a keyboard shortcut could still reach the frozen page.
     if (state.busy > 0) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -126,6 +116,11 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+const host = document.querySelector<HTMLElement>("#app");
+if (!host) {
+  throw new Error("#app is missing");
+}
+
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => {
@@ -134,5 +129,4 @@ if ("serviceWorker" in navigator) {
   });
 }
 
-void boot();
-startLive();
+createRoot(host).render(<App />);
