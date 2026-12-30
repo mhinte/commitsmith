@@ -944,6 +944,124 @@ pub fn merge_branch(root: &Path, source_id: &str) -> Result<String, GitError> {
     )
 }
 
+/// One instruction the interactive rebase UI sends for a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseInstruction {
+    pub id: String,
+    /// `pick`, `reword`, `squash` or `drop`.
+    pub action: String,
+    /// New message for reword (required) and squash (optional).
+    pub message: Option<String>,
+}
+
+fn shell_quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// Commits from `onto` to HEAD in the order an interactive rebase todo lists
+/// them (oldest first).
+pub fn commits_to_rebase(root: &Path, onto: &str) -> Vec<PastCommit> {
+    let range = format!("{onto}..HEAD");
+    let text = process::git(
+        root,
+        &[
+            "log",
+            "--reverse",
+            "--no-color",
+            "--no-show-signature",
+            "--date=short",
+            "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%P%x1f%D%x1f%b%x1e",
+            &range,
+        ],
+    )
+    .unwrap_or_default();
+    parse_log(&text)
+}
+
+/// Starts an interactive rebase onto `onto` with a generated todo. Rewords and
+/// squashes use `exec git commit --amend -F <file>` so no editor is needed;
+/// conflicts leave the usual rebase markers for the existing continue/abort
+/// surface.
+pub fn interactive_rebase(
+    root: &Path,
+    onto: &str,
+    steps: &[RebaseInstruction],
+) -> Result<String, GitError> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let dir =
+        std::env::temp_dir().join(format!("commitsmith-rebase-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| GitError::io(format!("creating {}", dir.display()), error))?;
+    let mut todo = String::new();
+    for (index, step) in steps.iter().enumerate() {
+        match step.action.as_str() {
+            "drop" => todo.push_str(&format!("drop {}\n", step.id)),
+            "pick" => todo.push_str(&format!("pick {}\n", step.id)),
+            "reword" => {
+                todo.push_str(&format!("pick {}\n", step.id));
+                if let Some(message) = step.message.as_deref() {
+                    let file = dir.join(format!("msg-{index}.txt"));
+                    std::fs::write(&file, message).map_err(|error| {
+                        GitError::io(format!("writing {}", file.display()), error)
+                    })?;
+                    todo.push_str(&format!(
+                        "exec git commit --amend -F {} --cleanup=strip\n",
+                        shell_quote(&file.to_string_lossy())
+                    ));
+                }
+            }
+            "squash" => {
+                todo.push_str(&format!("fixup {}\n", step.id));
+                if let Some(message) = step.message.as_deref() {
+                    if !message.trim().is_empty() {
+                        let file = dir.join(format!("msg-{index}.txt"));
+                        std::fs::write(&file, message).map_err(|error| {
+                            GitError::io(format!("writing {}", file.display()), error)
+                        })?;
+                        todo.push_str(&format!(
+                            "exec git commit --amend -F {} --cleanup=strip\n",
+                            shell_quote(&file.to_string_lossy())
+                        ));
+                    }
+                }
+            }
+            other => {
+                return Err(GitError::invalid_state(format!(
+                    "unknown rebase action `{other}`"
+                )));
+            }
+        }
+    }
+    let todo_path = dir.join("todo");
+    std::fs::write(&todo_path, todo)
+        .map_err(|error| GitError::io(format!("writing {}", todo_path.display()), error))?;
+    let seq_env = format!("cp {}", shell_quote(&todo_path.to_string_lossy()));
+    let outcome = process::run_timeout(
+        Some(root),
+        &["rebase", "-i", onto],
+        &[
+            ("GIT_SEQUENCE_EDITOR", seq_env.as_str()),
+            ("GIT_EDITOR", "true"),
+        ],
+        OPERATION_TIMEOUT,
+    );
+    let result = match outcome {
+        Ok(output) => {
+            let said = combined_output(&output);
+            if output.status.success() {
+                Ok(said)
+            } else {
+                Err(GitError::remote("rebase -i", said))
+            }
+        }
+        Err(error) => Err(error),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
 /// Runs `git rebase <source_id>`, rewriting HEAD onto it.
 pub fn rebase_branch(root: &Path, source_id: &str) -> Result<String, GitError> {
     run_operation(

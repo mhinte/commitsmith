@@ -21,6 +21,41 @@
   margin-top: var(--space-3);
 }
 
+.rebase-plan {
+  margin-bottom: var(--space-3);
+}
+
+.rebase-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 46vh;
+  overflow: auto;
+  margin: 8px 0;
+}
+
+.rebase-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.rebase-row select {
+  min-width: 88px;
+}
+
+.rebase-message {
+  flex: 1 1 220px;
+  min-width: 160px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 /* Branch wizard: the server-composed name preview, aligned with the fields. */
 .branch-preview {
   display: grid;

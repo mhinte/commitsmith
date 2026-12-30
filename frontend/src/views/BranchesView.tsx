@@ -7,14 +7,19 @@ import {
   act,
   askRemotePush,
   askStashDrop,
+  cancelRebasePlan,
   openBranchPreview,
   openBranchWizard,
+  openRebasePlan,
   pushStash,
   remoteFetch,
   remotePull,
   requestRender,
+  setRebaseAction,
+  setRebaseMessage,
   setStashMessage,
   setStashUntracked,
+  startInteractiveRebase,
   state,
 } from "../state/store";
 
@@ -188,6 +193,17 @@ function Details({ snapshot, selected }: { snapshot: Snapshot; selected: BranchD
             >
               Rebase auf {selected.name}
             </button>
+            <button
+              type="button"
+              disabled={!integrate}
+              title={bisectLockHint(
+                `Commits beim Rebase auf ${selected.name} einzeln wählen: pick, reword, squash oder drop`,
+                bisecting,
+              )}
+              onClick={() => openRebasePlan(selected.name)}
+            >
+              Interaktiv…
+            </button>
           </div>
           {integrateHint ? <div className="hint">{integrateHint}</div> : null}
         </>
@@ -290,6 +306,78 @@ function StashCard({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
+function RebasePlanPanel({ snapshot }: { snapshot: Snapshot }) {
+  const plan = snapshot.rebase_plan;
+  if (!plan || state.rebasePlanClosed) {
+    return null;
+  }
+  const editOf = (id: string) => state.rebaseEdits[id] ?? { action: "pick", message: "" };
+  const canSquash = (index: number) =>
+    plan.commits.slice(0, index).some((commit) => editOf(commit.id).action !== "drop");
+  return (
+    <section className="panel rebase-plan" aria-label="Interaktiver Rebase">
+      <h2>Interaktiver Rebase auf {plan.onto}</h2>
+      <div className="hint">
+        Commits werden von alt nach neu abgearbeitet. Konflikte landen wie gewohnt im
+        Operationsbanner; nichts wird automatisch committet oder fortgesetzt.
+      </div>
+      <div className="rebase-list">
+        {plan.commits.map((commit, index) => {
+          const edit = editOf(commit.id);
+          return (
+            <div className="rebase-row" key={commit.id}>
+              <span className="badge mono">{commit.short_id}</span>
+              <span className="grow">{commit.summary}</span>
+              <select
+                aria-label={`Aktion für ${commit.short_id}`}
+                value={edit.action}
+                onChange={(event) => setRebaseAction(commit.id, event.target.value)}
+              >
+                <option value="pick">pick</option>
+                <option value="reword">reword</option>
+                <option value="squash" disabled={!canSquash(index)}>
+                  squash
+                </option>
+                <option value="drop">drop</option>
+              </select>
+              {edit.action === "reword" || edit.action === "squash" ? (
+                <input
+                  type="text"
+                  className="rebase-message"
+                  aria-label={`Nachricht für ${commit.short_id}`}
+                  placeholder={
+                    edit.action === "reword" ? "Neue Commit-Nachricht …" : "Nachricht (leer = erste behalten)"
+                  }
+                  value={edit.message}
+                  onChange={(event) => setRebaseMessage(commit.id, event.target.value)}
+                />
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+      <div className="row">
+        <span className="hint grow">
+          {plan.commits.filter((commit) => editOf(commit.id).action === "drop").length} drop ·{" "}
+          {plan.commits.filter((commit) => editOf(commit.id).action === "squash").length} squash
+        </span>
+        <button type="button" onClick={cancelRebasePlan} title="Plan schließen, nichts ändern">
+          Abbrechen
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={state.busy > 0}
+          title="Interaktiven Rebase mit dieser Liste starten"
+          onClick={startInteractiveRebase}
+        >
+          Rebase starten
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export function BranchesView() {
   const snapshot = state.snapshot;
   if (!snapshot) {
@@ -312,6 +400,7 @@ export function BranchesView() {
 
   return (
     <div className="branches-view">
+      <RebasePlanPanel snapshot={snapshot} />
       <div className="split branches-split">
         <section className="panel">
           <h2>Branches</h2>

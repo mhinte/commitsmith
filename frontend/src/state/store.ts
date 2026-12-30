@@ -128,6 +128,10 @@ export interface State {
   historyQuery: string;
   /** Commit marked as the base of a comparison, from the history view. */
   compareBase: string | null;
+  /** Edits of the open interactive-rebase commit list, keyed by commit id. */
+  rebaseEdits: Record<string, { action: string; message: string }>;
+  /** Local cancel flag while the server plan is still in the snapshot. */
+  rebasePlanClosed: boolean;
   releaseOpen: boolean;
   /** Diff view switches, per repository (see features/diff/prefs.ts). */
   diffSideBySide: boolean;
@@ -246,6 +250,8 @@ export const state: State = {
   selectedBranch: null,
   historyQuery: "",
   compareBase: null,
+  rebaseEdits: {},
+  rebasePlanClosed: false,
   releaseOpen: true,
   diffSideBySide: DEFAULT_DIFF_PREFS.sideBySide,
   diffIgnoreWhitespace: DEFAULT_DIFF_PREFS.ignoreWhitespace,
@@ -589,6 +595,8 @@ async function openRepoNow(path: string): Promise<void> {
     // Tool state belongs to the previous repository; never carry a typed stash
     // message, a compare basis or an open confirm dialog into the newly opened one.
     state.compareBase = null;
+    state.rebaseEdits = {};
+    state.rebasePlanClosed = false;
     state.stashMessage = "";
     state.stashUntracked = false;
     state.amendConfirm = false;
@@ -2024,6 +2032,75 @@ export function confirmUndo(): void {
   state.undoConfirm = false;
   state.pendingFocus = "history:undo";
   void act({ action: "undo_last" });
+}
+
+/** Open the interactive rebase plan for rebasing the current branch onto `onto`. */
+export function openRebasePlan(onto: string): void {
+  if (state.busy > 0) {
+    return;
+  }
+  state.rebasePlanClosed = false;
+  void act({ action: "rebase_plan", onto }).then(() => {
+    const plan = state.snapshot?.rebase_plan;
+    if (!plan) {
+      return;
+    }
+    const edits: Record<string, { action: string; message: string }> = {};
+    for (const commit of plan.commits) {
+      edits[commit.id] = { action: "pick", message: commit.summary };
+    }
+    state.rebaseEdits = edits;
+    requestRender();
+  });
+}
+
+export function cancelRebasePlan(): void {
+  state.rebasePlanClosed = true;
+  state.rebaseEdits = {};
+  requestRender();
+}
+
+export function setRebaseAction(id: string, action: string): void {
+  const current = state.rebaseEdits[id] ?? { action: "pick", message: "" };
+  // squash without a message keeps the earlier commit message; don't prefill
+  // the squashed commit's own subject as the new message.
+  const message = action === "squash" && current.action !== "squash" ? "" : current.message;
+  state.rebaseEdits = { ...state.rebaseEdits, [id]: { ...current, action, message } };
+  requestRender();
+}
+
+export function setRebaseMessage(id: string, message: string): void {
+  const current = state.rebaseEdits[id] ?? { action: "pick", message: "" };
+  state.rebaseEdits = { ...state.rebaseEdits, [id]: { ...current, message } };
+  requestRender();
+}
+
+export function startInteractiveRebase(): void {
+  const plan = state.snapshot?.rebase_plan;
+  if (!plan || state.busy > 0) {
+    return;
+  }
+  const steps = plan.commits.map((commit) => {
+    const edit = state.rebaseEdits[commit.id] ?? { action: "pick", message: "" };
+    return {
+      id: commit.id,
+      action: edit.action as "pick" | "reword" | "squash" | "drop",
+      message: edit.action === "reword" || edit.action === "squash" ? edit.message : null,
+    };
+  });
+  void act({
+    action: "rebase_interactive",
+    onto: plan.onto,
+    head: plan.head,
+    onto_id: plan.onto_id,
+    steps,
+  }).then(() => {
+    if (!state.snapshot?.rebase_plan) {
+      state.rebaseEdits = {};
+      state.rebasePlanClosed = false;
+      requestRender();
+    }
+  });
 }
 
 export function compareCommits(base: string, target: string): void {

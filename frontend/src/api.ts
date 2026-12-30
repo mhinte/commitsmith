@@ -309,6 +309,19 @@ export interface ConflictFileDto {
   text?: string | null;
 }
 
+export interface RebaseStepDto {
+  id: string;
+  action: "pick" | "reword" | "squash" | "drop";
+  message?: string | null;
+}
+
+export interface RebasePlanDto {
+  onto: string;
+  onto_id: string;
+  head: string;
+  commits: PreviewCommitDto[];
+}
+
 export interface ConflictMagicDto {
   path: string;
   status: "clean" | "conflicts" | "blocked";
@@ -425,6 +438,8 @@ export interface Snapshot {
   conflict_magic?: ConflictMagicDto | null;
   /** Last dry-run preview sent by branch_preview, cleared by other actions. */
   preview?: MergePreviewDto | null;
+  /** Interactive rebase commit list while the user edits it. */
+  rebase_plan?: RebasePlanDto | null;
   /** Bisect running or waiting for reset; absent/None when no bisect runs. */
   bisect?: BisectDto | null;
   amending: boolean;
@@ -510,6 +525,14 @@ export type Action =
   | { action: "branch_preview"; kind: OperationKind; source: string }
   | { action: "branch_merge"; source: string; head: string; source_id: string }
   | { action: "branch_rebase"; source: string; head: string; source_id: string }
+  | { action: "rebase_plan"; onto: string }
+  | {
+      action: "rebase_interactive";
+      onto: string;
+      head: string;
+      onto_id: string;
+      steps: RebaseStepDto[];
+    }
   | { action: "operation_continue" }
   | { action: "operation_abort" }
   | { action: "conflict_open"; path: string }

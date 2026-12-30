@@ -3633,6 +3633,141 @@ fn conflict_resolve_of_a_deleted_side_removes_the_path() {
 }
 
 #[test]
+fn interactive_rebase_picks_rewords_squashes_and_drops() {
+    let dir = repository("r10-interactive", "main");
+    git(&dir, &["checkout", "-q", "-b", "feature"]).unwrap();
+    extra_commit(&dir, "one.txt", "feat: one");
+    extra_commit(&dir, "two.txt", "feat: two");
+    extra_commit(&dir, "three.txt", "feat: three");
+    extra_commit(&dir, "drop.txt", "feat: drop me");
+    let feature_head = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    extra_commit(&dir, "main.txt", "feat: main work");
+    git(&dir, &["checkout", "-q", "feature"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+
+    let planned = session
+        .apply(Action::RebasePlan {
+            onto: "main".to_string(),
+        })
+        .unwrap();
+    let plan = planned.rebase_plan.expect("a rebase plan");
+    assert_eq!(plan.onto, "main");
+    let ids: Vec<String> = plan.commits.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(ids.len(), 4);
+    assert_eq!(plan.commits[0].summary, "one");
+    assert_eq!(plan.commits[3].summary, "drop me");
+
+    // A first commit cannot be squashed, and every commit needs an instruction.
+    let first_squash = failure(session.apply(Action::RebaseInteractive {
+        onto: plan.onto.clone(),
+        head: plan.head.clone(),
+        onto_id: plan.onto_id.clone(),
+        steps: vec![crate::api::RebaseStepDto {
+            id: ids[0].clone(),
+            action: "squash".to_string(),
+            message: None,
+        }],
+    }));
+    assert_eq!(first_squash.status(), 400);
+    let missing = failure(session.apply(Action::RebaseInteractive {
+        onto: plan.onto.clone(),
+        head: plan.head.clone(),
+        onto_id: plan.onto_id.clone(),
+        steps: vec![],
+    }));
+    assert_eq!(missing.status(), 400);
+
+    let steps = vec![
+        crate::api::RebaseStepDto {
+            id: ids[0].clone(),
+            action: "pick".to_string(),
+            message: None,
+        },
+        crate::api::RebaseStepDto {
+            id: ids[1].clone(),
+            action: "reword".to_string(),
+            message: Some("feat: renamed second".to_string()),
+        },
+        crate::api::RebaseStepDto {
+            id: ids[2].clone(),
+            action: "squash".to_string(),
+            message: Some("feat: combined two and three".to_string()),
+        },
+        crate::api::RebaseStepDto {
+            id: ids[3].clone(),
+            action: "drop".to_string(),
+            message: None,
+        },
+    ];
+    let done = session
+        .apply(Action::RebaseInteractive {
+            onto: plan.onto,
+            head: plan.head,
+            onto_id: plan.onto_id,
+            steps,
+        })
+        .unwrap();
+    assert!(done.operation.is_none());
+    assert!(done.rebase_plan.is_none());
+    assert_ne!(head_of(&dir), feature_head, "history was rewritten");
+    let log = git(&dir, &["log", "--format=%s"]).unwrap();
+    assert!(log.contains("feat: main work"), "{log}");
+    assert!(log.contains("feat: one"), "{log}");
+    assert!(log.contains("feat: combined two and three"), "{log}");
+    assert!(!log.contains("feat: two"), "{log}");
+    assert!(!log.contains("feat: three"), "{log}");
+    assert!(!log.contains("feat: drop me"), "{log}");
+    assert!(dir.join("main.txt").is_file());
+    assert!(dir.join("two.txt").is_file() && dir.join("three.txt").is_file());
+    assert!(!dir.join("drop.txt").exists(), "the dropped commit is gone");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn interactive_rebase_conflict_uses_the_operation_flow_and_aborts_cleanly() {
+    let (dir, _) = merge_conflict_repo("r10-ir-conflict");
+    git(&dir, &["checkout", "-q", "side"]).unwrap();
+    let before = head_of(&dir);
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let planned = session
+        .apply(Action::RebasePlan {
+            onto: "main".to_string(),
+        })
+        .unwrap();
+    let plan = planned.rebase_plan.expect("a plan");
+    let steps: Vec<crate::api::RebaseStepDto> = plan
+        .commits
+        .iter()
+        .map(|commit| crate::api::RebaseStepDto {
+            id: commit.id.clone(),
+            action: "pick".to_string(),
+            message: None,
+        })
+        .collect();
+    let stopped = session
+        .apply(Action::RebaseInteractive {
+            onto: plan.onto,
+            head: plan.head,
+            onto_id: plan.onto_id,
+            steps,
+        })
+        .unwrap();
+    let operation = stopped.operation.expect("rebase conflict banner");
+    assert_eq!(operation.kind, "rebase");
+    assert!(operation.conflicts.contains(&"a.txt".to_string()));
+    assert!(stopped.rebase_plan.is_none());
+    let aborted = session.apply(Action::OperationAbort).unwrap();
+    assert!(aborted.operation.is_none());
+    assert_eq!(
+        head_of(&dir),
+        before,
+        "abort restores the original branch tip"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn magic_wand_previews_and_applies_only_safe_regions() {
     let dir = repository("r10-magic", "main");
     std::fs::write(dir.join("b.txt"), "line1\nline2\nline3\nline4\nline5\n").unwrap();
