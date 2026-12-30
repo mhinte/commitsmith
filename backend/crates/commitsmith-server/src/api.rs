@@ -294,6 +294,15 @@ pub enum Action {
         head: String,
         source_id: String,
     },
+    /// Build the interactive-rebase commit list for rebasing onto `onto`.
+    RebasePlan { onto: String },
+    /// Start an interactive rebase with one instruction per listed commit.
+    RebaseInteractive {
+        onto: String,
+        head: String,
+        onto_id: String,
+        steps: Vec<RebaseStepDto>,
+    },
     /// Continue the open merge or rebase after staging all resolutions.
     OperationContinue,
     /// Abort the open merge or rebase.
@@ -925,6 +934,25 @@ pub struct PreviewCommitDto {
     pub summary: String,
 }
 
+/// One instruction in an interactive rebase plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebaseStepDto {
+    pub id: String,
+    /// `pick`, `reword`, `squash` or `drop`.
+    pub action: String,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// The commits an interactive rebase onto a branch would rewrite, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebasePlanDto {
+    pub onto: String,
+    pub onto_id: String,
+    pub head: String,
+    pub commits: Vec<PreviewCommitDto>,
+}
+
 /// What a merge or rebase would do, computed in a throwaway worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergePreviewDto {
@@ -1006,6 +1034,9 @@ pub struct Snapshot {
     /// The last merge/rebase preview; cleared by any mutating action.
     #[serde(default)]
     pub preview: Option<MergePreviewDto>,
+    /// The interactive-rebase plan while the user is editing it.
+    #[serde(default)]
+    pub rebase_plan: Option<RebasePlanDto>,
     /// The magic-wand preview for the open conflict path, if asked for.
     #[serde(default)]
     pub conflict_magic: Option<ConflictMagicDto>,
@@ -1460,6 +1491,7 @@ mod tests {
                 conflicts: vec!["a.txt".to_string()],
                 can_execute: false,
             }),
+            rebase_plan: None,
             conflict_magic: None,
             conflict_file: Some(ConflictFileViewDto {
                 path: "a.txt".to_string(),

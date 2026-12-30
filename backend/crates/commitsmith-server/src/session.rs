@@ -33,9 +33,9 @@ use crate::api::{
     self, Action, BasisDto, BasisState, BisectCommitDto, BisectDto, BranchPreviewDto,
     CommitDetailDto, CommitFileDto, CompareDto, ConfigDto, ConflictDto, ConflictFileDto,
     ConflictFileViewDto, ConflictMagicDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto,
-    MergePreviewDto, OperationDto, PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto,
-    SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, StashDetailDto, StashDto,
-    TypeDto,
+    MergePreviewDto, OperationDto, PlanDto, PreviewCommitDto, RebasePlanDto, RebaseStepDto,
+    ReflogEntryDto, RepoDto, SettingsDto, SettingsEditableDto, SettingsPatchDto, SettingsValuesDto,
+    Snapshot, StashDetailDto, StashDto, TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -155,6 +155,8 @@ pub struct Session {
     conflict_text: Option<String>,
     /// The latest magic-wand preview, tied to the open conflict path.
     conflict_magic: Option<ConflictMagicDto>,
+    /// The interactive-rebase plan while the user adjusts it.
+    rebase_plan: Option<RebasePlanDto>,
 }
 
 impl Session {
@@ -241,6 +243,7 @@ impl Session {
             conflict_open: None,
             conflict_text: None,
             conflict_magic: None,
+            rebase_plan: None,
         };
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
@@ -457,6 +460,7 @@ impl Session {
                 steps_left: state.steps_left,
                 first_bad: state.first_bad.as_ref().map(bisect_commit_dto),
             }),
+            rebase_plan: self.rebase_plan.clone(),
             conflict_magic: self.conflict_magic.clone(),
             conflict_file: self.conflict_file_view(),
             preview: self.preview.as_ref().map(|preview| MergePreviewDto {
@@ -705,12 +709,14 @@ impl Session {
                 | Action::StashShow { .. }
                 | Action::Compare { .. }
                 | Action::ConflictMagicPreview { .. }
+                | Action::RebasePlan { .. }
         );
         let keeps_compare = keeps_preview || matches!(&action, Action::Refresh);
         match self.run(action) {
             Ok(()) => {
                 if !keeps_preview {
                     self.preview = None;
+                    self.rebase_plan = None;
                 }
                 if !keeps_compare {
                     self.compare = None;
@@ -1342,6 +1348,13 @@ impl Session {
                 head,
                 source_id,
             } => self.run_branch_operation("rebase", &source, &head, &source_id),
+            Action::RebasePlan { onto } => self.interactive_plan(&onto),
+            Action::RebaseInteractive {
+                onto,
+                head,
+                onto_id,
+                steps,
+            } => self.interactive_rebase(&onto, &head, &onto_id, &steps),
             Action::OperationContinue => self.continue_operation(),
             Action::OperationAbort => self.abort_operation(),
             Action::ConflictOpen { path } => self.conflict_open(&path),
@@ -1887,6 +1900,167 @@ impl Session {
                 other => Failure::bad_request(other.reason()),
             })?;
         self.preview = Some(preview);
+        Ok(())
+    }
+
+    /// `rebase_plan`: lists the commits an interactive rebase onto `onto`
+    /// would rewrite (oldest first). Merge commits are refused for now.
+    fn interactive_plan(&mut self, onto: &str) -> Result<(), Failure> {
+        self.refuse_busy("plan an interactive rebase")?;
+        let onto = onto.trim();
+        let onto_id = match git::resolve_branch(&self.root, onto) {
+            Err(_) => {
+                return Err(Failure::bad_request(format!("unsafe branch name `{onto}`")));
+            }
+            Ok(None) => {
+                return Err(Failure::bad_request(format!("no branch `{onto}`")));
+            }
+            Ok(Some(id)) => id,
+        };
+        let Some(head) = git::head_commit(&self.root) else {
+            return Err(Failure::conflict("nothing to do · no commit yet"));
+        };
+        if onto_id == head {
+            return Err(Failure::conflict(format!("`{onto}` is already HEAD")));
+        }
+        let commits = git::commits_to_rebase(&self.root, &onto_id);
+        if commits.is_empty() {
+            return Err(Failure::conflict(format!(
+                "no commits between {onto} and HEAD to rebase"
+            )));
+        }
+        if commits.iter().any(|commit| commit.merge) {
+            return Err(Failure::conflict(
+                "interactive rebase does not support merge commits in this range",
+            ));
+        }
+        self.rebase_plan = Some(RebasePlanDto {
+            onto: onto.to_string(),
+            onto_id,
+            head,
+            commits: commits
+                .iter()
+                .map(|commit| PreviewCommitDto {
+                    id: commit.id.clone(),
+                    short_id: commit.short_id.clone(),
+                    summary: commit.summary.clone(),
+                })
+                .collect(),
+        });
+        Ok(())
+    }
+
+    /// `rebase_interactive`: validates the plan against the current HEAD and
+    /// onto id, then runs `git rebase -i` with a generated todo. Conflicts use
+    /// the existing operation/conflict flow; nothing continues automatically.
+    fn interactive_rebase(
+        &mut self,
+        onto: &str,
+        head: &str,
+        onto_id: &str,
+        steps: &[RebaseStepDto],
+    ) -> Result<(), Failure> {
+        self.refuse_busy("rebase")?;
+        let dirty = git::working_tree_changes(&self.root);
+        if !dirty.is_empty() {
+            return Err(Failure::conflict(format!(
+                "rebase needs a clean working tree · {}",
+                dirty.join(", ")
+            )));
+        }
+        let onto = onto.trim();
+        let actual_onto = match git::resolve_branch(&self.root, onto) {
+            Err(_) => {
+                return Err(Failure::bad_request(format!("unsafe branch name `{onto}`")));
+            }
+            Ok(None) => {
+                return Err(Failure::bad_request(format!("no branch `{onto}`")));
+            }
+            Ok(Some(id)) => id,
+        };
+        let Some(actual_head) = git::head_commit(&self.root) else {
+            return Err(Failure::conflict("nothing to do · no commit yet"));
+        };
+        if actual_head != head || actual_onto != onto_id {
+            self.rebase_plan = None;
+            return Err(Failure::conflict("rebase plan is stale — open it again"));
+        }
+        let commits = git::commits_to_rebase(&self.root, &actual_onto);
+        if commits.iter().any(|commit| commit.merge) {
+            return Err(Failure::conflict(
+                "interactive rebase does not support merge commits in this range",
+            ));
+        }
+        if steps.len() != commits.len() {
+            return Err(Failure::bad_request(
+                "the interactive rebase plan must cover every listed commit",
+            ));
+        }
+        let by_id: std::collections::HashMap<&str, &RebaseStepDto> =
+            steps.iter().map(|step| (step.id.as_str(), step)).collect();
+        let mut instructions = Vec::with_capacity(commits.len());
+        let mut kept_before = false;
+        for commit in &commits {
+            let Some(step) = by_id.get(commit.id.as_str()) else {
+                return Err(Failure::bad_request(format!(
+                    "missing instruction for commit `{}`",
+                    commit.short_id
+                )));
+            };
+            let action = step.action.as_str();
+            if !matches!(action, "pick" | "reword" | "squash" | "drop") {
+                return Err(Failure::bad_request(format!(
+                    "unknown rebase action `{action}` · expected pick, reword, squash or drop"
+                )));
+            }
+            let message = step
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .map(str::to_string);
+            if action == "reword" && message.is_none() {
+                return Err(Failure::bad_request(format!(
+                    "commit `{}` needs a message for reword",
+                    commit.short_id
+                )));
+            }
+            if action == "squash" && !kept_before {
+                return Err(Failure::bad_request(format!(
+                    "commit `{}` cannot be squashed without an earlier kept commit",
+                    commit.short_id
+                )));
+            }
+            instructions.push(git::RebaseInstruction {
+                id: commit.id.clone(),
+                action: action.to_string(),
+                message,
+            });
+            if action != "drop" {
+                kept_before = true;
+            }
+        }
+        let result = git::interactive_rebase(&self.root, &actual_onto, &instructions);
+        if let Some(state) = git::operation_state(&self.root) {
+            self.rebase_plan = None;
+            self.after_operation_refresh();
+            self.note(if state.conflicts.is_empty() {
+                format!("{} stopped · continue or abort", state.kind)
+            } else {
+                format!(
+                    "{} has conflicts · resolve, stage, then continue or abort",
+                    state.kind
+                )
+            });
+            return Ok(());
+        }
+        if let Err(error) = result {
+            return Err(git_failure(error));
+        }
+        self.rebase_plan = None;
+        self.after_operation_refresh();
+        self.composer.set_amending(false);
+        self.note(format!("interactive rebase onto {onto} finished"));
         Ok(())
     }
 

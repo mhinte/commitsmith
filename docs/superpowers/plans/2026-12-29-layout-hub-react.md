@@ -71,7 +71,12 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 
 ### L6 · Interaktiver Rebase
 
-- [ ] Commit-Liste mit pick/reword/squash/drop, Vorschau, Konfliktfluss.
+- [x] Commit-Liste mit pick/reword/squash/drop, Vorschau, Konfliktfluss:
+  `rebase_plan` + `rebase_interactive` mit generierter Todo-Datei; UI im
+  Branches-Bereich mit Aktionen, Nachrichtenfeldern, Stale-Schutz und
+  Abbruch; Konflikte laufen über das bestehende Operationsbanner. Merge-
+  Commits im Bereich werden abgelehnt; Tests für alle Aktionen und
+  Konflikt/Abbruch.
 
 ### L7 · Worktrees
 
@@ -104,7 +109,7 @@ Kleinere Punkte direkt erledigt, größere in L4–L7 bzw. hier eingeplant.
   Zeilen nutzen `content-visibility: auto`.
 - [x] L4 Hunk-/Zeilen-Staging mit Fokusmodus (erledigt).
 - [x] L5 Merge-Konflikt-Zauberstab (erledigt).
-- [ ] L6 Interaktiver Rebase (eigener Arbeitsblock).
+- [x] L6 Interaktiver Rebase (erledigt).
 - [ ] L7 Worktrees (eigener Arbeitsblock).
 
 ## Offene Punkte vor Abschluss von L0
