@@ -235,9 +235,8 @@ export function render(): void {
         ),
       ),
     );
-  } else if (state.view !== "overview" && state.view !== "branches") {
-    // Branches are rendered by the React view; only settings/empty states
-    // continue here until L0e.
+  } else if (state.view !== "overview") {
+    // React views handle all main content.
   }
   page.append(main);
   page.classList.toggle("is-busy", state.busy > 0);
