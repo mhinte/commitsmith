@@ -97,7 +97,18 @@ fn extra_commit(dir: &Path, file: &str, subject: &str) {
     // belongs to no live process.
     let _ = std::fs::remove_file(dir.join(".git/index.lock"));
     std::fs::write(dir.join(file), "x\n").unwrap();
-    git(dir, &["add", file]).unwrap();
+    // Windows can still be releasing the lock of a just-finished git process;
+    // retry briefly instead of failing on a transient index.lock.
+    let mut added = git(dir, &["add", file]);
+    for _ in 0..10 {
+        if added.is_ok() {
+            break;
+        }
+        let _ = std::fs::remove_file(dir.join(".git/index.lock"));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        added = git(dir, &["add", file]);
+    }
+    added.unwrap();
     git(dir, &["commit", "-q", "-m", subject]).unwrap();
 }
 
