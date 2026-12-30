@@ -157,6 +157,8 @@ pub struct Session {
     conflict_magic: Option<ConflictMagicDto>,
     /// The interactive-rebase plan while the user adjusts it.
     rebase_plan: Option<RebasePlanDto>,
+    /// Cached history rows for the snapshot; rebuilt when history/config changes.
+    history_entries: Vec<HistoryEntryDto>,
 }
 
 impl Session {
@@ -244,6 +246,7 @@ impl Session {
             conflict_text: None,
             conflict_magic: None,
             rebase_plan: None,
+            history_entries: Vec::new(),
         };
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
@@ -319,14 +322,7 @@ impl Session {
 
     /// The state a client renders.
     pub fn snapshot(&self) -> Snapshot {
-        let rules = self.composer.rules();
-        let entries = self
-            .history
-            .iter()
-            .map(|commit| {
-                HistoryEntryDto::from_commit(commit, Some(&history::judge(commit, rules)))
-            })
-            .collect();
+        let entries = self.history_entries.clone();
         let history = HistoryDto {
             total: self.history.len(),
             selected: self.history.get(self.view.selected).map(|c| c.id.clone()),
@@ -2539,6 +2535,14 @@ impl Session {
     /// selected commit detail stays only while its id is still listed.
     fn reload_history(&mut self) {
         self.history = git::recent_commits(&self.root, self.config().history_depth.max(1));
+        let rules = self.composer.rules();
+        self.history_entries = self
+            .history
+            .iter()
+            .map(|commit| {
+                HistoryEntryDto::from_commit(commit, Some(&history::judge(commit, rules)))
+            })
+            .collect();
         if self.view.selected >= self.history.len() {
             self.view.selected = self.history.len().saturating_sub(1);
         }

@@ -141,7 +141,17 @@ function CommitForm({ snapshot }: { snapshot: Snapshot }) {
           title="Typ des Commits"
           value={form.kind}
           onChange={(event) => {
-            void act({ action: "pick_type", kind: event.target.value }, { quiet: true });
+            const kind = event.target.value;
+            // Show the new type and preview immediately; the server answers
+            // with validation right after.
+            if (state.snapshot) {
+              state.snapshot = {
+                ...state.snapshot,
+                form: { ...state.snapshot.form, kind },
+              };
+            }
+            requestRender();
+            void act({ action: "pick_type", kind }, { quiet: true });
           }}
         >
           {config.types.map((type) => (
@@ -214,7 +224,7 @@ function CommitForm({ snapshot }: { snapshot: Snapshot }) {
               onChange={(event) => {
                 const id = event.target.value;
                 if (id) {
-                  void act({ action: "reuse", id });
+                  void act({ action: "reuse", id }, { quiet: true });
                 }
               }}
             >

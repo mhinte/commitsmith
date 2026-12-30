@@ -18,6 +18,7 @@ import {
   askDiscard,
   boot,
   cancelAmend,
+  openBranchWizard,
   openCommitPreview,
   openRepo,
   openSettings,
@@ -124,6 +125,7 @@ function TipButton(props: {
   onClick: () => void;
   disabled?: boolean;
   primary?: boolean;
+  ariaLabel?: string;
 }) {
   return (
     <button
@@ -131,7 +133,7 @@ function TipButton(props: {
       className={`hub-btn${props.primary ? " primary" : ""}`}
       onClick={props.onClick}
       disabled={props.disabled}
-      aria-label={`${props.label} — ${props.tip}`}
+      aria-label={props.ariaLabel ?? `${props.label} — ${props.tip}`}
       data-tip={props.tip}
     >
       {props.icon ? <span aria-hidden="true">{props.icon}</span> : null}
@@ -176,12 +178,49 @@ function TopBar() {
         ))}
       </select>
       {openRepoInfo ? (
-        <span className="hub-branch" data-tip={openRepoInfo.path}>
-          <span className="hub-branch-dot" aria-hidden="true">
-            ●
-          </span>
-          <span className="hub-branch-name">{openRepoInfo.branch}</span>
-        </span>
+        <>
+          <select
+            className="hub-branch-select"
+            aria-label="Branch wechseln"
+            data-tip={openRepoInfo.path}
+            disabled={
+              !snapshot ||
+              state.busy > 0 ||
+              state.remoteBusy ||
+              snapshot.conflict != null ||
+              snapshot.operation != null ||
+              bisectActive(snapshot)
+            }
+            value={openRepoInfo.branch}
+            onChange={(event) => {
+              const name = event.target.value;
+              if (name && name !== openRepoInfo.branch) {
+                void act({ action: "checkout", name });
+              }
+            }}
+          >
+            {(snapshot?.branches ?? [])
+              .filter((branch) => !branch.remote)
+              .some((branch) => branch.name === openRepoInfo.branch) ? null : (
+              <option value={openRepoInfo.branch}>{openRepoInfo.branch}</option>
+            )}
+            {(snapshot?.branches ?? [])
+              .filter((branch) => !branch.remote)
+              .map((branch) => (
+                <option key={branch.name} value={branch.name}>
+                  {branch.name}
+                  {branch.head ? " ✓" : ""}
+                </option>
+              ))}
+          </select>
+          <TipButton
+            label="＋"
+            ariaLabel="Neuer Branch"
+            tip="Neuen Branch aus dem Schema (Typ, Ticket, Beschreibung) anlegen"
+            disabled={!snapshot || state.busy > 0 || bisectActive(snapshot)}
+            onClick={openBranchWizard}
+          />
+        </>
       ) : (
         <span className="hub-muted">kein Repo offen</span>
       )}
@@ -355,7 +394,7 @@ function Overview() {
           <strong>{snapshot.history.entries.length}</strong>
           <span className="hub-card-sub">geladene Commits</span>
         </button>
-        <button type="button" className="hub-card" onClick={() => openView("branches")}>
+        <button type="button" className="hub-card" onClick={() => openView("stashes")}>
           <span className="hub-card-label">Stashes</span>
           <strong>{stashCount}</strong>
           <span className="hub-card-sub">Einträge · verwalten in Stashes</span>
