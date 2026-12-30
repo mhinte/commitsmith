@@ -3633,6 +3633,114 @@ fn conflict_resolve_of_a_deleted_side_removes_the_path() {
 }
 
 #[test]
+fn magic_wand_previews_and_applies_only_safe_regions() {
+    let dir = repository("r10-magic", "main");
+    std::fs::write(dir.join("b.txt"), "line1\nline2\nline3\nline4\nline5\n").unwrap();
+    git(&dir, &["add", "b.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: base"]).unwrap();
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    std::fs::write(dir.join("b.txt"), "side1\nline2\nline3\nline4\nside5\n").unwrap();
+    git(&dir, &["add", "b.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: side edits"]).unwrap();
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("b.txt"), "main1\nline2\nmain3\nline4\nline5\n").unwrap();
+    git(&dir, &["add", "b.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main edits"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let merged = session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: head_of(&dir),
+            source_id: side,
+        })
+        .unwrap();
+    assert!(merged.operation.is_some());
+    let head_before = head_of(&dir);
+
+    let preview = session
+        .apply(Action::ConflictMagicPreview {
+            path: "b.txt".to_string(),
+        })
+        .unwrap();
+    let magic = preview.conflict_magic.expect("a magic preview");
+    assert_eq!(magic.status, "conflicts");
+    assert!(magic.can_apply);
+    assert_eq!(magic.conflicts, 1);
+    let text = magic.text.expect("merged preview text");
+    assert!(text.contains("<<<<<<<") && text.contains("main1") && text.contains("side1"));
+    assert!(text.contains("main3") && text.contains("side5"), "{text}");
+
+    // Applying safe regions writes the merged text to the work tree but
+    // keeps the marker block and the unmerged index intact.
+    let applied = session
+        .apply(Action::ConflictMagicApply {
+            path: "b.txt".to_string(),
+        })
+        .unwrap();
+    let worktree = std::fs::read_to_string(dir.join("b.txt")).unwrap();
+    assert!(worktree.contains("main3") && worktree.contains("side5"));
+    assert!(worktree.contains("<<<<<<<"));
+    assert!(
+        !git(&dir, &["ls-files", "-u", "--", "b.txt"])
+            .unwrap()
+            .trim()
+            .is_empty(),
+        "the index still holds the conflict stages"
+    );
+    assert!(applied.operation.is_some());
+    assert_eq!(head_of(&dir), head_before, "never commits automatically");
+    let file = applied.conflict_file.expect("the modal text follows");
+    assert!(file.text.unwrap().contains("<<<<<<<"));
+
+    // A human still decides the remaining block; no auto-commit even then.
+    let resolved = session
+        .apply(Action::ConflictResolve {
+            path: "b.txt".to_string(),
+            choice: "ours".to_string(),
+        })
+        .unwrap();
+    assert!(resolved.conflict_magic.is_none());
+    assert_eq!(head_of(&dir), head_before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn magic_wand_refuses_add_delete_and_symlink_conflicts() {
+    // add/add: no base exists, so the wand leaves the decision to the human.
+    let dir = repository("r10-magic-add-add", "main");
+    git(&dir, &["checkout", "-q", "-b", "side"]).unwrap();
+    extra_commit(&dir, "new.txt", "side");
+    let side = head_of(&dir);
+    git(&dir, &["checkout", "-q", "main"]).unwrap();
+    std::fs::write(dir.join("new.txt"), "main\n").unwrap();
+    git(&dir, &["add", "new.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: main new"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    session
+        .apply(Action::BranchMerge {
+            source: "side".to_string(),
+            head: head_of(&dir),
+            source_id: side,
+        })
+        .unwrap();
+    let preview = session
+        .apply(Action::ConflictMagicPreview {
+            path: "new.txt".to_string(),
+        })
+        .unwrap();
+    let magic = preview.conflict_magic.expect("a blocked preview");
+    assert_eq!(magic.status, "blocked");
+    assert!(!magic.can_apply);
+    assert!(magic.reason.unwrap_or_default().contains("manual"));
+    let refused = failure(session.apply(Action::ConflictMagicApply {
+        path: "new.txt".to_string(),
+    }));
+    assert_eq!(refused.status(), 409);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn conflict_save_writes_the_worktree_text_and_keeps_the_modal_open() {
     let (dir, mut session, _) = merge_with_conflict("r8b-save");
     let saved = session

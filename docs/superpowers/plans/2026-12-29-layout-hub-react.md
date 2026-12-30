@@ -62,9 +62,12 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 
 ### L5 · Merge-Konflikt-Zauberstab
 
-- [ ] Vorschau lösbarer Teile (eine Seite = Basis, beide gleich,
-  nicht überlappende Änderungen); nur sichere Auflösungen anwenden, nie
-  automatisch committen; Binär-/Symlink-/Löschfälle manuell.
+- [x] Zauberstab im Konflikt-Dialog: Vorschau über `git merge-file`
+  (eine Seite = Basis, gleiche Änderungen, nicht überlappende Stellen),
+  „Sichere Teile übernehmen“ schreibt nur den Arbeitsbaum und lässt Marker
+  sowie Index unangetastet; vollständig sichere Fälle werden gestaged, nie
+  automatisch committet. Binär-, Symlink-, Add/Delete- und Löschkonflikte
+  bleiben manuell; Unit-/Session-Tests und Browser-Smoke.
 
 ### L6 · Interaktiver Rebase
 
@@ -100,7 +103,7 @@ Kleinere Punkte direkt erledigt, größere in L4–L7 bzw. hier eingeplant.
   neu gebaut; History-Graph/Layout werden über Commit-IDs memoisiert,
   Zeilen nutzen `content-visibility: auto`.
 - [x] L4 Hunk-/Zeilen-Staging mit Fokusmodus (erledigt).
-- [ ] L5 Merge-Konflikt-Zauberstab (eigener Arbeitsblock).
+- [x] L5 Merge-Konflikt-Zauberstab (erledigt).
 - [ ] L6 Interaktiver Rebase (eigener Arbeitsblock).
 - [ ] L7 Worktrees (eigener Arbeitsblock).
 

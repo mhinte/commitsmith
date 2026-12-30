@@ -309,6 +309,15 @@ export interface ConflictFileDto {
   text?: string | null;
 }
 
+export interface ConflictMagicDto {
+  path: string;
+  status: "clean" | "conflicts" | "blocked";
+  can_apply: boolean;
+  text: string | null;
+  conflicts: number;
+  reason: string | null;
+}
+
 export interface ConflictDto {
   kind: ConflictKind;
   summary: string;
@@ -412,6 +421,8 @@ export interface Snapshot {
   operation?: OperationDto | null;
   /** The conflict file opened by conflict_open for the modal; null when closed. */
   conflict_file?: ConflictFileDto | null;
+  /** The magic-wand preview for the open conflict path. */
+  conflict_magic?: ConflictMagicDto | null;
   /** Last dry-run preview sent by branch_preview, cleared by other actions. */
   preview?: MergePreviewDto | null;
   /** Bisect running or waiting for reset; absent/None when no bisect runs. */
@@ -503,6 +514,8 @@ export type Action =
   | { action: "operation_abort" }
   | { action: "conflict_open"; path: string }
   | { action: "conflict_resolve"; path: string; choice: ConflictChoice }
+  | { action: "conflict_magic_preview"; path: string }
+  | { action: "conflict_magic_apply"; path: string }
   | { action: "conflict_save"; path: string; text: string }
   | { action: "amend_load"; replace: boolean }
   | { action: "amend_cancel" }
