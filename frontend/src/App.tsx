@@ -8,6 +8,7 @@ import { versionLabel } from "./format";
 import { ChangesView } from "./views/ChangesView";
 import { BranchesView } from "./views/BranchesView";
 import { HistoryView } from "./views/HistoryView";
+import { CompareView } from "./views/CompareView";
 import { StashesView } from "./views/StashesView";
 import { SettingsView } from "./views/SettingsView";
 import {
@@ -50,6 +51,12 @@ const VIEWS: { view: View; label: string; icon: string; tip: string }[] = [
     label: "Verlauf",
     icon: "◷",
     tip: "Commits, Release-Notes und Bisect",
+  },
+  {
+    view: "compare",
+    label: "Vergleich",
+    icon: "⇄",
+    tip: "Zwei Commits vergleichen",
   },
   {
     view: "branches",
@@ -481,6 +488,7 @@ export default function App() {
         <LegacyHost />
         {state.view === "commit" ? <ChangesView /> : null}
         {state.view === "history" ? <HistoryView /> : null}
+        {state.view === "compare" ? <CompareView /> : null}
         {state.view === "branches" ? <BranchesView /> : null}
         {state.view === "stashes" ? <StashesView /> : null}
         {state.view === "settings" ? <SettingsView /> : null}

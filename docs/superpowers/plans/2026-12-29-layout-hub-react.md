@@ -52,7 +52,7 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 
 ### L3 · Vergleich zweier Commits
 
-- [ ] Zwei Commits markieren, Dateiliste und Diff-Vergleich in eigenem Tab.
+- [x] Zwei Commits markieren, Dateiliste und Diff-Vergleich in eigenem Tab.
 
 ### L4 · Hunk-/Zeilen-Staging
 

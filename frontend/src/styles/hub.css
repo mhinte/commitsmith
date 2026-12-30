@@ -292,6 +292,7 @@
 
 .hub-main > .commit-view,
 .hub-main > .history-view,
+.hub-main > .compare-view,
 .hub-main > .branches-view,
 .hub-main > .stashes-view,
 .hub-main > .settings-view {

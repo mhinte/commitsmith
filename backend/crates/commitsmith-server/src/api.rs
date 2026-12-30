@@ -206,6 +206,18 @@ pub enum Action {
     StashApply { index: usize },
     /// Drop `stash@{index}`.
     StashDrop { index: usize },
+    /// Compare two commits: their file list and, when `path` is given, the
+    /// diff of that path.
+    Compare {
+        base: String,
+        target: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        context: Option<u32>,
+        #[serde(default)]
+        ignore_whitespace: bool,
+    },
     /// Show the files of `stash@{index}` and, when `path` is given, its diff.
     StashShow {
         index: usize,
@@ -741,6 +753,18 @@ pub struct CommitDetailDto {
     pub diff: Option<DiffDto>,
 }
 
+/// The comparison of two commits, with the diff last asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareDto {
+    pub base_id: String,
+    pub base_short: String,
+    pub target_id: String,
+    pub target_short: String,
+    pub files: Vec<CommitFileDto>,
+    #[serde(default)]
+    pub diff: Option<DiffDto>,
+}
+
 /// One entry of the stash stack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StashDto {
@@ -895,6 +919,9 @@ pub struct Snapshot {
     pub diff: Option<DiffDto>,
     /// The commit selected in the history with its files and diff.
     pub commit: Option<CommitDetailDto>,
+    /// The comparison of two history commits, until another is opened.
+    #[serde(default)]
+    pub compare: Option<CompareDto>,
     /// The last message, if any.
     pub message: Option<String>,
     /// Counts messages within a session; 0 when there has been none. The web
@@ -1319,6 +1346,7 @@ mod tests {
                 }],
                 diff: None,
             }),
+            compare: None,
             message: Some("written".to_string()),
             message_id: 1,
             warnings: Vec::new(),

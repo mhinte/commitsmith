@@ -87,7 +87,7 @@ import {
   type ThemeMode,
 } from "./theme";
 
-export type View = "overview" | "commit" | "branches" | "stashes" | "history" | "settings";
+export type View = "overview" | "commit" | "branches" | "stashes" | "history" | "compare" | "settings";
 export type MenuId = "theme" | "overflow" | "diff";
 export type Connection = "offline" | "live" | "polling";
 
@@ -126,6 +126,8 @@ export interface State {
   fileScope: FileScope;
   selectedBranch: string | null;
   historyQuery: string;
+  /** Commit marked as the base of a comparison, from the history view. */
+  compareBase: string | null;
   releaseOpen: boolean;
   /** Diff view switches, per repository (see features/diff/prefs.ts). */
   diffSideBySide: boolean;
@@ -241,6 +243,7 @@ export const state: State = {
   fileScope: "all",
   selectedBranch: null,
   historyQuery: "",
+  compareBase: null,
   releaseOpen: true,
   diffSideBySide: DEFAULT_DIFF_PREFS.sideBySide,
   diffIgnoreWhitespace: DEFAULT_DIFF_PREFS.ignoreWhitespace,
@@ -1896,6 +1899,15 @@ export function confirmUndo(): void {
   state.undoConfirm = false;
   state.pendingFocus = "history:undo";
   void act({ action: "undo_last" });
+}
+
+export function compareCommits(base: string, target: string): void {
+  void act({ action: "compare", base, target }, { quiet: true }).then(() => {
+    if (state.snapshot?.compare) {
+      state.view = "compare";
+      requestRender();
+    }
+  });
 }
 
 export function openResetDialog(entry: ReflogEntryDto): void {

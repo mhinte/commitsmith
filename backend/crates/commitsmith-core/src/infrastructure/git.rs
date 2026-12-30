@@ -1289,6 +1289,36 @@ pub fn commit_diff(
     finish_capped(process::git_capped(root, &refs, DIFF_MAX_BYTES))
 }
 
+/// Files changed between two commits with line counts.
+pub fn compare_files(root: &Path, base: &str, target: &str) -> Vec<Numstat> {
+    let text =
+        process::git(root, &["diff", "--numstat", "-z", base, target, "--"]).unwrap_or_default();
+    parse_numstat(&text)
+}
+
+/// The diff of one path between two commits.
+pub fn compare_diff(
+    root: &Path,
+    base: &str,
+    target: &str,
+    path: &str,
+    options: DiffOptions,
+) -> DiffText {
+    let mut args: Vec<String> = vec!["diff".into(), "--no-color".into(), "--no-ext-diff".into()];
+    if options.ignore_whitespace {
+        args.push("-w".into());
+    }
+    if let Some(flag) = context_flag(options.context) {
+        args.push(flag);
+    }
+    args.push(base.into());
+    args.push(target.into());
+    args.push("--".into());
+    args.push(path.into());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    finish_capped(process::git_capped(root, &refs, DIFF_MAX_BYTES))
+}
+
 /// Checks out `name`; a remote row is handed over by its short name, so git
 /// creates the tracking branch itself.
 pub fn checkout(root: &Path, name: &str) -> Result<(), GitError> {
