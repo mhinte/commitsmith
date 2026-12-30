@@ -364,6 +364,10 @@ pub struct HistoryEntryDto {
     pub scope: Option<String>,
     pub date: String,
     pub author: String,
+    #[serde(default)]
+    pub parents: Vec<String>,
+    #[serde(default)]
+    pub refs: Vec<String>,
     pub mark: Option<MarkDto>,
 }
 
@@ -377,6 +381,8 @@ impl HistoryEntryDto {
             scope: commit.scope.clone(),
             date: commit.date.clone(),
             author: commit.author.clone(),
+            parents: commit.parents.clone(),
+            refs: commit.refs.clone(),
             mark: mark.map(MarkDto::from),
         }
     }
@@ -1253,6 +1259,8 @@ mod tests {
                     scope: None,
                     date: "2026-12-26".to_string(),
                     author: "Marc Hinte".to_string(),
+                    parents: vec![],
+                    refs: vec![],
                     mark: Some(MarkDto {
                         severity: SeverityDto::Warning,
                         issues: vec![],

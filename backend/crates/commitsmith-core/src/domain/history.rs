@@ -77,6 +77,11 @@ pub struct PastCommit {
     /// GitLab writes when it merges a request. It carries no conventional
     /// message, so it must not be counted as a rule violation.
     pub merge: bool,
+    /// Parent commit ids, first parent first. Empty for a root commit.
+    pub parents: Vec<String>,
+    /// Decoration labels from `git log --decorate` (`HEAD -> main`,
+    /// `origin/main`, `tag: v1.0.0`), for the graph.
+    pub refs: Vec<String>,
 }
 
 impl PastCommit {

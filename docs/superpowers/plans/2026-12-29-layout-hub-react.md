@@ -48,7 +48,7 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 
 ### L2 · Commit-Graph
 
-- [ ] Graph im Verlauf mit Zweigen, Merge-Linien, Auswahl und Details.
+- [x] Graph im Verlauf mit Zweigen, Merge-Linien, Auswahl und Details.
 
 ### L3 · Vergleich zweier Commits
 
