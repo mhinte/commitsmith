@@ -1583,6 +1583,159 @@ fn revert_restores_tracked_files_and_removes_untracked_ones() {
 }
 
 #[test]
+fn hunk_and_line_selection_stage_and_unstage_the_index() {
+    let dir = repository("line-staging", "main");
+    std::fs::write(dir.join("a.txt"), "a\nb\nc\n").unwrap();
+    git(&dir, &["add", "a.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "chore: base"]).unwrap();
+    std::fs::write(dir.join("a.txt"), "a\nB\nc\nD\n").unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let snapshot = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: false,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = snapshot.diff.expect("unstaged diff");
+    let lines: Vec<&str> = diff
+        .text
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .skip(1)
+        .take_while(|line| !line.starts_with("diff --git"))
+        .collect();
+    let add_b = lines
+        .iter()
+        .position(|line| *line == "+B")
+        .expect("+B line");
+
+    // Stage +B alone: the old b stays as context in the index and +D waits.
+    let snapshot = session
+        .apply(Action::StageSelection {
+            path: "a.txt".to_string(),
+            hunk: 0,
+            lines: vec![add_b],
+            context: None,
+        })
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "a\nB\nc\nD\n",
+        "the working tree is never touched by staging"
+    );
+    let file = snapshot
+        .files
+        .iter()
+        .find(|file| file.path == "a.txt")
+        .unwrap();
+    assert_eq!(file.staged, StagedStateDto::Partial);
+    let index = git(&dir, &["show", ":a.txt"]).unwrap();
+    assert_eq!(index, "a\nb\nB\nc\n");
+    let remaining = snapshot.diff.expect("unstaged diff is reloaded");
+    assert!(remaining.text.contains("+D"), "{}", remaining.text);
+    assert!(!remaining.text.contains("+B"), "{}", remaining.text);
+
+    // Whole remaining hunk stages the rest.
+    let snapshot = session
+        .apply(Action::StageSelection {
+            path: "a.txt".to_string(),
+            hunk: 0,
+            lines: vec![],
+            context: None,
+        })
+        .unwrap();
+    let staged_diff = snapshot
+        .diff
+        .expect("the staged diff replaces the empty side");
+    assert!(staged_diff.staged);
+    assert!(staged_diff.text.contains("+D"), "{}", staged_diff.text);
+    assert_eq!(git(&dir, &["show", ":a.txt"]).unwrap(), "a\nB\nc\nD\n");
+    assert_eq!(
+        snapshot
+            .files
+            .iter()
+            .find(|file| file.path == "a.txt")
+            .unwrap()
+            .staged,
+        StagedStateDto::Staged
+    );
+
+    // Make one more staged change set with several edits, then unstage +A
+    // alone: a comes back into the index while B, D and E stay staged.
+    std::fs::write(dir.join("a.txt"), "A\nB\nc\nD\nE\n").unwrap();
+    session
+        .apply(Action::Stage {
+            paths: vec!["a.txt".to_string()],
+        })
+        .unwrap();
+    let snapshot = session
+        .apply(Action::Diff {
+            path: "a.txt".to_string(),
+            staged: true,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = snapshot.diff.expect("staged diff");
+    let lines: Vec<&str> = diff
+        .text
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .skip(1)
+        .take_while(|line| !line.starts_with("diff --git"))
+        .collect();
+    let add_a = lines
+        .iter()
+        .position(|line| *line == "+A")
+        .expect("+A line");
+    let snapshot = session
+        .apply(Action::UnstageSelection {
+            path: "a.txt".to_string(),
+            hunk: 0,
+            lines: vec![add_a],
+            context: None,
+        })
+        .unwrap();
+    assert_eq!(
+        git(&dir, &["show", ":a.txt"]).unwrap(),
+        "B\nc\nD\nE\n",
+        "only the selected +A leaves the index; a stays unstaged"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "A\nB\nc\nD\nE\n",
+        "the working tree stays as written"
+    );
+    assert_eq!(
+        snapshot
+            .files
+            .iter()
+            .find(|file| file.path == "a.txt")
+            .unwrap()
+            .staged,
+        StagedStateDto::Partial
+    );
+    // Unstaging the whole remaining hunk empties the index back to HEAD.
+    let snapshot = session
+        .apply(Action::UnstageSelection {
+            path: "a.txt".to_string(),
+            hunk: 0,
+            lines: vec![],
+            context: None,
+        })
+        .unwrap();
+    let unstaged = snapshot
+        .diff
+        .expect("the worktree diff replaces the empty index side");
+    assert!(!unstaged.staged);
+    assert!(unstaged.text.contains("+A") || unstaged.text.contains("-a"));
+    assert_eq!(git(&dir, &["show", ":a.txt"]).unwrap(), "a\nb\nc\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn revert_keeps_the_index_for_a_staged_and_modified_file() {
     let dir = repository("revert-staged-modified", "main");
     std::fs::write(dir.join("a.txt"), "staged\n").unwrap();

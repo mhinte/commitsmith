@@ -10,6 +10,7 @@ use crate::domain::commit;
 use crate::domain::conflict::{ConflictStages, ContentView, classify_content};
 use crate::domain::errors::GitError;
 use crate::domain::history::{PastCommit, clean_body};
+use crate::domain::patch::{reverse_selection, selection_patch};
 use crate::domain::workspace::{
     BranchOverview, ChangedFile, FileState, ReflogEntry, StashEntry, parse_branch_overview,
     parse_reflog, parse_stashes, parse_status,
@@ -1317,6 +1318,56 @@ pub fn compare_diff(
     args.push(path.into());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     finish_capped(process::git_capped(root, &refs, DIFF_MAX_BYTES))
+}
+
+/// Stage selected lines (or a whole hunk) of an unstaged diff, or unstage
+/// selected lines of the index diff. `lines` holds indexes inside the hunk as
+/// the UI parser numbers them; empty selects every changed line of the hunk.
+pub fn apply_selection(
+    root: &Path,
+    path: &str,
+    unstage: bool,
+    hunk: usize,
+    lines: &[usize],
+    context: Option<u32>,
+) -> Result<(), GitError> {
+    let mut args: Vec<String> = vec!["diff".into(), "--no-color".into(), "--no-ext-diff".into()];
+    if unstage {
+        args.push("--cached".into());
+    }
+    if let Some(flag) = context_flag(context) {
+        args.push(flag);
+    }
+    args.push("--".into());
+    args.push(path.to_string());
+    let forward_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let patch = if unstage {
+        // The UI shows the forward index diff; map its selected lines onto the
+        // reverse diff (index as the old side) before building the patch.
+        let mut reverse = args.clone();
+        let cached_at = reverse
+            .iter()
+            .position(|arg| arg == "--cached")
+            .expect("cached present");
+        reverse.insert(cached_at + 1, "-R".into());
+        let reverse_refs: Vec<&str> = reverse.iter().map(String::as_str).collect();
+        let forward_diff = process::git(root, &forward_refs)?;
+        let reverse_diff = process::git(root, &reverse_refs)?;
+        let mapped = reverse_selection(&forward_diff, &reverse_diff, hunk, lines)
+            .map_err(|error| GitError::invalid_state(error.to_string()))?;
+        selection_patch(&reverse_diff, hunk, &mapped)
+            .map_err(|error| GitError::invalid_state(error.to_string()))?
+    } else {
+        let diff = process::git(root, &forward_refs)?;
+        selection_patch(&diff, hunk, lines)
+            .map_err(|error| GitError::invalid_state(error.to_string()))?
+    };
+    process::git_with_input(
+        root,
+        &["apply", "--cached", "--whitespace=nowarn", "-"],
+        patch.as_bytes(),
+    )?;
+    Ok(())
 }
 
 /// Checks out `name`; a remote row is handed over by its short name, so git

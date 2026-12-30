@@ -13,6 +13,7 @@ pub mod errors;
 pub mod hints;
 pub mod history;
 pub mod log;
+pub mod patch;
 pub mod ports;
 pub mod prefill;
 pub mod release;

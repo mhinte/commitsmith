@@ -450,6 +450,20 @@ export type Action =
   | { action: "tag_create"; name: string | null }
   | { action: "stage"; paths: string[] }
   | { action: "unstage"; paths: string[] }
+  | {
+      action: "stage_selection";
+      path: string;
+      hunk: number;
+      lines: number[];
+      context?: number | null;
+    }
+  | {
+      action: "unstage_selection";
+      path: string;
+      hunk: number;
+      lines: number[];
+      context?: number | null;
+    }
   | { action: "revert"; paths: string[] }
   | {
       action: "diff";

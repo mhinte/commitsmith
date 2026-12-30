@@ -1344,6 +1344,18 @@ impl Session {
             Action::ConflictSave { path, text } => self.conflict_save(&path, text),
             Action::Stage { paths } => self.change_index(&paths, true),
             Action::Unstage { paths } => self.change_index(&paths, false),
+            Action::StageSelection {
+                path,
+                hunk,
+                lines,
+                context,
+            } => self.change_selection(&path, false, hunk, &lines, context),
+            Action::UnstageSelection {
+                path,
+                hunk,
+                lines,
+                context,
+            } => self.change_selection(&path, true, hunk, &lines, context),
             Action::Revert { paths } => self.discard(&paths),
             Action::SuggestBranch {
                 kind,
@@ -1476,6 +1488,106 @@ impl Session {
         result.map_err(git_failure)?;
         self.refresh_workspace();
         self.diff = None;
+        Ok(())
+    }
+
+    /// Stage or unstage selected lines of one diff hunk. Untracked files and
+    /// conflicts have no line-level index, so they are refused with a hint.
+    fn change_selection(
+        &mut self,
+        path: &str,
+        unstage: bool,
+        hunk: usize,
+        lines: &[usize],
+        context: Option<u32>,
+    ) -> Result<(), Failure> {
+        if !git::safe_change_path(path) {
+            return Err(Failure::bad_request(format!(
+                "`{path}` is not a relative path inside the repository"
+            )));
+        }
+        if self.is_unmerged(path) {
+            return Err(Failure::conflict(
+                "a conflicted file must be resolved as a whole",
+            ));
+        }
+        let file = self
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .ok_or_else(|| Failure::bad_request(format!("no changed file `{path}`")))?;
+        if unstage {
+            if !file.is_staged() {
+                return Err(Failure::bad_request(format!(
+                    "`{path}` has no staged change"
+                )));
+            }
+        } else {
+            if file.worktree == Some(commitsmith_core::domain::workspace::FileState::Untracked) {
+                return Err(Failure::bad_request(
+                    "an untracked file can only be staged as a whole",
+                ));
+            }
+            if !file.is_unstaged() {
+                return Err(Failure::bad_request(format!(
+                    "`{path}` has no unstaged change"
+                )));
+            }
+        }
+        git::apply_selection(&self.root, path, unstage, hunk, lines, context)
+            .map_err(git_failure)?;
+        self.refresh_workspace();
+        if let Some(current) = self.diff.clone() {
+            if current.path == path {
+                let file = self.files.iter().find(|file| file.path == path);
+                let mut reload_staged = unstage;
+                let mut still = file.is_some_and(|file| {
+                    if unstage {
+                        file.is_staged()
+                    } else {
+                        file.is_unstaged()
+                    }
+                });
+                // When the selected side became empty, show the other side
+                // instead of dropping the diff the user was looking at.
+                if !still {
+                    if let Some(file) = file {
+                        let other_available = if unstage {
+                            file.is_unstaged()
+                                && file.worktree
+                                    != Some(
+                                        commitsmith_core::domain::workspace::FileState::Untracked,
+                                    )
+                        } else {
+                            file.is_staged()
+                        };
+                        if other_available {
+                            reload_staged = !unstage;
+                            still = true;
+                        }
+                    }
+                }
+                if still {
+                    let loaded = git::diff_limited(
+                        &self.root,
+                        path,
+                        reload_staged,
+                        git::DiffOptions {
+                            context,
+                            ignore_whitespace: false,
+                        },
+                    );
+                    self.diff = Some(DiffDto {
+                        path: path.to_string(),
+                        staged: reload_staged,
+                        text: loaded.text,
+                        truncated: loaded.truncated,
+                    });
+                } else {
+                    self.diff = None;
+                }
+            }
+        }
         Ok(())
     }
 
