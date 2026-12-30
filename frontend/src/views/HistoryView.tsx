@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { Basis, HistoryEntryDto, Snapshot } from "../api";
 import { DiffViewer } from "../features/diff/DiffViewer";
 import { bisectActive, bisectLockHint, bisectStartBlocker } from "../features/git/bisect";
@@ -446,14 +447,20 @@ function ReflogPanel({ snapshot }: { snapshot: Snapshot }) {
 
 export function HistoryView() {
   const snapshot = state.snapshot;
+  const entries = snapshot?.history.entries ?? [];
+  // Selection, compare marking and other snapshot-only changes keep the same
+  // commit ids; only a real history change should redo graph/layout work.
+  const historyKey = entries.map((entry) => entry.id).join("|");
+  const query = state.historyQuery;
+  const filtered = useMemo(() => filterEntries(entries, query), [historyKey, query]);
+  const layout = useMemo(() => layoutGraph(entries), [historyKey]);
+  const graphById = useMemo(
+    () => new Map(entries.map((entry, index) => [entry.id, layout.rows[index]])),
+    [historyKey, layout],
+  );
   if (!snapshot) {
     return null;
   }
-  const filtered = filterEntries(snapshot.history.entries, state.historyQuery);
-  const layout = layoutGraph(snapshot.history.entries);
-  const graphById = new Map(
-    snapshot.history.entries.map((entry, index) => [entry.id, layout.rows[index]]),
-  );
   const selected =
     snapshot.history.entries.find((entry) => entry.id === snapshot.history.selected) ?? null;
   const compareBaseEntry = state.compareBase

@@ -72,6 +72,36 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 
 - [ ] Worktree-Liste in Branches: öffnen, anlegen, entfernen.
 
+## Hub-Findings (Dezember 30)
+
+Kleinere Punkte direkt erledigt, größere in L4–L7 bzw. hier eingeplant.
+
+- [x] Appname und Version auf eine Linie bringen (`v0.12.0` ohne doppeltes `v`).
+- [x] Repo-Dropdown: nur Repo-Namen, offenes Repo nicht doppelt (auch bei
+  abweichender Pfadschreibweise; `repositoryOptions` mit Tests).
+- [x] Repo-Wechsel zeigt den globalen Fortschrittsbalken „Repository wird
+  geöffnet …“ und sperrt die Auswahl währenddessen.
+- [x] Tooltips laufen über eine einzige globale Blase: 3 s Verzögerung beim
+  Hovern, sofort bei Tastaturfokus, Kollision an den Bildschirmrändern, keine
+  doppelten nativen Titel mehr.
+- [x] Funktionsloses Einstellungsicon oben rechts entfernt (Einstellungen
+  bleiben in der Navigation).
+- [x] „Basis“-Commit wird beim Repo-Wechsel zurückgesetzt.
+- [x] Commit-Befunde als eine zusammengehörige Box (Kopf, Liste, Reparieren).
+- [x] Button-Texte kürzer, mit Icon und ausführlichem Tooltip; Layoutsprünge
+  durch feste Höhe/Gewicht reduziert.
+- [x] Fetch/Pull/Push nur noch in Branches; „Neuer Branch“ nur noch dort.
+- [x] Footer-Schlüsselwort steht vor der Co-Autor-Zeile im Commit-Footer.
+- [x] Konventionelle Commit-Nachrichten (`feat(web): …`, `fix(web): …`,
+  `perf(web): …`); gemergte Arbeitsbranches werden aufgeräumt.
+- [x] Performance: Legacy-Host wird ohne Dialog/Banner nicht mehr pro Render
+  neu gebaut; History-Graph/Layout werden über Commit-IDs memoisiert,
+  Zeilen nutzen `content-visibility: auto`.
+- [ ] L4 Hunk-/Zeilen-Staging (eigener Arbeitsblock).
+- [ ] L5 Merge-Konflikt-Zauberstab (eigener Arbeitsblock).
+- [ ] L6 Interaktiver Rebase (eigener Arbeitsblock).
+- [ ] L7 Worktrees (eigener Arbeitsblock).
+
 ## Offene Punkte vor Abschluss von L0
 
 - Legacy-Ansichten von `app.ts` auf React-Komponenten umstellen und die

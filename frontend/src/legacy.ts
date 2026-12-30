@@ -32,6 +32,44 @@ import { state } from "./state/store";
 
 let app: HTMLElement;
 
+/**
+ * Whether the legacy host has anything to draw right now: dialogs, banners,
+ * menus, focus hand-off or the no-repository screen. With a repository open
+ * and no dialog/banner, skipping the rebuild keeps React interactions snappy.
+ */
+export function legacySurfaceVisible(): boolean {
+  return (
+    state.picker !== null ||
+    state.tokenDialog ||
+    state.commitPreview ||
+    state.releasePreview ||
+    state.tagConfirm !== null ||
+    state.remotePush !== null ||
+    state.removeConfirm !== null ||
+    state.discardConfirm !== null ||
+    state.branchWizard !== null ||
+    state.amendConfirm ||
+    state.stashConfirm !== null ||
+    state.cherryConfirm !== null ||
+    state.undoConfirm ||
+    state.resetDialog !== null ||
+    state.previewDialog !== null ||
+    state.conflictDialog !== null ||
+    state.conflictAbort !== null ||
+    state.bisectResetConfirm ||
+    state.bisectStartConfirm !== null ||
+    state.needsToken ||
+    state.warning !== null ||
+    state.pendingFocus !== null ||
+    state.menu !== null ||
+    state.busy > 0 ||
+    state.snapshot === null ||
+    state.snapshot.operation != null ||
+    state.snapshot.conflict != null ||
+    state.snapshot.bisect != null
+  );
+}
+
 /** Host for the legacy main area and dialogs inside the React shell. */
 export function renderLegacy(host: HTMLElement): void {
   app = host;

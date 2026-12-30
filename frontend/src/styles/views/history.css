@@ -70,6 +70,8 @@
   min-height: 32px;
   padding-top: 0;
   padding-bottom: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: 32px;
 }
 
 .history-refs {

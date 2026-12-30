@@ -1,9 +1,10 @@
 import { useEffect, useReducer, useRef } from "react";
-import { renderLegacy } from "./legacy";
+import { legacySurfaceVisible, renderLegacy } from "./legacy";
 import { openPicker } from "./features/browser/picker";
 import { discardablePaths } from "./features/files/fileList";
 import { bisectActive } from "./features/git/bisect";
-import { selectedRepoValue } from "./features/shell/repoSelection";
+import { repositoryOptions, selectedRepoValue } from "./features/shell/repoSelection";
+import { installTooltips } from "./features/shell/tooltip";
 import { versionLabel } from "./format";
 import { ChangesView } from "./views/ChangesView";
 import { BranchesView } from "./views/BranchesView";
@@ -15,16 +16,12 @@ import {
   act,
   askAmend,
   askDiscard,
-  askRemotePush,
   boot,
   cancelAmend,
-  openBranchWizard,
   openCommitPreview,
   openRepo,
   openSettings,
   openTokenDialog,
-  remoteFetch,
-  remotePull,
   requestRender,
   setRerender,
   setTheme,
@@ -134,7 +131,6 @@ function TipButton(props: {
       className={`hub-btn${props.primary ? " primary" : ""}`}
       onClick={props.onClick}
       disabled={props.disabled}
-      title={props.tip}
       aria-label={`${props.label} — ${props.tip}`}
       data-tip={props.tip}
     >
@@ -150,20 +146,7 @@ function TopBar() {
   const openRepoInfo = snapshot?.repo ?? null;
   const selected = selectedRepoValue(repos, openRepoInfo?.path ?? null, state.chosenRepo);
 
-  const options = repos.map((repo) => ({
-    value: repo.path,
-    label: repo.error
-      ? `${repo.name} — ${repo.error}`
-      : `${repo.name}${repo.branch ? ` (${repo.branch})` : ""}${repo.open ? " · offen" : ""}`,
-    disabled: repo.error !== null,
-  }));
-  if (openRepoInfo && !repos.some((repo) => repo.path === openRepoInfo.path)) {
-    options.push({
-      value: openRepoInfo.path,
-      label: `${openRepoInfo.name} (${openRepoInfo.branch}) · offen`,
-      disabled: false,
-    });
-  }
+  const options = repositoryOptions(repos, openRepoInfo);
 
   const nextTheme =
     state.themeMode === "system" ? "light" : state.themeMode === "light" ? "dark" : "system";
@@ -175,15 +158,13 @@ function TopBar() {
         <BrandMark />
         <span className="hub-brand-name">commitsmith</span>
         {state.version ? (
-          <span className="hub-version" title={`Version ${versionLabel(state.version)}`}>
-            {versionLabel(state.version)}
-          </span>
+          <span className="hub-version">{versionLabel(state.version)}</span>
         ) : null}
       </div>
       <select
         className="hub-repo-select"
         aria-label="Repository wechseln"
-        title="Repository wechseln"
+        disabled={state.repoLoading}
         value={selected}
         onChange={(event) => selectRepo(event.target.value)}
       >
@@ -195,7 +176,7 @@ function TopBar() {
         ))}
       </select>
       {openRepoInfo ? (
-        <span className="hub-branch" title={openRepoInfo.path}>
+        <span className="hub-branch" data-tip={openRepoInfo.path}>
           <span className="hub-branch-dot" aria-hidden="true">
             ●
           </span>
@@ -204,7 +185,7 @@ function TopBar() {
       ) : (
         <span className="hub-muted">kein Repo offen</span>
       )}
-      <span className={`conn ${state.connection}`} title="Live-Aktualisierung">
+      <span className={`conn ${state.connection}`} data-tip="Live-Aktualisierung">
         {state.connection === "live"
           ? "live"
           : state.connection === "polling"
@@ -213,7 +194,7 @@ function TopBar() {
       </span>
       <span className="hub-spacer" />
       <TipButton
-        label="Repo wählen…"
+        label="Öffnen"
         tip="Repository über den Ordner-Dialog öffnen"
         onClick={() => void openPicker()}
       />
@@ -223,20 +204,10 @@ function TopBar() {
         onClick={() => setTheme(nextTheme)}
       />
       <TipButton
-        label="Token…"
+        label="Token"
         tip="Zugangs-Token für die Verbindung setzen"
         onClick={openTokenDialog}
       />
-      <button
-        type="button"
-        className="hub-icon-btn"
-        aria-label="Einstellungen"
-        title="Einstellungen öffnen"
-        data-tip="Einstellungen öffnen"
-        onClick={() => openSettings()}
-      >
-        ⚙
-      </button>
     </header>
   );
 }
@@ -251,7 +222,6 @@ function Nav() {
           className={`hub-tab${state.view === item.view ? " active" : ""}`}
           disabled={item.view !== "settings" && !state.snapshot}
           aria-current={state.view === item.view ? "page" : undefined}
-          title={item.tip}
           data-tip={item.tip}
           onClick={() => openView(item.view)}
         >
@@ -281,21 +251,21 @@ function ActionBar() {
         <>
           <span className="hub-group">
             <TipButton
-              label="Alles stagen"
+              label="Stagen"
               tip="Alle Änderungen des Arbeitsbaums in den Index legen"
               icon="+"
               disabled={disabled || files.length === 0}
               onClick={() => void act({ action: "stage", paths: allPaths })}
             />
             <TipButton
-              label="Alles entstagen"
+              label="Entstagen"
               tip="Alle Einträge aus dem Index nehmen, der Arbeitsbaum bleibt unverändert"
               icon="−"
               disabled={disabled || files.length === 0}
               onClick={() => void act({ action: "unstage", paths: allPaths })}
             />
             <TipButton
-              label="Alle verwerfen"
+              label="Verwerfen"
               tip="Alle Änderungen im Arbeitsbaum verwerfen — der Index bleibt unangetastet; es wird vorher gefragt"
               icon="↺"
               disabled={disabled || discardPaths.length === 0}
@@ -304,8 +274,12 @@ function ActionBar() {
           </span>
           <span className="hub-group">
             <TipButton
-              label={snapshot?.amending ? "Amendieren" : "Commit"}
-              tip="Die gestagten Änderungen als neuen Commit schreiben"
+              label="Commit"
+              tip={
+                snapshot?.amending
+                  ? "Den letzten Commit mit den gestagten Änderungen ersetzen"
+                  : "Die gestagten Änderungen als neuen Commit schreiben"
+              }
               icon="✓"
               primary
               disabled={!canCommit}
@@ -319,7 +293,7 @@ function ActionBar() {
               onClick={openCommitPreview}
             />
             <TipButton
-              label={snapshot?.amending ? "Amend abbrechen" : "Amend"}
+              label={snapshot?.amending ? "Abbrechen" : "Amend"}
               tip={
                 snapshot?.amending
                   ? "Amend beenden und den Entwurf leeren"
@@ -332,45 +306,9 @@ function ActionBar() {
           </span>
         </>
       ) : null}
-      {view !== "settings" ? (
-        <>
-          <span className="hub-group">
-            <TipButton
-              label="Fetch"
-              tip="Holt neue Commits und Branches vom Remote, ohne den Arbeitsbaum zu ändern"
-              icon="⇣"
-              disabled={!snapshot || state.remoteBusy || busy}
-              onClick={() => void remoteFetch()}
-            />
-            <TipButton
-              label="Pull"
-              tip="Holt den Upstream und spult den aktuellen Branch nur fast-forward weiter"
-              icon="⇅"
-              disabled={!snapshot || state.remoteBusy || busy}
-              onClick={() => void remotePull()}
-            />
-            <TipButton
-              label="Push"
-              tip="Schickt den aktuellen Branch zum Remote; nicht umkehrbar, fragt vorher nach"
-              icon="⇡"
-              disabled={!snapshot || state.remoteBusy || busy}
-              onClick={askRemotePush}
-            />
-          </span>
-          <span className="hub-group">
-            <TipButton
-              label="Neuer Branch"
-              tip="Branch aus dem Schema (Typ, Ticket, Beschreibung) anlegen"
-              icon="⎇"
-              disabled={disabled || bisecting}
-              onClick={openBranchWizard}
-            />
-          </span>
-        </>
-      ) : null}
       <span className="hub-spacer" />
       <TipButton
-        label="Aktualisieren"
+        label="Laden"
         tip="Status und Ansicht sofort neu laden"
         icon="⟳"
         disabled={!snapshot || busy}
@@ -420,7 +358,7 @@ function Overview() {
         <button type="button" className="hub-card" onClick={() => openView("branches")}>
           <span className="hub-card-label">Stashes</span>
           <strong>{stashCount}</strong>
-          <span className="hub-card-sub">Einträge · verwalten in Branches</span>
+          <span className="hub-card-sub">Einträge · verwalten in Stashes</span>
         </button>
       </div>
       {active ? (
@@ -437,8 +375,7 @@ function Overview() {
         <span className="hub-card-label">Nächste Schritte</span>
         <p>
           Aktionen liegen jetzt immer über der Arbeitsfläche: links die Änderungen, oben die
-          Werkzeuge. Alle Ansichten laufen auf React — als Nächstes folgen Stash-Ansicht,
-          Commit-Graph, Vergleich, Hunk-Staging, Rebase und Worktrees.
+          Werkzeuge. Als Nächstes folgen Hunk-Staging, Rebase und Worktrees.
         </p>
       </div>
     </section>
@@ -446,11 +383,13 @@ function Overview() {
 }
 
 function GlobalProgress() {
-  const active = state.busy > 0 || state.remoteBusy;
+  const active = state.busy > 0 || state.remoteBusy || state.repoLoading;
   if (!active) {
     return null;
   }
-  const label = state.busyLabel ?? (state.remoteBusy ? "Remote-Operation läuft …" : "Arbeite …");
+  const label = state.repoLoading
+    ? "Repository wird geöffnet …"
+    : (state.busyLabel ?? (state.remoteBusy ? "Remote-Operation läuft …" : "Arbeite …"));
   return (
     <div className="hub-progress" role="status" aria-live="polite">
       <span className="hub-spinner" aria-hidden="true" />
@@ -461,10 +400,23 @@ function GlobalProgress() {
 
 function LegacyHost() {
   const ref = useRef<HTMLDivElement>(null);
+  const shown = useRef(false);
   useEffect(() => {
-    if (ref.current) {
-      renderLegacy(ref.current);
+    const host = ref.current;
+    if (!host) {
+      return;
     }
+    if (!legacySurfaceVisible()) {
+      // No dialog/banner: drop an old legacy tree instead of rebuilding it on
+      // every React render (settings inputs, diff selection, commit details).
+      if (shown.current) {
+        host.replaceChildren();
+        shown.current = false;
+      }
+      return;
+    }
+    renderLegacy(host);
+    shown.current = true;
   });
   return <div ref={ref} className="hub-legacy" />;
 }
@@ -473,8 +425,10 @@ export default function App() {
   const [, force] = useReducer((value: number) => value + 1, 0);
   useEffect(() => {
     setRerender(() => force());
+    const removeTooltips = installTooltips();
     void boot();
     startLive();
+    return removeTooltips;
   }, []);
 
   return (
