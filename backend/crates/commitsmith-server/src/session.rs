@@ -31,10 +31,11 @@ use commitsmith_core::infrastructure::git::{self, CommitFailure};
 
 use crate::api::{
     self, Action, BasisDto, BasisState, BisectCommitDto, BisectDto, BranchPreviewDto,
-    CommitDetailDto, CommitFileDto, ConfigDto, ConflictDto, ConflictFileDto, ConflictFileViewDto,
-    DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, MergePreviewDto, OperationDto,
-    PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto, SettingsEditableDto,
-    SettingsPatchDto, SettingsValuesDto, Snapshot, StashDetailDto, StashDto, TypeDto,
+    CommitDetailDto, CommitFileDto, CompareDto, ConfigDto, ConflictDto, ConflictFileDto,
+    ConflictFileViewDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, MergePreviewDto,
+    OperationDto, PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto,
+    SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, StashDetailDto, StashDto,
+    TypeDto,
 };
 use crate::browse::BrowseRoots;
 use crate::repos::{AllowList, root_at};
@@ -124,6 +125,7 @@ pub struct Session {
     files: Vec<ChangedFile>,
     diff: Option<DiffDto>,
     commit: Option<CommitDetailDto>,
+    compare: Option<CompareDto>,
     branch_preview: Option<BranchPreviewDto>,
     head_pushed: bool,
     stashes: Vec<StashEntry>,
@@ -223,6 +225,7 @@ impl Session {
             files: Vec::new(),
             diff: None,
             commit: None,
+            compare: None,
             branch_preview: None,
             head_pushed: false,
             stashes: Vec::new(),
@@ -383,6 +386,7 @@ impl Session {
             files: api::file_dtos(&self.files),
             diff: self.diff.clone(),
             commit: self.commit.clone(),
+            compare: self.compare.clone(),
             message: self.message.clone(),
             message_id: self.message_id,
             warnings: self.warnings.clone(),
@@ -695,11 +699,16 @@ impl Session {
                 | Action::HistoryDiff { .. }
                 | Action::HistoryBasis { .. }
                 | Action::StashShow { .. }
+                | Action::Compare { .. }
         );
+        let keeps_compare = keeps_preview || matches!(&action, Action::Refresh);
         match self.run(action) {
             Ok(()) => {
                 if !keeps_preview {
                     self.preview = None;
+                }
+                if !keeps_compare {
+                    self.compare = None;
                 }
                 self.revision += 1;
                 Ok(self.snapshot())
@@ -863,6 +872,74 @@ impl Session {
                     staged: false,
                     text: diff.text,
                     truncated: diff.truncated,
+                });
+                Ok(())
+            }
+            Action::Compare {
+                base,
+                target,
+                path,
+                context,
+                ignore_whitespace,
+            } => {
+                let base_id = git::resolve_commit(&self.root, &base)
+                    .ok_or_else(|| Failure::bad_request(format!("no commit `{base}`")))?;
+                let target_id = git::resolve_commit(&self.root, &target)
+                    .ok_or_else(|| Failure::bad_request(format!("no commit `{target}`")))?;
+                if base_id == target_id {
+                    return Err(Failure::bad_request("choose two different commits"));
+                }
+                let files: Vec<CommitFileDto> =
+                    git::compare_files(&self.root, &base_id, &target_id)
+                        .into_iter()
+                        .map(|file| CommitFileDto {
+                            path: file.path,
+                            origin: file.origin,
+                            add: file.add,
+                            del: file.del,
+                        })
+                        .collect();
+                let diff = if let Some(path) = path {
+                    if !files.iter().any(|file| file.path == path) {
+                        return Err(Failure::bad_request(format!(
+                            "`{path}` is not changed between these commits"
+                        )));
+                    }
+                    let text = git::compare_diff(
+                        &self.root,
+                        &base_id,
+                        &target_id,
+                        &path,
+                        git::DiffOptions {
+                            context,
+                            ignore_whitespace,
+                        },
+                    );
+                    Some(DiffDto {
+                        path,
+                        staged: false,
+                        text: text.text,
+                        truncated: text.truncated,
+                    })
+                } else {
+                    None
+                };
+                let short_for = |id: &str| {
+                    self.history
+                        .iter()
+                        .find(|commit| commit.id == id)
+                        .map_or_else(
+                            || short_id(id).to_string(),
+                            |commit| commit.short_id.clone(),
+                        )
+                };
+                self.compare = Some(CompareDto {
+                    base_id: base_id.clone(),
+                    base_short: short_for(&base_id),
+                    target_id: target_id.clone(),
+                    target_short: short_for(&target_id),
+                    files,
+                    diff,
                 });
                 Ok(())
             }

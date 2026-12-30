@@ -980,6 +980,76 @@ fn history_select_loads_files_and_history_diff_loads_one_file() {
 }
 
 #[test]
+fn compare_lists_files_and_loads_one_diff() {
+    let dir = repository("compare-detail", "main");
+    std::fs::write(dir.join("b.txt"), "y\nz\n").unwrap();
+    git(&dir, &["add", "b.txt"]).unwrap();
+    git(&dir, &["commit", "-q", "-m", "feat: add two lines"]).unwrap();
+    let mut session = Session::open_with(&dir, Config::conventional()).unwrap();
+    let entries = session.snapshot().history.entries.clone();
+    let newest = entries[0].id.clone();
+    let older = entries[1].id.clone();
+
+    let listed = session
+        .apply(Action::Compare {
+            base: older.clone(),
+            target: newest.clone(),
+            path: None,
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let compare = listed.compare.expect("compare loaded");
+    assert_eq!(compare.base_id, older);
+    assert_eq!(compare.target_id, newest);
+    assert!(compare.files.iter().any(|file| file.path == "b.txt"));
+    assert!(compare.diff.is_none());
+    assert!(compare.base_short.len() >= 7, "{:?}", compare.base_short);
+
+    let with_diff = session
+        .apply(Action::Compare {
+            base: entries[1].id.clone(),
+            target: entries[0].id.clone(),
+            path: Some("b.txt".to_string()),
+            context: None,
+            ignore_whitespace: false,
+        })
+        .unwrap();
+    let diff = with_diff.compare.unwrap().diff.expect("compare diff");
+    assert!(diff.text.contains("+y"), "{}", diff.text);
+    assert!(diff.text.contains("+z"), "{}", diff.text);
+
+    let same = failure(session.apply(Action::Compare {
+        base: newest.clone(),
+        target: newest.clone(),
+        path: None,
+        context: None,
+        ignore_whitespace: false,
+    }));
+    assert_eq!(same.status(), 400);
+    let missing = failure(session.apply(Action::Compare {
+        base: "deadbeef".to_string(),
+        target: newest.clone(),
+        path: None,
+        context: None,
+        ignore_whitespace: false,
+    }));
+    assert_eq!(missing.status(), 400);
+
+    // A refresh keeps the comparison; a writing action drops it.
+    let refreshed = session.apply(Action::Refresh).unwrap();
+    assert!(refreshed.compare.is_some());
+    let written = session
+        .apply(Action::SetField {
+            field: FieldDto::Subject,
+            value: "still here".to_string(),
+        })
+        .unwrap();
+    assert!(written.compare.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_merge_commit_lists_first_parent_files_and_answers_a_merge_notice() {
     let dir = repository("history-merge", "main");
     git(&dir, &["checkout", "-q", "-b", "feature"]).unwrap();

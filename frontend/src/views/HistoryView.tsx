@@ -9,6 +9,7 @@ import {
   askBisectStart,
   askCherryPick,
   askUndo,
+  compareCommits,
   diffOptions,
   openReleasePreview,
   openResetDialog,
@@ -148,6 +149,11 @@ function EntryDetail({ snapshot, entry }: { snapshot: Snapshot; entry: HistoryEn
   const bisecting = bisectActive(snapshot);
   const startBlocker = bisectStartBlocker(snapshot);
   const headShort = snapshot.history.entries[0]?.short_id ?? "HEAD";
+  const compareBase = state.compareBase;
+  const isBase = compareBase === entry.id;
+  const baseEntry = compareBase
+    ? snapshot.history.entries.find((candidate) => candidate.id === compareBase) ?? null
+    : null;
 
   return (
     <section className="panel">
@@ -177,6 +183,30 @@ function EntryDetail({ snapshot, entry }: { snapshot: Snapshot; entry: HistoryEn
         >
           Diesen Commit als gut testen
         </button>
+        <button
+          type="button"
+          className={isBase ? "primary" : ""}
+          title={
+            isBase
+              ? "Dieser Commit ist als Vergleichsbasis markiert"
+              : "Diesen Commit als Basis für einen Vergleich merken"
+          }
+          onClick={() => {
+            state.compareBase = entry.id;
+            requestRender();
+          }}
+        >
+          {isBase ? "Basis ✓" : "Als Basis"}
+        </button>
+        {compareBase && !isBase ? (
+          <button
+            type="button"
+            title={`${baseEntry?.short_id ?? compareBase} mit ${entry.short_id} vergleichen`}
+            onClick={() => compareCommits(compareBase, entry.id)}
+          >
+            Mit Basis vergleichen
+          </button>
+        ) : null}
       </div>
       {entry.mark ? (
         <div className="mark">
@@ -426,6 +456,9 @@ export function HistoryView() {
   );
   const selected =
     snapshot.history.entries.find((entry) => entry.id === snapshot.history.selected) ?? null;
+  const compareBaseEntry = state.compareBase
+    ? snapshot.history.entries.find((entry) => entry.id === state.compareBase) ?? null
+    : null;
   const bisecting = bisectActive(snapshot);
 
   return (
@@ -449,6 +482,36 @@ export function HistoryView() {
             >
               Letzten Commit rückgängig
             </button>
+            {state.compareBase ? (
+              <span className="compare-bar">
+                <span className="hint">
+                  Basis: {compareBaseEntry?.short_id ?? state.compareBase} — zweiten Commit
+                  auswählen
+                </span>
+                <button
+                  type="button"
+                  className="mini"
+                  title="Aktuellen Vergleich öffnen"
+                  onClick={() => {
+                    state.view = "compare";
+                    requestRender();
+                  }}
+                >
+                  Vergleich öffnen
+                </button>
+                <button
+                  type="button"
+                  className="mini"
+                  title="Basis-Auswahl verwerfen"
+                  onClick={() => {
+                    state.compareBase = null;
+                    requestRender();
+                  }}
+                >
+                  Auswahl lösen
+                </button>
+              </span>
+            ) : null}
           </div>
           <input
             type="search"

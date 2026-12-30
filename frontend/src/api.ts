@@ -261,6 +261,15 @@ export interface BrowseDto {
   entries: BrowseEntryDto[];
 }
 
+export interface CompareDto {
+  base_id: string;
+  base_short: string;
+  target_id: string;
+  target_short: string;
+  files: CommitFileDto[];
+  diff?: DiffDto | null;
+}
+
 export interface StashDto {
   index: number;
   id: string;
@@ -387,6 +396,7 @@ export interface Snapshot {
   files: FileDto[];
   diff: DiffDto | null;
   commit: CommitDetailDto | null;
+  compare?: CompareDto | null;
   message: string | null;
   message_id: number;
   warnings: string[];
@@ -452,6 +462,14 @@ export type Action =
   | { action: "stash_pop"; index: number }
   | { action: "stash_apply"; index: number }
   | { action: "stash_drop"; index: number }
+  | {
+      action: "compare";
+      base: string;
+      target: string;
+      path?: string | null;
+      context?: number | null;
+      ignore_whitespace?: boolean;
+    }
   | {
       action: "stash_show";
       index: number;
