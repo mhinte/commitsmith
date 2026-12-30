@@ -1437,7 +1437,7 @@ fn log(root: &Path, range: &[&str], limit: Option<usize>) -> Vec<PastCommit> {
         args.push("-n");
         args.push(count.as_str());
     }
-    args.push("--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%P%x1f%b%x1e");
+    args.push("--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%P%x1f%D%x1f%b%x1e");
     args.extend_from_slice(range);
     let text = process::git(root, &args).unwrap_or_default();
     parse_log(&text)
@@ -2045,12 +2045,12 @@ pub fn parse_log(text: &str) -> Vec<PastCommit> {
         if record.trim().is_empty() {
             continue;
         }
-        let fields: Vec<&str> = record.splitn(7, '\u{1f}').collect();
-        if fields.len() != 7 {
+        let fields: Vec<&str> = record.splitn(8, '\u{1f}').collect();
+        if fields.len() != 8 {
             continue;
         }
-        let (id, short, author, date, raw, parents, body) = (
-            fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6],
+        let (id, short, author, date, raw, parents, refs, body) = (
+            fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6], fields[7],
         );
         // The whole message goes to the parser: the leading line alone cannot
         // tell a `BREAKING CHANGE:` footer, and the footer is stripped from the
@@ -2087,6 +2087,13 @@ pub fn parse_log(text: &str) -> Vec<PastCommit> {
             breaking,
             files: Vec::new(),
             merge: parents.split_whitespace().count() > 1,
+            parents: parents.split_whitespace().map(str::to_string).collect(),
+            refs: refs
+                .split(',')
+                .map(str::trim)
+                .filter(|ref_name| !ref_name.is_empty())
+                .map(str::to_string)
+                .collect(),
         });
     }
     commits
@@ -2472,6 +2479,15 @@ mod tests {
         let log = recent_commits(&dir, 10);
         assert_eq!(log.len(), 5);
         assert!(log[0].merge, "the merge commit is marked");
+        assert_eq!(log[0].parents.len(), 2, "both parents are kept");
+        assert!(
+            log[0]
+                .refs
+                .iter()
+                .any(|ref_name| ref_name.starts_with("HEAD")),
+            "the decoration names HEAD: {:?}",
+            log[0].refs
+        );
         let feat = log
             .iter()
             .find(|c| c.summary == "speed up the diff walk")

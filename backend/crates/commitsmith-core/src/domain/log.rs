@@ -115,6 +115,8 @@ mod tests {
             breaking: false,
             files: Vec::new(),
             merge: false,
+            parents: Vec::new(),
+            refs: Vec::new(),
         }
     }
 

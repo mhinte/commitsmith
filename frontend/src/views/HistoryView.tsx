@@ -2,6 +2,7 @@ import type { Basis, HistoryEntryDto, Snapshot } from "../api";
 import { DiffViewer } from "../features/diff/DiffViewer";
 import { bisectActive, bisectLockHint, bisectStartBlocker } from "../features/git/bisect";
 import { filterEntries } from "../features/history/search";
+import { layoutGraph, type GraphRow } from "../features/history/graph";
 import { entryLabel } from "../format";
 import {
   act,
@@ -17,6 +18,88 @@ import {
   setHistoryBasis,
   state,
 } from "../state/store";
+
+function GraphCell({ row, lanes }: { row: GraphRow | undefined; lanes: number }) {
+  if (!row) {
+    return null;
+  }
+  const cell = 14;
+  const height = 32;
+  const mid = height / 2;
+  const x = (lane: number) => lane * cell + cell / 2;
+  const width = Math.max(1, lanes) * cell;
+  const laneClass = (lane: number) => `lane-${lane % 6}`;
+  return (
+    <svg
+      className="commit-graph"
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      aria-hidden="true"
+    >
+      {row.passing.map((lane) => (
+        <line
+          key={`pass-${lane}`}
+          className={`graph-line ${laneClass(lane)}`}
+          x1={x(lane)}
+          y1="0"
+          x2={x(lane)}
+          y2={height}
+        />
+      ))}
+      {row.incoming.map((lane) => (
+        <g key={`in-${lane}`}>
+          <line
+            className={`graph-line ${laneClass(lane)}`}
+            x1={x(lane)}
+            y1="0"
+            x2={x(lane)}
+            y2={mid}
+          />
+          {lane !== row.lane ? (
+            <line
+              className={`graph-line ${laneClass(lane)}`}
+              x1={x(lane)}
+              y1={mid}
+              x2={x(row.lane)}
+              y2={mid}
+            />
+          ) : null}
+        </g>
+      ))}
+      {row.outgoing.map((lane, index) => (
+        <g key={`out-${lane}-${index}`}>
+          {lane !== row.lane ? (
+            <line
+              className={`graph-line ${laneClass(lane)}`}
+              x1={x(row.lane)}
+              y1={mid}
+              x2={x(lane)}
+              y2={mid}
+            />
+          ) : null}
+          <line
+            className={`graph-line ${laneClass(lane)}`}
+            x1={x(lane)}
+            y1={mid}
+            x2={x(lane)}
+            y2={height}
+          />
+        </g>
+      ))}
+      <circle
+        className={`graph-node ${laneClass(row.lane)}`}
+        cx={x(row.lane)}
+        cy={mid}
+        r="3.6"
+      />
+    </svg>
+  );
+}
+
+function refLabel(ref: string): string {
+  return ref.replace(/^HEAD -> /, "HEAD → ").replace(/^tag: /, "⚑ ");
+}
 
 function SeverityIcon({ severity }: { severity: string }) {
   return (
@@ -337,6 +420,10 @@ export function HistoryView() {
     return null;
   }
   const filtered = filterEntries(snapshot.history.entries, state.historyQuery);
+  const layout = layoutGraph(snapshot.history.entries);
+  const graphById = new Map(
+    snapshot.history.entries.map((entry, index) => [entry.id, layout.rows[index]]),
+  );
   const selected =
     snapshot.history.entries.find((entry) => entry.id === snapshot.history.selected) ?? null;
   const bisecting = bisectActive(snapshot);
@@ -377,11 +464,12 @@ export function HistoryView() {
             {filtered.map((entry) => {
               const severity = entry.mark ? entry.mark.severity : "info";
               const isSelected = snapshot.history.selected === entry.id;
+              const refs = entry.refs ?? [];
               return (
                 <button
                   key={entry.id}
                   type="button"
-                  className={`list-row${isSelected ? " selected" : ""}`}
+                  className={`list-row history-row${isSelected ? " selected" : ""}`}
                   role="option"
                   aria-selected={isSelected}
                   aria-label={
@@ -394,6 +482,7 @@ export function HistoryView() {
                     void act({ action: "history_select", id: entry.id }, { quiet: true });
                   }}
                 >
+                  <GraphCell row={graphById.get(entry.id)} lanes={layout.lanes} />
                   {entry.mark ? (
                     <span
                       className={`badge sev-${severity}`}
@@ -405,6 +494,21 @@ export function HistoryView() {
                   ) : (
                     <span className="muted">—</span>
                   )}
+                  {refs.length > 0 ? (
+                    <span className="history-refs" title={refs.join(", ")}>
+                      {refs.slice(0, 2).map((ref) => (
+                        <span
+                          key={ref}
+                          className={`badge history-ref${ref.startsWith("HEAD") ? " accent" : ""}`}
+                        >
+                          {refLabel(ref)}
+                        </span>
+                      ))}
+                      {refs.length > 2 ? (
+                        <span className="badge history-ref">+{refs.length - 2}</span>
+                      ) : null}
+                    </span>
+                  ) : null}
                   <span className="grow">{entryLabel(entry)}</span>
                   <span className="muted">{entry.date}</span>
                 </button>

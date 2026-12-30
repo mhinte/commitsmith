@@ -53,6 +53,8 @@ export interface HistoryEntryDto {
   scope: string | null;
   date: string;
   author: string;
+  parents?: string[];
+  refs?: string[];
   mark: MarkDto | null;
 }
 
