@@ -422,6 +422,17 @@
   background: var(--surface);
 }
 
+.hub-integration-row {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.hub-integration-row select {
+  min-width: 140px;
+}
+
 .hub-overview-note p {
   margin: 7px 0 0;
   color: var(--text-muted);

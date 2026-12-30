@@ -1,4 +1,5 @@
-import { useEffect, useReducer, useRef } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
+import type { Snapshot } from "./api";
 import { legacySurfaceVisible, renderLegacy } from "./legacy";
 import { openPicker } from "./features/browser/picker";
 import { discardablePaths } from "./features/files/fileList";
@@ -7,7 +8,6 @@ import { repositoryOptions, selectedRepoValue } from "./features/shell/repoSelec
 import { installTooltips } from "./features/shell/tooltip";
 import { versionLabel } from "./format";
 import { ChangesView } from "./views/ChangesView";
-import { BranchesView } from "./views/BranchesView";
 import { HistoryView } from "./views/HistoryView";
 import { CompareView } from "./views/CompareView";
 import { StashesView } from "./views/StashesView";
@@ -16,13 +16,18 @@ import {
   act,
   askAmend,
   askDiscard,
+  askRemotePush,
   boot,
   cancelAmend,
+  openBranchPreview,
   openBranchWizard,
   openCommitPreview,
+  openRebasePlan,
   openRepo,
   openSettings,
   openTokenDialog,
+  remoteFetch,
+  remotePull,
   requestRender,
   setRerender,
   setTheme,
@@ -55,12 +60,6 @@ const VIEWS: { view: View; label: string; icon: string; tip: string }[] = [
     label: "Vergleich",
     icon: "⇄",
     tip: "Zwei Commits vergleichen",
-  },
-  {
-    view: "branches",
-    label: "Branches",
-    icon: "⎇",
-    tip: "Branches, Remote und Integration",
   },
   {
     view: "stashes",
@@ -180,6 +179,7 @@ function TopBar() {
       {openRepoInfo ? (
         <>
           <select
+            id="hub-branch-select"
             className="hub-branch-select"
             aria-label="Branch wechseln"
             data-tip={openRepoInfo.path}
@@ -214,7 +214,7 @@ function TopBar() {
               ))}
           </select>
           <TipButton
-            label="＋"
+            label="+"
             ariaLabel="Neuer Branch"
             tip="Neuen Branch aus dem Schema (Typ, Ticket, Beschreibung) anlegen"
             disabled={!snapshot || state.busy > 0 || bisectActive(snapshot)}
@@ -345,6 +345,31 @@ function ActionBar() {
           </span>
         </>
       ) : null}
+      {view !== "settings" ? (
+        <span className="hub-group">
+          <TipButton
+            label="Fetch"
+            tip="Holt neue Commits und Branches vom Remote, ohne den Arbeitsbaum zu ändern"
+            icon="⇣"
+            disabled={!snapshot || state.remoteBusy || busy}
+            onClick={() => void remoteFetch()}
+          />
+          <TipButton
+            label="Pull"
+            tip="Holt den Upstream und spult den aktuellen Branch nur fast-forward weiter"
+            icon="⇅"
+            disabled={!snapshot || state.remoteBusy || busy}
+            onClick={() => void remotePull()}
+          />
+          <TipButton
+            label="Push"
+            tip="Schickt den aktuellen Branch zum Remote; nicht umkehrbar, fragt vorher nach"
+            icon="⇡"
+            disabled={!snapshot || state.remoteBusy || busy}
+            onClick={askRemotePush}
+          />
+        </span>
+      ) : null}
       <span className="hub-spacer" />
       <TipButton
         label="Laden"
@@ -353,6 +378,74 @@ function ActionBar() {
         disabled={!snapshot || busy}
         onClick={() => void act({ action: "refresh" })}
       />
+    </div>
+  );
+}
+
+function BranchIntegration({ snapshot }: { snapshot: Snapshot }) {
+  const head = snapshot.branches.find((branch) => branch.head) ?? null;
+  const targets = snapshot.branches.filter((branch) => !branch.remote && !branch.head);
+  const [target, setTarget] = useState("");
+  const valid = targets.some((branch) => branch.name === target)
+    ? target
+    : (targets[0]?.name ?? "");
+  const bisecting = bisectActive(snapshot);
+  const blocked =
+    snapshot.operation != null ||
+    snapshot.conflict != null ||
+    bisecting ||
+    state.busy > 0 ||
+    state.remoteBusy;
+  const current = head?.name ?? snapshot.repo?.branch ?? "HEAD";
+  return (
+    <div className="hub-overview-note hub-integration">
+      <span className="hub-card-label">Branch-Integration</span>
+      {targets.length === 0 ? (
+        <p className="hint">Kein anderer lokaler Branch vorhanden.</p>
+      ) : (
+        <div className="row hub-integration-row">
+          <label htmlFor="integration-target">Ziel</label>
+          <select
+            id="integration-target"
+            value={valid}
+            onChange={(event) => setTarget(event.target.value)}
+            disabled={blocked}
+          >
+            {targets.map((branch) => (
+              <option key={branch.name} value={branch.name}>
+                {branch.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="mini"
+            disabled={blocked}
+            title={`${valid} in ${current} mergen — mit Vorschau`}
+            onClick={() => openBranchPreview("merge", valid)}
+          >
+            Merge
+          </button>
+          <button
+            type="button"
+            className="mini"
+            disabled={blocked}
+            title={`${current} auf ${valid} rebasen — mit Vorschau`}
+            onClick={() => openBranchPreview("rebase", valid)}
+          >
+            Rebase
+          </button>
+          <button
+            type="button"
+            className="mini"
+            disabled={blocked}
+            title={`Commits beim Rebase auf ${valid} einzeln wählen: pick, reword, squash oder drop`}
+            onClick={() => openRebasePlan(valid)}
+          >
+            Interaktiv…
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -384,7 +477,11 @@ function Overview() {
             {staged} gestaged · {changed - staged} offen
           </span>
         </button>
-        <button type="button" className="hub-card" onClick={() => openView("branches")}>
+        <button
+          type="button"
+          className="hub-card"
+          onClick={() => document.getElementById("hub-branch-select")?.focus()}
+        >
           <span className="hub-card-label">Branch</span>
           <strong className="hub-card-branch">{snapshot.repo?.branch ?? "—"}</strong>
           <span className="hub-card-sub">{sync} gegenüber Remote</span>
@@ -410,11 +507,12 @@ function Overview() {
           Arbeitsbaum ist ruhig — keine laufende Operation.
         </div>
       )}
+      <BranchIntegration snapshot={snapshot} />
       <div className="hub-overview-note">
         <span className="hub-card-label">Nächste Schritte</span>
         <p>
           Aktionen liegen jetzt immer über der Arbeitsfläche: links die Änderungen, oben die
-          Werkzeuge. Als Nächstes folgen Hunk-Staging, Rebase und Worktrees.
+          Werkzeuge. Als Nächstes folgen Worktrees und die Browser-Navigation.
         </p>
       </div>
     </section>
@@ -482,7 +580,6 @@ export default function App() {
         {state.view === "commit" ? <ChangesView /> : null}
         {state.view === "history" ? <HistoryView /> : null}
         {state.view === "compare" ? <CompareView /> : null}
-        {state.view === "branches" ? <BranchesView /> : null}
         {state.view === "stashes" ? <StashesView /> : null}
         {state.view === "settings" ? <SettingsView /> : null}
       </div>

@@ -118,11 +118,14 @@ Kleinere Punkte direkt erledigt, größere in L4–L7 bzw. hier eingeplant.
   Schaltflächen, größere Grid-Spalte, auch Seite-an-Seite).
 - [x] Branches-Dropdown neben dem Repo mit Branch-Liste und „Neuer Branch“;
   Branches-Ansicht hat keinen eigenen Anlegen-Knopf mehr.
-- [ ] Danach prüfen, ob die separate Branches-Ansicht entfallen kann
-  (Remote/Integration/Stashes vorher sinnvoll verteilen).
-- [x] Übersicht: Stash-Karte öffnet die Stashes-Ansicht statt Branches.
-- [ ] „Vorlage aus der History“ beschleunigen (Reuse-Aktion und Formular-Update;
-  Aktion läuft jetzt ohne blockierendes Overlay).
+- [x] Separate Branches-Ansicht entfernt: Branch-Wechsel und Anlegen im
+  Topbar-Dropdown, Fetch/Pull/Push in der Aktionsleiste, Merge/Rebase/
+  Interaktiv in der Übersicht; Stash-Karte war bereits doppelt und entfällt.
+- [x] „Vorlage aus der History“ beschleunigt: Aktion ohne blockierendes
+  Overlay, History-Cache im Server; lokale Messung ~30 ms statt ~48 ms.
+- [x] Topbar-/Unterseiten-Redundanz bereinigt: Branches-Ansicht und doppelte
+  Stash-/Branch-Anlegen-Wege entfernt; Dateiaktionen bleiben bewusst
+  granulär pro Datei.
 - [x] Typwechsel im Commit-Formular ohne Gedenksekunde: Formular und Vorschau
   werden sofort optimistisch aktualisiert, Serverantwort korrigiert danach.
 - [x] Commit-Auswahl: Auswahl wird sofort markiert; History-DTOs werden im
