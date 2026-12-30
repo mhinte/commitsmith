@@ -56,7 +56,9 @@ Vite, Reihenfolge L0 → L1 → L2 → L3 → L4 → L5 → L6 → L7.
 
 ### L4 · Hunk-/Zeilen-Staging
 
-- [ ] Hunk- und Zeilenaktionen im Diff-Arbeitsplatz mit Fokusmodus.
+- [x] Hunk- und Zeilenaktionen im Diff-Arbeitsplatz mit Fokusmodus:
+  Hunk/Zeilen stagen und unstagen (Mehrfachauswahl, Index-/Arbeitsbaum-Umschalter
+  bei teilweise gestagten Dateien), Diff-Fokusmodus per Button/Esc.
 
 ### L5 · Merge-Konflikt-Zauberstab
 
@@ -97,7 +99,7 @@ Kleinere Punkte direkt erledigt, größere in L4–L7 bzw. hier eingeplant.
 - [x] Performance: Legacy-Host wird ohne Dialog/Banner nicht mehr pro Render
   neu gebaut; History-Graph/Layout werden über Commit-IDs memoisiert,
   Zeilen nutzen `content-visibility: auto`.
-- [ ] L4 Hunk-/Zeilen-Staging (eigener Arbeitsblock).
+- [x] L4 Hunk-/Zeilen-Staging mit Fokusmodus (erledigt).
 - [ ] L5 Merge-Konflikt-Zauberstab (eigener Arbeitsblock).
 - [ ] L6 Interaktiver Rebase (eigener Arbeitsblock).
 - [ ] L7 Worktrees (eigener Arbeitsblock).

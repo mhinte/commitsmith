@@ -442,13 +442,55 @@ function FilesPanel({ snapshot }: { snapshot: Snapshot }) {
 
 function DiffPanel({ snapshot }: { snapshot: Snapshot }) {
   const diff = snapshot.diff;
-  const origin = diff ? (snapshot.files.find((file) => file.path === diff.path)?.origin ?? null) : null;
+  const file = diff ? (snapshot.files.find((entry) => entry.path === diff.path) ?? null) : null;
+  const origin = file?.origin ?? null;
+  const canSelect =
+    file !== null &&
+    snapshot.conflict == null &&
+    !bisectActive(snapshot) &&
+    !state.diffIgnoreWhitespace;
+  const stageMode = !canSelect || diff === null
+    ? null
+    : diff.staged
+      ? file.index !== null
+        ? "unstage"
+        : null
+      : file.worktree !== null && file.worktree !== "untracked"
+        ? "stage"
+        : null;
   return (
     <section className="panel diff-panel">
       <h2>{diff ? `Diff · ${diff.path} (${diff.staged ? "index" : "worktree"})` : "Diff"}</h2>
+      {diff && file && file.index !== null && file.worktree !== null ? (
+        <div className="row diff-scope">
+          <button
+            type="button"
+            className="mini"
+            title={
+              diff.staged
+                ? "Den noch nicht gestagten Teil im Arbeitsbaum anzeigen"
+                : "Den gestagten Teil im Index anzeigen"
+            }
+            onClick={() => {
+              state.diffCollapsed = false;
+              void act(
+                {
+                  action: "diff",
+                  path: diff.path,
+                  staged: !diff.staged,
+                  ...diffOptions(),
+                },
+                { quiet: true },
+              );
+            }}
+          >
+            {diff.staged ? "Arbeitsbaum anzeigen" : "Index anzeigen"}
+          </button>
+        </div>
+      ) : null}
       {state.busy > 0 ? <div className="loading-bar">lade …</div> : null}
       {diff ? (
-        <DiffViewer diff={diff} origin={origin} />
+        <DiffViewer diff={diff} origin={origin} stageMode={stageMode} />
       ) : (
         <div className="empty">Datei anklicken, um den Diff zu laden</div>
       )}

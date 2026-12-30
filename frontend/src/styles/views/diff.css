@@ -69,17 +69,87 @@
 }
 
 .diff-hunk {
-  padding: 2px var(--space-2);
   background: var(--diff-hunk-bg);
   color: var(--text-muted);
+}
+
+.diff-hunk-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 3px var(--space-2);
   white-space: pre;
+}
+
+.diff-hunk-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hunk-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  white-space: normal;
+}
+
+.diff-stage-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.diff-stage-hint.disabled {
+  color: var(--warn);
+}
+
+.diff-scope {
+  margin-bottom: var(--space-2);
 }
 
 .diff-row {
   display: grid;
-  grid-template-columns: 5ch 5ch 2ch 1fr;
+  grid-template-columns: 2.2ch 5ch 5ch 2ch 1fr;
   white-space: pre;
   tab-size: 4;
+}
+
+.line-pick,
+.line-pick-space {
+  width: 1.8ch;
+  height: 1.8ch;
+  align-self: center;
+  justify-self: center;
+}
+
+.line-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--on-accent);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.line-pick:hover {
+  border-color: var(--accent);
+}
+
+.line-pick.on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.diff-row.picked,
+.diff-cell.picked {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .diff-row.meta {
@@ -114,7 +184,7 @@
 
 .diff-cell {
   display: grid;
-  grid-template-columns: 5ch 2ch max-content;
+  grid-template-columns: 2.2ch 5ch 2ch max-content;
   min-width: 0;
   white-space: pre;
   tab-size: 4;
@@ -171,6 +241,21 @@
   padding-right: var(--space-2);
   tab-size: 4;
   white-space: pre;
+}
+
+.diff-viewer.focus-mode {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  padding: 16px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.diff-viewer.focus-mode .diff-body {
+  max-height: none;
+  flex: 1;
+  min-height: 0;
 }
 
 .diff-notice {

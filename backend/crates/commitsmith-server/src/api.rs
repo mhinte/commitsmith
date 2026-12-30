@@ -164,6 +164,24 @@ pub enum Action {
     Stage { paths: Vec<String> },
     /// Take the given paths back out of the index.
     Unstage { paths: Vec<String> },
+    /// Stage the selected changed lines of one hunk (empty `lines` = whole hunk).
+    StageSelection {
+        path: String,
+        hunk: usize,
+        #[serde(default)]
+        lines: Vec<usize>,
+        #[serde(default)]
+        context: Option<u32>,
+    },
+    /// Unstage the selected changed lines of one hunk (empty `lines` = whole hunk).
+    UnstageSelection {
+        path: String,
+        hunk: usize,
+        #[serde(default)]
+        lines: Vec<usize>,
+        #[serde(default)]
+        context: Option<u32>,
+    },
     /// Discard the work-tree changes of the given files; the index stays.
     Revert { paths: Vec<String> },
     /// Build a branch name from the wizard's fields without changing anything.

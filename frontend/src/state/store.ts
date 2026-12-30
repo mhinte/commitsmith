@@ -488,6 +488,8 @@ function actionLabel(action: Action): string {
     case "commit": return "Commit wird erstellt …";
     case "stage": return "Änderungen werden gestaged …";
     case "unstage": return "Änderungen werden unstaged …";
+    case "stage_selection": return "Auswahl wird gestaged …";
+    case "unstage_selection": return "Auswahl wird unstaged …";
     case "create_branch": return "Branch wird angelegt …";
     case "stash_push": return "Stash wird angelegt …";
     case "stash_apply": return "Stash wird angewendet …";
