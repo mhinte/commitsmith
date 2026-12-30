@@ -1593,6 +1593,120 @@ export function saveConflictText(path: string, text: string): void {
   });
 }
 
+/** Ask the conflict magic wand for a three-way preview of the open path. */
+export function previewConflictMagic(path: string): void {
+  const dialog = state.conflictDialog;
+  if (!dialog || dialog.path !== path || state.busy > 0) {
+    return;
+  }
+  conflictSeq += 1;
+  const mySeq = conflictSeq;
+  state.conflictDialog = { ...dialog, error: null };
+  requestRender();
+  void enqueue(async () => {
+    if (mySeq !== conflictSeq || state.conflictDialog === null) {
+      return;
+    }
+    actionActive = true;
+    state.busy += 1;
+    requestRender();
+    try {
+      const answered = await api.action({ action: "conflict_magic_preview", path });
+      if (mySeq !== conflictSeq || state.conflictDialog === null) {
+        return;
+      }
+      state.snapshot = answered;
+      state.chosenRepo = answered.repo?.path ?? state.chosenRepo;
+      observeSnapshot(answered, false);
+      state.error = null;
+      state.needsToken = false;
+      state.conflictDialog = { path, loading: false, error: null };
+      state.pendingFocus = "conflict:magic";
+    } catch (error) {
+      if (mySeq === conflictSeq && state.conflictDialog !== null) {
+        state.conflictDialog = { ...state.conflictDialog, error: messageOf(error) };
+      }
+      recordError(error);
+    } finally {
+      actionActive = false;
+      state.busy -= 1;
+      requestRender();
+    }
+  });
+}
+
+/**
+ * Apply the magic-wand result. A clean merge is staged and the modal moves to
+ * the next conflict; a partial merge writes the work tree only and keeps the
+ * modal open so the remaining marker block stays a human decision.
+ */
+export function applyConflictMagic(path: string): void {
+  const dialog = state.conflictDialog;
+  if (!dialog || dialog.path !== path || state.busy > 0) {
+    return;
+  }
+  state.conflictDialog = { ...dialog, error: null };
+  conflictSeq += 1;
+  const mySeq = conflictSeq;
+  requestRender();
+  void enqueue(async () => {
+    if (mySeq !== conflictSeq || state.conflictDialog === null) {
+      return;
+    }
+    actionActive = true;
+    state.busy += 1;
+    requestRender();
+    try {
+      const answered = await api.action({ action: "conflict_magic_apply", path });
+      if (mySeq !== conflictSeq || state.conflictDialog === null) {
+        return;
+      }
+      const partial = answered.conflict_magic?.status === "conflicts";
+      const next = partial ? path : nextConflictPath(conflictPaths(answered), path);
+      state.snapshot = answered;
+      state.chosenRepo = answered.repo?.path ?? state.chosenRepo;
+      observeSnapshot(answered, false);
+      state.error = null;
+      state.needsToken = false;
+      if (next === path) {
+        state.conflictDialog = { path, loading: false, error: null };
+        state.pendingFocus = "conflict:magic";
+      } else if (next) {
+        const opened = await api.action({ action: "conflict_open", path: next });
+        state.snapshot = opened;
+        state.chosenRepo = opened.repo?.path ?? state.chosenRepo;
+        observeSnapshot(opened, false);
+        state.conflictDraft = null;
+        state.conflictDialog = { path: next, loading: false, error: null };
+        state.pendingFocus = "conflict:ours";
+      } else {
+        conflictSeq += 1;
+        const returnFocus = state.conflictReturnFocus;
+        state.conflictDialog = null;
+        state.conflictReturnFocus = null;
+        state.conflictDraft = null;
+        const fallback = answered.operation?.can_continue
+          ? "operation:continue"
+          : answered.operation
+            ? "operation:abort"
+            : answered.conflict
+              ? "conflict:continue"
+              : `nav:${state.view}`;
+        state.pendingFocus = returnFocus && focusTargetExists(returnFocus) ? returnFocus : fallback;
+      }
+    } catch (error) {
+      if (mySeq === conflictSeq && state.conflictDialog !== null) {
+        state.conflictDialog = { ...state.conflictDialog, error: messageOf(error) };
+      }
+      recordError(error);
+    } finally {
+      actionActive = false;
+      state.busy -= 1;
+      requestRender();
+    }
+  });
+}
+
 /**
  * True while the store's own queued request runs (`act`, the conflict modal's
  * open/resolve/save). While it runs the controls of the page and the modal are

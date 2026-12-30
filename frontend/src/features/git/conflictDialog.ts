@@ -7,7 +7,9 @@ import type { ConflictFileDto, Snapshot } from "../../api";
 import { modal } from "../../components/modal";
 import { h } from "../../dom";
 import {
+  applyConflictMagic,
   closeConflictDialog,
+  previewConflictMagic,
   resolveConflict,
   saveConflictText,
   state,
@@ -114,6 +116,107 @@ function conflictBody(file: ConflictFileDto | null): (Node | null)[] {
   return [panes, base];
 }
 
+/** The magic wand: preview safe regions, apply only what is safe. */
+function magicSection(file: ConflictFileDto | null, path: string, busy: boolean): HTMLElement | null {
+  if (!file || file.binary || file.too_large) {
+    return null;
+  }
+  const magic =
+    state.snapshot?.conflict_magic && state.snapshot.conflict_magic.path === path
+      ? state.snapshot.conflict_magic
+      : null;
+  const children: (Node | null)[] = [
+    h(
+      "div",
+      { class: "row conflict-magic-head" },
+      h("strong", {}, "Zauberstab"),
+      h(
+        "span",
+        { class: "hint grow" },
+        "Sichere 3-Wege-Auflösung: eine Seite unverändert, gleiche Änderungen und nicht überlappende Stellen. Es wird nie automatisch committet.",
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "mini",
+          "data-focus": "conflict:magic",
+          disabled: busy,
+          title: "Sichere Teile der drei Fassungen zusammenführen und als Vorschau zeigen",
+          onclick: () => previewConflictMagic(path),
+        },
+        "Vorschau",
+      ),
+    ),
+  ];
+  if (magic) {
+    if (magic.status === "blocked") {
+      children.push(
+        h("div", { class: "banner warning", role: "status" }, magic.reason ?? "Manuell auflösen."),
+      );
+    } else if (magic.status === "clean") {
+      children.push(
+        h(
+          "div",
+          { class: "conflict-magic-status ok", role: "status" },
+          "Vollständig sicher lösbar — keine überlappenden Änderungen.",
+        ),
+      );
+    } else {
+      children.push(
+        h(
+          "div",
+          { class: "conflict-magic-status warn", role: "status" },
+          `${magic.conflicts} Konflikt${magic.conflicts === 1 ? "" : "e"} überlappen — sichere Teile können übernommen werden, der Rest bleibt manuell.`,
+        ),
+      );
+    }
+    if (magic.text) {
+      children.push(
+        h(
+          "details",
+          { class: "conflict-base" },
+          h(
+            "summary",
+            {},
+            magic.status === "clean"
+              ? "Vorschau der Auflösung"
+              : "Vorschau (mit verbleibenden Konfliktmarkern)",
+          ),
+          h("pre", { class: "conflict-pane-text", tabindex: "0" }, magic.text),
+        ),
+      );
+    }
+    if (magic.can_apply) {
+      children.push(
+        h(
+          "div",
+          { class: "row" },
+          h(
+            "span",
+            { class: "hint grow" },
+            magic.status === "clean"
+              ? "Wird gestaged — du entscheidest anschließend über Fortsetzen oder Abbrechen."
+              : "Schreibt nur den Arbeitsbaum; der Index bleibt unverändert, die Datei bleibt offen.",
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "mini primary",
+              disabled: busy,
+              "data-focus": "conflict:magic-apply",
+              onclick: () => applyConflictMagic(path),
+            },
+            magic.status === "clean" ? "Auflösung anwenden" : "Sichere Teile übernehmen",
+          ),
+        ),
+      );
+    }
+  }
+  return h("section", { class: "conflict-magic", "aria-label": "Zauberstab" }, ...children);
+}
+
 function editor(file: ConflictFileDto | null, path: string, busy: boolean): HTMLElement | null {
   if (!file || file.binary || file.too_large) {
     return null;
@@ -188,6 +291,7 @@ export function conflictDialog(): HTMLElement {
       dialog?.error ? h("div", { class: "banner error", role: "alert" }, dialog.error) : null,
       rebaseHint,
       ...conflictBody(file),
+      magicSection(file, path, busy),
       editor(file, path, busy),
       h(
         "div",

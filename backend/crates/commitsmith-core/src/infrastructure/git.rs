@@ -182,6 +182,49 @@ pub fn conflict_stages(root: &Path, path: &str) -> ConflictStages {
     crate::domain::conflict::parse_stages(&output, path)
 }
 
+/// The clean output of `git merge-file`: merged text and the number of
+/// conflict regions left (0 means the whole file is safe to apply).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreeWayMerge {
+    pub text: String,
+    pub conflicts: u32,
+}
+
+/// Three-way merge of the index blobs of one conflicted path. git's own
+/// merge engine handles the safe parts; overlapping changes stay as conflict
+/// markers and are counted, never forced.
+pub fn merge_file(
+    root: &Path,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+) -> Result<ThreeWayMerge, GitError> {
+    let output = process::run(
+        Some(root),
+        &[
+            "merge-file",
+            "-p",
+            "--object-id",
+            "--marker-size=7",
+            ours,
+            base,
+            theirs,
+        ],
+        &[],
+    )?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    match output.status.code() {
+        Some(code) if code >= 0 => Ok(ThreeWayMerge {
+            text,
+            conflicts: code as u32,
+        }),
+        _ => Err(GitError::invalid_state(format!(
+            "git merge-file failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
 /// A guard for every helper that writes to the index or the work tree: only a
 /// relative path of plain names is ever handed to git or joined to a root.
 fn stage_path(path: &str) -> Result<(), GitError> {

@@ -32,8 +32,8 @@ use commitsmith_core::infrastructure::git::{self, CommitFailure};
 use crate::api::{
     self, Action, BasisDto, BasisState, BisectCommitDto, BisectDto, BranchPreviewDto,
     CommitDetailDto, CommitFileDto, CompareDto, ConfigDto, ConflictDto, ConflictFileDto,
-    ConflictFileViewDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto, MergePreviewDto,
-    OperationDto, PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto,
+    ConflictFileViewDto, ConflictMagicDto, DiffDto, FormDto, HistoryDto, HistoryEntryDto, IssueDto,
+    MergePreviewDto, OperationDto, PlanDto, PreviewCommitDto, ReflogEntryDto, RepoDto, SettingsDto,
     SettingsEditableDto, SettingsPatchDto, SettingsValuesDto, Snapshot, StashDetailDto, StashDto,
     TypeDto,
 };
@@ -153,6 +153,8 @@ pub struct Session {
     /// soon as the path is no longer unmerged.
     conflict_open: Option<String>,
     conflict_text: Option<String>,
+    /// The latest magic-wand preview, tied to the open conflict path.
+    conflict_magic: Option<ConflictMagicDto>,
 }
 
 impl Session {
@@ -238,6 +240,7 @@ impl Session {
             preview: None,
             conflict_open: None,
             conflict_text: None,
+            conflict_magic: None,
         };
         session.reload_history();
         session.rebuild_plan(Basis::Auto, false);
@@ -454,6 +457,7 @@ impl Session {
                 steps_left: state.steps_left,
                 first_bad: state.first_bad.as_ref().map(bisect_commit_dto),
             }),
+            conflict_magic: self.conflict_magic.clone(),
             conflict_file: self.conflict_file_view(),
             preview: self.preview.as_ref().map(|preview| MergePreviewDto {
                 kind: preview.kind.clone(),
@@ -700,6 +704,7 @@ impl Session {
                 | Action::HistoryBasis { .. }
                 | Action::StashShow { .. }
                 | Action::Compare { .. }
+                | Action::ConflictMagicPreview { .. }
         );
         let keeps_compare = keeps_preview || matches!(&action, Action::Refresh);
         match self.run(action) {
@@ -1341,6 +1346,8 @@ impl Session {
             Action::OperationAbort => self.abort_operation(),
             Action::ConflictOpen { path } => self.conflict_open(&path),
             Action::ConflictResolve { path, choice } => self.conflict_resolve(&path, &choice),
+            Action::ConflictMagicPreview { path } => self.conflict_magic_preview(&path),
+            Action::ConflictMagicApply { path } => self.conflict_magic_apply(&path),
             Action::ConflictSave { path, text } => self.conflict_save(&path, text),
             Action::Stage { paths } => self.change_index(&paths, true),
             Action::Unstage { paths } => self.change_index(&paths, false),
@@ -2008,6 +2015,122 @@ impl Session {
         }
         self.conflict_open = Some(path.to_string());
         self.conflict_text = None;
+        self.conflict_magic = None;
+        Ok(())
+    }
+
+    /// Builds the magic-wand preview for one unmerged path. Only a clean
+    /// three-way merge is applicable; overlapping regions stay manual.
+    fn conflict_magic_dto(&self, path: &str) -> Result<ConflictMagicDto, Failure> {
+        if !git::safe_change_path(path) {
+            return Err(Failure::bad_request(format!(
+                "`{path}` is not a relative path inside the repository"
+            )));
+        }
+        if !self.is_unmerged(path) {
+            return Err(Failure::bad_request(format!(
+                "`{path}` is not a conflicted path"
+            )));
+        }
+        let blocked = |reason: &str| ConflictMagicDto {
+            path: path.to_string(),
+            status: "blocked".to_string(),
+            can_apply: false,
+            text: None,
+            conflicts: 0,
+            reason: Some(reason.to_string()),
+        };
+        let (binary, too_large, _) = self.worktree_flags(path);
+        if binary {
+            return Ok(blocked(BINARY_MESSAGE));
+        }
+        if too_large {
+            return Ok(blocked(
+                "file is larger than 2 MiB and cannot be merged in the browser",
+            ));
+        }
+        let stages = git::conflict_stages(&self.root, path);
+        if stages.mode == "120000" {
+            return Ok(blocked(
+                "symlink conflicts must be resolved outside the browser",
+            ));
+        }
+        let (Some(base), Some(ours), Some(theirs)) = (
+            stages.base.as_deref(),
+            stages.ours.as_deref(),
+            stages.theirs.as_deref(),
+        ) else {
+            return Ok(blocked(
+                "add/delete or delete/modify conflicts need a manual decision",
+            ));
+        };
+        for sha in [base, ours, theirs] {
+            match self.side_content(Some(sha)) {
+                Some(ContentView::Text { .. }) => {}
+                Some(ContentView::Binary) => return Ok(blocked(BINARY_MESSAGE)),
+                Some(ContentView::TooLarge) => {
+                    return Ok(blocked(
+                        "file is larger than 2 MiB and cannot be merged in the browser",
+                    ));
+                }
+                None => return Ok(blocked("a conflict side could not be read")),
+            }
+        }
+        let merged = match git::merge_file(&self.root, base, ours, theirs) {
+            Ok(merged) => merged,
+            Err(error) => return Ok(blocked(&error.reason())),
+        };
+        Ok(ConflictMagicDto {
+            path: path.to_string(),
+            status: if merged.conflicts == 0 {
+                "clean".to_string()
+            } else {
+                "conflicts".to_string()
+            },
+            // Even with remaining conflicts the safe regions can be applied
+            // to the work tree; the file stays unmerged until a human stages it.
+            can_apply: true,
+            text: Some(merged.text),
+            conflicts: merged.conflicts,
+            reason: None,
+        })
+    }
+
+    fn conflict_magic_preview(&mut self, path: &str) -> Result<(), Failure> {
+        self.conflict_magic = Some(self.conflict_magic_dto(path)?);
+        Ok(())
+    }
+
+    /// Applies a clean magic-wand merge and stages it. Never commits and never
+    /// forces overlapping conflict regions; leaves continue/abort to the user.
+    fn conflict_magic_apply(&mut self, path: &str) -> Result<(), Failure> {
+        let dto = self.conflict_magic_dto(path)?;
+        if !dto.can_apply {
+            return Err(Failure::conflict(dto.reason.unwrap_or_else(|| {
+                "the conflict is not fully resolvable by the magic wand".to_string()
+            })));
+        }
+        let text = dto
+            .text
+            .clone()
+            .ok_or_else(|| Failure::conflict("the magic wand produced no text"))?;
+        if dto.conflicts > 0 {
+            // Safe regions go into the work tree, leftover markers stay. The
+            // index is deliberately untouched, so the file is still unmerged.
+            self.conflict_save(path, text)?;
+            self.conflict_magic = Some(dto.clone());
+            self.note(format!(
+                "{path}: sichere Teile übernommen — {} Konflikt(e) bleiben",
+                dto.conflicts
+            ));
+            return Ok(());
+        }
+        git::stage_content(&self.root, path, Some(&text)).map_err(git_failure)?;
+        self.conflict_open = None;
+        self.conflict_text = None;
+        self.conflict_magic = None;
+        self.after_conflict_change();
+        self.note(format!("{path}: vom Zauberstab gelöst und gestaged"));
         Ok(())
     }
 
@@ -2096,6 +2219,7 @@ impl Session {
             .map_err(|error| Failure::internal(format!("cannot write {path}: {error}")))?;
         self.conflict_open = Some(path.to_string());
         self.conflict_text = Some(text);
+        self.conflict_magic = None;
         self.refresh_workspace();
         Ok(())
     }
@@ -2105,6 +2229,7 @@ impl Session {
     fn after_conflict_change(&mut self) {
         self.refresh_workspace();
         self.diff = None;
+        self.conflict_magic = None;
     }
 
     /// `operation_abort`: aborts the open merge or rebase.

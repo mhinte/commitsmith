@@ -302,6 +302,10 @@ pub enum Action {
     ConflictOpen { path: String },
     /// Stage one side of an unmerged path: `ours`, `theirs` or `both`.
     ConflictResolve { path: String, choice: String },
+    /// Ask the conflict magic wand for a safe three-way merge preview.
+    ConflictMagicPreview { path: String },
+    /// Apply the safe magic-wand merge, stage it, and stop there (no commit).
+    ConflictMagicApply { path: String },
     /// Write the edited text to the work tree of an unmerged path (no staging).
     ConflictSave { path: String, text: String },
 }
@@ -839,6 +843,22 @@ pub struct ConflictFileDto {
     pub too_large: bool,
 }
 
+/// A safe three-way merge preview from the conflict magic wand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictMagicDto {
+    pub path: String,
+    /// `clean`, `conflicts` or `blocked`.
+    pub status: String,
+    pub can_apply: bool,
+    /// Merged text (with conflict markers when `status == "conflicts"`).
+    pub text: Option<String>,
+    /// Number of overlapping/conflicting regions left for a human.
+    #[serde(default)]
+    pub conflicts: u32,
+    /// Why the wand cannot be used (binary, symlink, deletion, …).
+    pub reason: Option<String>,
+}
+
 /// The open conflict modal: one unmerged path with its sides and the raw
 /// work-tree text (markers included). `text` is `None` for a deleted side or
 /// when the file cannot be shown (binary, too large).
@@ -986,6 +1006,9 @@ pub struct Snapshot {
     /// The last merge/rebase preview; cleared by any mutating action.
     #[serde(default)]
     pub preview: Option<MergePreviewDto>,
+    /// The magic-wand preview for the open conflict path, if asked for.
+    #[serde(default)]
+    pub conflict_magic: Option<ConflictMagicDto>,
     /// The unmerged path `conflict_open` loaded for the conflict modal: its
     /// three sides plus the work-tree text as edited by `conflict_save`.
     #[serde(default)]
@@ -1437,6 +1460,7 @@ mod tests {
                 conflicts: vec!["a.txt".to_string()],
                 can_execute: false,
             }),
+            conflict_magic: None,
             conflict_file: Some(ConflictFileViewDto {
                 path: "a.txt".to_string(),
                 base: Some("base\n".to_string()),
