@@ -549,6 +549,13 @@ export function HistoryView() {
                   }
                   onClick={() => {
                     state.diffCollapsed = false;
+                    if (state.snapshot) {
+                      state.snapshot = {
+                        ...state.snapshot,
+                        history: { ...state.snapshot.history, selected: entry.id },
+                      };
+                      requestRender();
+                    }
                     void act({ action: "history_select", id: entry.id }, { quiet: true });
                   }}
                 >

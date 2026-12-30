@@ -64,6 +64,18 @@
   font-size: 12.5px;
 }
 
+.hub-branch-select {
+  min-width: 150px;
+  max-width: 240px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
 .hub-branch {
   display: inline-flex;
   align-items: center;

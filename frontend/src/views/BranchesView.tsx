@@ -9,7 +9,6 @@ import {
   askStashDrop,
   cancelRebasePlan,
   openBranchPreview,
-  openBranchWizard,
   openRebasePlan,
   pushStash,
   remoteFetch,
@@ -391,7 +390,6 @@ export function BranchesView() {
     null;
   const local = snapshot.branches.filter((branch) => !branch.remote);
   const remote = snapshot.branches.filter((branch) => branch.remote);
-  const bisecting = bisectActive(snapshot);
 
   const select = (name: string) => {
     state.selectedBranch = name;
@@ -427,17 +425,6 @@ export function BranchesView() {
               </>
             ) : null}
             {snapshot.branches.length === 0 ? <div className="empty">keine Branches</div> : null}
-          </div>
-          <div className="row create-row">
-            <button
-              type="button"
-              className="primary"
-              disabled={bisecting}
-              title={bisectLockHint("Branch aus Typ, Ticket und Beschreibung anlegen", bisecting)}
-              onClick={openBranchWizard}
-            >
-              Neuer Branch…
-            </button>
           </div>
         </section>
         <div className="branches-side">

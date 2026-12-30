@@ -114,19 +114,22 @@ Kleinere Punkte direkt erledigt, größere in L4–L7 bzw. hier eingeplant.
 
 ## Hub-Findings (2)
 
-- [ ] Zeilen-Stage-Checkboxen größer und besser treffbar machen (Hit-Area,
-  Fokus-/Aktivzustand, auch Seite-an-Seite).
-- [ ] Branches-Dropdown neben dem Repo mit Branch-Liste und „Neuer Branch“;
-  danach prüfen, ob die separate Branches-Ansicht entfallen kann
+- [x] Zeilen-Stage-Checkboxen größer und besser treffbar machen (22-px-
+  Schaltflächen, größere Grid-Spalte, auch Seite-an-Seite).
+- [x] Branches-Dropdown neben dem Repo mit Branch-Liste und „Neuer Branch“;
+  Branches-Ansicht hat keinen eigenen Anlegen-Knopf mehr.
+- [ ] Danach prüfen, ob die separate Branches-Ansicht entfallen kann
   (Remote/Integration/Stashes vorher sinnvoll verteilen).
-- [ ] Übersicht: Stash-Karte öffnet die Stashes-Ansicht statt Branches.
-- [ ] „Vorlage aus der History“ beschleunigen (Reuse-Aktion und Formular-Update).
-- [ ] Typwechsel im Commit-Formular ohne Gedenksekunde: Vorschau und Befunde
-  sofort aktualisieren, Serverantwort nicht abwarten müssen.
-- [ ] Commit-Auswahl weiter beschleunigen: Leseaktionen schlanker machen
-  (nicht unnötig den ganzen Snapshot übertragen/neu rendern).
+- [x] Übersicht: Stash-Karte öffnet die Stashes-Ansicht statt Branches.
+- [ ] „Vorlage aus der History“ beschleunigen (Reuse-Aktion und Formular-Update;
+  Aktion läuft jetzt ohne blockierendes Overlay).
+- [x] Typwechsel im Commit-Formular ohne Gedenksekunde: Formular und Vorschau
+  werden sofort optimistisch aktualisiert, Serverantwort korrigiert danach.
+- [x] Commit-Auswahl: Auswahl wird sofort markiert; History-DTOs werden im
+  Server gecacht statt pro Snapshot neu geprüft/serialisiert.
 - [ ] Aktionsleiste/Buttons in der Topbar behalten, aber gleiche Funktionen in
-  Unterseiten entfernen (Audit: Dateiaktionen, Dialoge, Doppelungen).
+  Unterseiten entfernen (Audit: Dateiaktionen, Dialoge, Doppelungen; erste
+  Doppelung „Neuer Branch“ ist entfernt).
 - [ ] Echte Navigation mit Browser-History-API: Ansicht/Repo in der URL,
   Maus-Zurück/Vorwärts und Browser-Zurück funktionieren, ohne Zustand zu
   verlieren (größerer Umbau, eigener Arbeitsblock).

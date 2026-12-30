@@ -110,15 +110,15 @@
 
 .diff-row {
   display: grid;
-  grid-template-columns: 2.2ch 5ch 5ch 2ch 1fr;
+  grid-template-columns: 3ch 5ch 5ch 2ch 1fr;
   white-space: pre;
   tab-size: 4;
 }
 
 .line-pick,
 .line-pick-space {
-  width: 1.8ch;
-  height: 1.8ch;
+  width: 22px;
+  height: 22px;
   align-self: center;
   justify-self: center;
 }
@@ -129,10 +129,10 @@
   justify-content: center;
   padding: 0;
   border: 1px solid var(--border-strong);
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--surface);
   color: var(--on-accent);
-  font-size: 10px;
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
 }
@@ -184,7 +184,7 @@
 
 .diff-cell {
   display: grid;
-  grid-template-columns: 2.2ch 5ch 2ch max-content;
+  grid-template-columns: 3ch 5ch 2ch max-content;
   min-width: 0;
   white-space: pre;
   tab-size: 4;
