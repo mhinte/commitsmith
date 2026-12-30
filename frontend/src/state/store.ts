@@ -143,6 +143,8 @@ export interface State {
   tokenError: string | null;
   /** Number of queued requests still running (drives the "lade …" bar). */
   busy: number;
+  /** A repository switch is in flight; shown in the progress strip. */
+  repoLoading: boolean;
   /** Human-readable label of the blocking request, if any. */
   busyLabel: string | null;
   /** Live-update connection: SSE stream, polling fallback, or neither. */
@@ -254,6 +256,7 @@ export const state: State = {
   tokenDraft: "",
   tokenError: null,
   busy: 0,
+  repoLoading: false,
   busyLabel: null,
   connection: "offline",
   pendingReload: false,
@@ -341,6 +344,8 @@ function observeSnapshot(snapshot: Snapshot, freshSession: boolean): void {
   rememberVersion("snapshot", snapshot.version);
   if (freshSession) {
     clearAllDrafts();
+    // A new repository never inherits the previous one's compare basis.
+    state.compareBase = null;
     // Config warnings stay as a banner for the whole session; a reload brings
     // them back because the snapshot still lists them. Actions never hide them.
     const warnings = snapshot.warnings ?? [];
@@ -570,6 +575,8 @@ async function refreshRepoList(): Promise<void> {
 }
 
 async function openRepoNow(path: string): Promise<void> {
+  state.repoLoading = true;
+  requestRender();
   try {
     state.snapshot = await api.open(path);
     observeSnapshot(state.snapshot, true);
@@ -578,7 +585,8 @@ async function openRepoNow(path: string): Promise<void> {
     state.error = null;
     state.needsToken = false;
     // Tool state belongs to the previous repository; never carry a typed stash
-    // message or an open confirm dialog into the newly opened one.
+    // message, a compare basis or an open confirm dialog into the newly opened one.
+    state.compareBase = null;
     state.stashMessage = "";
     state.stashUntracked = false;
     state.amendConfirm = false;
@@ -603,6 +611,7 @@ async function openRepoNow(path: string): Promise<void> {
     // The previous session stays open; the selector points back at it.
     state.chosenRepo = state.snapshot?.repo?.path ?? null;
   }
+  state.repoLoading = false;
   requestRender();
 }
 

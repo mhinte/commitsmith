@@ -246,22 +246,41 @@ function CommitForm({ snapshot }: { snapshot: Snapshot }) {
           <span className="grow">{BISECT_COMMIT_BAR_HINT}</span>
         </div>
       ) : null}
-      <div className="commit-actions">
-        <span className={`lint-dot ${severity}`} title="Hinweise zur Nachricht" />
-        {snapshot.issues.map((issue, index) => (
-          <span key={`${issue.field}-${index}`} className={`chip sev-${issue.severity}`} title={issue.message}>
-            {issue.field}: {issue.message}
+      <div className={`commit-findings ${severity || "ok"}`} role="status">
+        <div className="findings-head">
+          <span className="findings-mark" aria-hidden="true">
+            {severity === "err" ? "✕" : severity === "warn" ? "!" : "✓"}
           </span>
-        ))}
-        {snapshot.issues.length === 0 ? <span className="chip ok">keine Befunde</span> : null}
-        {snapshot.fixed.length > 0 ? (
-          <span className="chip ok">Repariert: {snapshot.fixed.join(", ")}</span>
-        ) : null}
-        <span className="grow" />
+          <strong>
+            {severity === "err" ? "Fehler" : severity === "warn" ? "Hinweise" : "Keine Befunde"}
+          </strong>
+          {snapshot.issues.length > 0 ? (
+            <span className="findings-count">{snapshot.issues.length}</span>
+          ) : null}
+          <span className="grow" />
+          {snapshot.issues.length > 0 ? (
+            <button
+              type="button"
+              className="mini"
+              data-tip="Sichere Korrekturen an der Commit-Nachricht anwenden"
+              onClick={() => void act({ action: "repair" })}
+            >
+              Reparieren
+            </button>
+          ) : null}
+        </div>
         {snapshot.issues.length > 0 ? (
-          <button type="button" onClick={() => void act({ action: "repair" })}>
-            Reparieren
-          </button>
+          <ul className="findings-list">
+            {snapshot.issues.map((issue, index) => (
+              <li key={`${issue.field}-${index}`} className={`sev-${issue.severity}`}>
+                <span className="findings-field">{issue.field}</span>
+                <span>{issue.message}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {snapshot.fixed.length > 0 ? (
+          <div className="findings-fixed">Repariert: {snapshot.fixed.join(", ")}</div>
         ) : null}
       </div>
     </section>

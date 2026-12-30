@@ -83,6 +83,108 @@
   border-top: 1px solid var(--border);
 }
 
+.commit-findings {
+  margin-top: var(--space-3);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ok);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.commit-findings.err {
+  border-left-color: var(--danger);
+}
+
+.commit-findings.warn {
+  border-left-color: var(--warn);
+}
+
+.findings-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.findings-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--ok);
+  color: var(--on-accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.commit-findings.err .findings-mark {
+  background: var(--danger);
+}
+
+.commit-findings.warn .findings-mark {
+  background: var(--warn);
+}
+
+.findings-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.findings-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.findings-list li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.findings-list li::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.findings-list li.sev-error::before {
+  background: var(--danger);
+}
+
+.findings-list li.sev-warning::before {
+  background: var(--warn);
+}
+
+.findings-field {
+  flex: none;
+  min-width: 62px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.findings-fixed {
+  margin-top: 7px;
+  font-size: 11.5px;
+  color: var(--ok);
+}
+
 .lint-dot {
   width: 9px;
   height: 9px;
